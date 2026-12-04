@@ -17,6 +17,9 @@ BROADCAST_LEAD = timedelta(minutes=25)
 LATE_GRACE = timedelta(seconds=180)
 OVERWRITE_LATE = timedelta(minutes=20)
 SCHEDULE_BUFFER = timedelta(seconds=20)
+MIN_GAP = timedelta(minutes=45)
+OVERWRITE_MERGE = timedelta(minutes=15)
+REGULAR_STEP = timedelta(minutes=5)
 DAILY_REGULAR_POSTS = 4
 # Четыре окна. Минута внутри окна стабильна на дату. Утро готовит все сразу и ставит отложку.
 POST_BANDS: tuple[tuple[int, int, int, int], ...] = (
@@ -70,6 +73,19 @@ def regular_slots(day: date) -> list[datetime]:
     return baseline_slots(day)
 
 
+def _ad_hold(item: dict, dt: datetime, kind: str) -> timedelta:
+    if isinstance(item.get("hold"), timedelta):
+        return item["hold"]
+    cover = item.get("cover")
+    if cover:
+        cover_dt = parse_iso(cover) if isinstance(cover, str) else cover
+        if cover_dt > dt:
+            return cover_dt - dt
+    if item.get("hold_min"):
+        return timedelta(minutes=int(item["hold_min"]))
+    return BROADCAST_HOLD if kind == "broadcast" else AD_HOLD
+
+
 def _normalize_ads(ads: list) -> list[dict]:
     normalized: list[dict] = []
     for item in ads:
@@ -78,27 +94,24 @@ def _normalize_ads(ads: list) -> list[dict]:
             if isinstance(dt, str):
                 dt = parse_iso(dt)
             kind = item.get("kind", "regular")
+            hold = _ad_hold(item, dt, kind)
         elif isinstance(item, str):
             dt = parse_iso(item)
             kind = "regular"
+            hold = AD_HOLD
         elif isinstance(item, datetime):
             dt = item
             kind = getattr(item, "ad_kind", "regular")
+            hold = BROADCAST_HOLD if kind == "broadcast" else AD_HOLD
         else:
             continue
-        normalized.append({"time": dt.astimezone(MSK), "kind": kind})
+        normalized.append({"time": dt.astimezone(MSK), "kind": kind, "hold": hold})
     normalized.sort(key=lambda x: x["time"])
     return normalized
 
 
 def blackout_intervals(ads: list) -> list[tuple[datetime, datetime]]:
-    norm = _normalize_ads(ads)
-    intervals: list[tuple[datetime, datetime]] = []
-    for ad in norm:
-        t = ad["time"]
-        dur = BROADCAST_HOLD if ad["kind"] == "broadcast" else AD_HOLD
-        intervals.append((t, t + dur))
-    return intervals
+    return [(ad["time"], ad["time"] + ad["hold"]) for ad in _normalize_ads(ads)]
 
 
 def in_blackout(moment: datetime, ads: list) -> bool:
@@ -107,54 +120,96 @@ def in_blackout(moment: datetime, ads: list) -> bool:
 
 
 def overwrite_slots(ad: dict) -> list[tuple[datetime, str]]:
+    """Первое перебитие — ровно конец паузы. Обычная: +30 мин; трансляция: +30 мин и не раньше T+1:30."""
     t = ad["time"]
+    first = t + ad.get("hold", BROADCAST_HOLD if ad["kind"] == "broadcast" else AD_HOLD)
     if ad["kind"] == "broadcast":
         return [
-            (t + timedelta(minutes=15), "broadcast_overwrite"),
-            (t + timedelta(minutes=45), "broadcast_overwrite"),
-            (t + timedelta(minutes=90), "broadcast_overwrite"),
+            (first, "broadcast_overwrite"),
+            (first + timedelta(minutes=30), "broadcast_overwrite"),
+            (max(t + timedelta(minutes=90), first + timedelta(minutes=60)), "broadcast_overwrite"),
         ]
     return [
-        (t + timedelta(hours=1), "ad_overwrite"),
-        (t + timedelta(minutes=90), "ad_overwrite"),
+        (first, "ad_overwrite"),
+        (first + timedelta(minutes=30), "ad_overwrite"),
     ]
 
 
+def _overwrites(ads_norm: list[dict], chosen: list[dict]) -> dict[datetime, str]:
+    """Первое перебитие каждой рекламы — всегда на своей минуте. Добивающие (2-е, 3-е) двух соседних реклам
+    сливаются, если ближе 15 мин к уже стоящему перебитию: один пост и так опускает обе."""
+    firsts: dict[datetime, str] = {}
+    extras: list[tuple[datetime, str]] = []
+    for ad in chosen:
+        for index, (moment, reason) in enumerate(overwrite_slots(ad)):
+            key = moment.replace(second=0, microsecond=0)
+            if in_blackout(key, ads_norm):
+                continue
+            if index == 0:
+                firsts.setdefault(key, reason)
+            else:
+                extras.append((key, reason))
+    found = dict(firsts)
+    for key, reason in sorted(extras):
+        if key in found or any(abs(key - other) < OVERWRITE_MERGE for other in found):
+            continue
+        found[key] = reason
+    return found
+
+
+def first_overwrites(ads: list) -> set[datetime]:
+    """Конец паузы каждой рекламы: перебитие ровно в эту минуту обязательно и не переносится."""
+    norm = _normalize_ads(ads)
+    ends = {(ad["time"] + ad["hold"]).replace(second=0, microsecond=0) for ad in norm}
+    return {moment for moment in ends if not in_blackout(moment, norm)}
+
+
+def overwrite_minutes(ads: list) -> dict[datetime, str]:
+    """Все минуты перебитий по всем известным рекламам (с учётом пауз и слияния)."""
+    norm = _normalize_ads(ads)
+    return _overwrites(norm, norm)
+
+
+def regular_conflict(moment: datetime, ads_norm: list[dict], others: list[datetime]) -> bool:
+    """Обычный пост: не в паузе, не за 45 мин до рекламы (утонет) и не ближе 45 мин к другому посту."""
+    if in_blackout(moment, ads_norm):
+        return True
+    if any(timedelta(0) <= ad["time"] - moment < MIN_GAP for ad in ads_norm):
+        return True
+    return any(abs(moment - other) < MIN_GAP for other in others)
+
+
+def _regular_minute(day: date, band: tuple[int, int, int, int], base: datetime, ads_norm: list[dict], others: list[datetime]) -> datetime | None:
+    """Минута окна: обычная минута дня, а если там реклама — ближайшая свободная внутри того же окна."""
+    start, end = _band_bounds(day, band)
+    steps = int((end - start).total_seconds() // REGULAR_STEP.total_seconds())
+    candidates = sorted(
+        (start + REGULAR_STEP * index for index in range(steps + 1)),
+        key=lambda moment: (abs(moment - base), moment),
+    )
+    return next((moment for moment in candidates if not regular_conflict(moment, ads_norm, others)), None)
+
+
 def day_slots(day: date, ads: list) -> list[tuple[datetime, str]]:
+    """Перебития рекламы этого дня + обычные окна. Обычное окно выпадает, только если в нём не нашлось минуты."""
     norm_ads = _normalize_ads(ads)
     ads_today = [ad for ad in norm_ads if ad["time"].date() == day]
-
-    raw_overwrites: list[tuple[datetime, str]] = []
-    for ad in ads_today:
-        raw_overwrites.extend(overwrite_slots(ad))
-
-    overwrites: list[tuple[datetime, str]] = []
-    for moment, reason in raw_overwrites:
-        if not in_blackout(moment, norm_ads):
-            overwrites.append((moment, reason))
-    overwrites.sort(key=lambda x: x[0])
-
-    if not ads_today:
-        return [(b, "regular") for b in baseline_slots(day)]
-
-    planned: list[tuple[datetime, str]] = list(overwrites)
-
-    for b in baseline_slots(day):
-        if in_blackout(b, norm_ads):
-            continue
-        if any(abs((b - ow[0]).total_seconds()) < 45 * 60 for ow in overwrites):
-            continue
-        if any(0 < (ad["time"] - b).total_seconds() < 45 * 60 for ad in norm_ads):
-            continue
-
-        count_before = sum(1 for m, _ in planned if m < b)
-        if count_before >= DAILY_REGULAR_POSTS:
-            continue
-
-        planned.append((b, "regular"))
-
+    overwrites = _overwrites(norm_ads, ads_today)
+    planned: list[tuple[datetime, str]] = sorted(overwrites.items())
+    for band, base in zip(POST_BANDS, baseline_slots(day)):
+        moment = _regular_minute(day, band, base, norm_ads, list(overwrites))
+        if moment is not None:
+            planned.append((moment, "regular"))
     planned.sort(key=lambda x: x[0])
     return planned
+
+
+def night_overwrites(day: date, ads: list) -> list[tuple[datetime, str]]:
+    """Перебития рекламы следующей ночи (до утренней пачки): их ставит вечерний прогон."""
+    norm_ads = _normalize_ads(ads)
+    night_end = datetime.combine(day + timedelta(days=1), BATCH_FROM, tzinfo=MSK)
+    night = [ad for ad in norm_ads if ad["time"].date() == day + timedelta(days=1) and ad["time"] < night_end]
+    return sorted(_overwrites(norm_ads, night).items())
 
 
 def _candidate_days(now: datetime) -> list[date]:
@@ -193,63 +248,36 @@ def batch_slots(
     ads: list,
     occupied: set[datetime] | None = None,
 ) -> list[dict]:
-    """Все ещё не занятые слоты сегодняшнего дня, которые можно поставить отложкой."""
+    """Все ещё не занятые слоты дня (и перебития ближайшей ночи), которые можно поставить отложкой.
+
+    Перебитие занято только своей точной минутой. Обычное окно занято, если рядом (ближе 45 мин) уже стоит пост:
+    так пересчёт после новой рекламы не ставит второй пост в то же окно.
+    """
     now = now.astimezone(MSK)
-    if now.timetz().replace(tzinfo=None) < BATCH_FROM:
-        return []
     taken = {item.astimezone(MSK).replace(microsecond=0) for item in (occupied or set())}
     ads_norm = _normalize_ads(ads)
+    today = now.date()
+    # Перебития нужны в любое время суток: реклама вчера в 23:00 или пост рекламы после полуночи.
+    recent = [ad for ad in ads_norm if ad["time"].date() in {today - timedelta(days=1), today}]
+    candidates: dict[datetime, str] = dict(_overwrites(ads_norm, recent))
+    for moment, reason in night_overwrites(today, ads_norm):
+        candidates.setdefault(moment, reason)
+    if now.timetz().replace(tzinfo=None) >= BATCH_FROM:
+        for moment, reason in day_slots(today, ads_norm):
+            if reason == "regular":
+                candidates.setdefault(moment, reason)
+    anchors = first_overwrites(ads_norm)
     pending: list[dict] = []
-    for moment, reason in day_slots(now.date(), ads_norm):
+    for moment, reason in sorted(candidates.items()):
         key = moment.replace(microsecond=0)
-        if key in taken or not _slot_still_open(now, now.date(), key, reason):
+        if key in taken or not _slot_still_open(now, key.date(), key, reason):
+            continue
+        if reason == "regular" and any(abs(key - other) < MIN_GAP for other in taken):
+            continue
+        if reason != "regular" and key not in anchors and any(abs(key - other) < OVERWRITE_MERGE for other in taken):
             continue
         pending.append({"publish_at": key, "reason": reason})
     return pending
-
-
-def relocation_plan(now: datetime, ads: list, scheduled: list[dict]) -> list[dict]:
-    """Готовый отложенный пост в новой паузе переносится на свободную минуту, а не удаляется."""
-    now = now.astimezone(MSK)
-    ads_norm = _normalize_ads(ads)
-    blocked: list[dict] = []
-    staying: set[datetime] = set()
-    for row in scheduled:
-        moment = row["publish_at"]
-        if isinstance(moment, str):
-            moment = parse_iso(moment)
-        moment = moment.astimezone(MSK).replace(microsecond=0)
-        if moment <= now or not in_blackout(moment, ads_norm):
-            staying.add(moment)
-            continue
-        blocked.append({**row, "publish_at": moment})
-    blocked.sort(key=lambda item: item["publish_at"])
-    free: list[tuple[datetime, str]] = []
-    for day in (now.date(), now.date() + timedelta(days=1)):
-        for moment, reason in day_slots(day, ads_norm):
-            key = moment.replace(microsecond=0)
-            if key <= now or key in staying or in_blackout(key, ads_norm):
-                continue
-            free.append((key, reason))
-    used: set[datetime] = set()
-    plan: list[dict] = []
-    for row in blocked:
-        dest = next((item for item in free if item[0] not in used), None)
-        if dest is None:
-            plan.append({"from": row["publish_at"], "run_id": row.get("run_id") or "", "status": "no_slot"})
-            continue
-        used.add(dest[0])
-        plan.append(
-            {
-                "from": row["publish_at"],
-                "to": dest[0],
-                "reason": dest[1],
-                "run_id": row.get("run_id") or "",
-                "message_id": row.get("message_id") or "",
-                "status": "move",
-            }
-        )
-    return plan
 
 
 def next_publish(

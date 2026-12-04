@@ -247,6 +247,18 @@ def channel_posts(chat: str, hours: int = 36) -> list[dict]:
         client.disconnect()
 
 
+def reschedule_message(chat: str, message_id: int, when) -> None:
+    """Та же отложка Telegram на другую минуту: текст и карточка не пересылаются, дубля не бывает."""
+    from telethon import functions
+
+    client = connect_user()
+    try:
+        peer = resolve_chat(client, chat)
+        client(functions.messages.EditMessageRequest(peer=peer, id=int(message_id), schedule_date=when))
+    finally:
+        client.disconnect()
+
+
 def delete_messages(chat: str, ids: list[int], scheduled: bool = False) -> None:
     from telethon import functions
 

@@ -16,7 +16,28 @@
 Выпуск футбольной новости по agents/fn-director.md. Утро без текста поста: python3 scripts/pipeline.py day и отложка свободных окон обычного дня. Вебхук — внизу текст поста из канала рекламы, время в нём московское: сначала сохрани его через ingest_ad.py, потом day. Это не повтор утра. Посты вне паузы не трогай. Посты из паузы переносятся, пустые перебития добавляются. Обычная строка 22:00 даёт посты в 23:00 и 23:30. Если после вебхука слоты только regular и moved пустой — остановись, обычную сетку заново не публикуй. fn-copy и fn-fixer только по сигналу pipeline.
 ```
 
-Тело POST из Make — сам текст поста, как он написан в канале. Отдельное unix-время не нужно: день берётся по Москве, часы в строках тоже московские. В Body content вставь текст сообщения из Telegram (`channel_post.text`, а если Make показывает его как `message.text` — его). Пустой `{"source":"make"}` не несёт расписание, и агент не увидит рекламу.
+Сценарий Make (каждый пункт обязателен — повторов на стороне Cursor нет):
+
+- Триггер: Telegram Bot → Watch Updates тем ботом, который админ в канале рекламы. Типы: `channel_post` и `edited_channel_post` — исправленное время в посте тоже будит агента. Make сам ставит вебхук бота: `getWebhookInfo` у этого бота должен показывать адрес `hook.*.make.com`. Пустой адрес — сценарий выключен, реклама не приходит.
+- Фильтр между триггером и HTTP (экономия токенов: пост без расписания не будит облачного агента). Условие — текст поста (то же выражение, что в `context`) «Matches pattern (case insensitive)»:
+
+```text
+\d{1,2}[:.\-]\d{2}|топ|перекрыва|без рекламы|рекламы нет|отмена
+```
+
+  Это ровно то, что читает `src/newsagent/ads.py`: время, «топ N минут», «перекрываем в…», отмена рекламы. Пост без этих слов скрипт всё равно не применил бы.
+- Тело: Cursor принимает только JSON, текст поста — в поле `context`. Собирай модулем JSON → Create JSON, не руками: в тексте переносы строк и кавычки.
+
+```json
+{"context": "<ifempty(channel_post.text; ifempty(channel_post.caption; ifempty(edited_channel_post.text; edited_channel_post.caption)))>", "message_id": "<message_id>"}
+```
+
+- HTTP → Make a request: POST, заголовки `Authorization: Bearer <ключ>` и `Content-Type: application/json`, тело — результат Create JSON.
+- На HTTP-модуль — обработчик ошибок Break: 3 попытки раз в минуту (ответ 503 или сеть). Для Project automation добавь заголовок `Idempotency-Key: <message_id>-<edit_date или date>`: повтор не запустит второго агента.
+
+Отдельное unix-время не нужно: день берётся по Москве, часы в строках тоже московские. Пустой `{"source":"make"}` не несёт расписание, но агент всё равно перечитает канал рекламы сам.
+
+Каждый запуск — новая VM без `memory/news.db`. `day` сначала сверяет слоты с отложкой и лентой канала новостей (Telethon): утренние посты видны, сетка заново не ставится, пост из паузы переносится. Без `TELEGRAM_STRING_SESSION` в секретах этого не будет — `day` вернёт `channel_warning`.
 
 Пост в канале пишется так:
 
@@ -81,7 +102,7 @@ CRON_TZ=Europe/Moscow
 
 | Часть | Где |
 |-------|-----|
-| `gate` / `scout` / `produce` / `publish` / `finish` | Ubuntu VM Cloud Agent (`scripts/pipeline.py`) |
+| `day` / `prepare` / `release` | Ubuntu VM Cloud Agent (`scripts/pipeline.py`) |
 | Gemini, Kie, Telegram API | Запросы с VM по секретам Dashboard |
 | **fn-critic**, fn-copy, fn-fixer | Subagent Task внутри того же Cloud Agent (токены **Included / Cloud Agents** в биллинге Cursor) |
 | Расписание «каждые 15 мин 09–23 МСК» | Automation → trigger **On a schedule** (cron) |

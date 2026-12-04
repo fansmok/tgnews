@@ -47,6 +47,53 @@ def test_replan_moves_only_conflicting_posts():
     assert calls[0][1] >= at(15, 20)
 
 
+def test_post_next_to_a_free_overwrite_becomes_that_overwrite():
+    pending = [{"publish_at": at(16, 10), "status": "scheduled", "run_id": "C", "message_id": "7"}]
+    actions = replan_pending(pending, ADS, {at(16, 10)}, NOW, lambda row, new: (True, ""))
+    assert [(action["why"], action["to"]) for action in actions] == [("crowded", at(16))]
+    [moved] = replan_pending(pending, ADS, {at(16, 10), at(16), at(16, 30)}, NOW, lambda row, new: (True, ""))
+    assert all(abs(moved["to"] - other) >= timedelta(minutes=15) for other in (at(16), at(16, 30)))
+    assert moved["to"].date() == at(16).date()
+
+
+def test_end_of_pause_is_never_moved_for_a_neighbour():
+    pending = [
+        {"publish_at": at(16), "status": "scheduled", "run_id": "A", "message_id": "1"},
+        {"publish_at": at(16, 5), "status": "scheduled", "run_id": "B", "message_id": "2"},
+    ]
+    actions = replan_pending(pending, ADS, {at(16), at(16, 5)}, NOW, lambda row, new: (True, ""))
+    assert [action["run_id"] for action in actions] == ["B"]
+
+
+def test_late_ad_and_after_midnight_overwrites_are_planned():
+    from newsagent.schedule import batch_slots
+
+    night = DAY.replace(hour=0, minute=30)
+    assert [slot["publish_at"] for slot in batch_slots(night, [{"time": DAY.replace(hour=1).isoformat(), "kind": "regular"}], set())] == [
+        DAY.replace(hour=2),
+        DAY.replace(hour=2, minute=30),
+    ]
+    yesterday_ad = [{"time": (DAY - timedelta(hours=1)).isoformat(), "kind": "regular"}]
+    assert [slot["publish_at"] for slot in batch_slots(DAY.replace(minute=5), yesterday_ad, set())] == [DAY, DAY.replace(minute=30)]
+
+
+def test_stale_webhook_text_missing_from_the_channel_is_dropped(tmp_path, monkeypatch):
+    from newsagent import channels
+
+    monkeypatch.setattr(channels, "repo_root", lambda: tmp_path)
+    now = at(12)
+    channels.save_inbox(
+        [
+            {"text": "Реклама сегодня\n15:00", "message_at": now - timedelta(hours=2)},
+            {"text": "Реклама сегодня еще\n20:00", "message_at": now - timedelta(minutes=2)},
+            {"text": "Реклама сегодня  \n18:00", "message_at": now - timedelta(hours=3)},
+        ]
+    )
+    channel = [{"text": "Реклама сегодня\n18:00", "message_at": now - timedelta(hours=3), "message_id": 9}]
+    merged = channels._merge_inbox(channel, now=now)
+    assert sorted(item["text"] for item in merged) == ["Реклама сегодня\n18:00", "Реклама сегодня еще\n20:00"]
+
+
 def test_outbox_sends_on_time_skips_blackout_and_marks_late(tmp_path, monkeypatch):
     monkeypatch.setattr(outbox, "path", lambda: tmp_path / "outbox.json")
     now = at(12)

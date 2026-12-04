@@ -20,6 +20,6 @@ is_background: false
 
 Emoji, голос и caption соберёт `pipeline.py after_copy` — сам их не делай.
 
-Отчёт: `python3 scripts/report_difficulty.py --run-dir <run_dir> --role fn-copy --status difficulty --severity medium --summary "Gemini недоступен, текст написан моделью Cursor" --recovered "copy.json engine=cursor"`.
+Отчёт: `python3 scripts/report_difficulty.py --run-dir <run_dir> --role fn-copy --status difficulty --category expected --kind gemini_down --summary "Gemini недоступен, текст написан моделью Cursor" --recovered "copy.json engine=cursor"`.
 
 Ответ директору одной строкой: заголовок.

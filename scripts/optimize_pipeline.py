@@ -33,7 +33,7 @@ def analyze_run_efficiency(run_dir: Path) -> dict:
     if difficulties_dir.exists():
         for diff_file in difficulties_dir.glob("*.json"):
             data = read_json(diff_file)
-            if data.get("status") == "difficulty":
+            if data.get("status") == "difficulty" and data.get("category") != "expected":
                 role = data.get("role", diff_file.stem)
                 report["token_waste_detected"].append(f"retry/difficulty in role {role}: {data.get('summary')}")
 

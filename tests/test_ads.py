@@ -1,7 +1,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from newsagent.ads import parse_ad_post, select_ads
+from newsagent.ads import parse_ad_post, select_ad_entries, select_ads
 
 MSK = ZoneInfo("Europe/Moscow")
 
@@ -42,7 +42,7 @@ def test_broadcast_and_dash_delimiters_are_recognized():
     assert items[1]["kind"] == "broadcast"
 
 
-def test_webhook_post_overrides_the_older_channel_schedule():
+def test_webhook_post_adds_to_the_older_channel_schedule():
     from newsagent.ads import combine_ad_messages, message_from_webhook
 
     posted = datetime(2026, 11, 6, 17, 30, tzinfo=MSK)
@@ -54,7 +54,7 @@ def test_webhook_post_overrides_the_older_channel_schedule():
     assert incoming is not None
     assert incoming["message_at"].tzinfo is not None
     merged = combine_ad_messages(channel, [incoming])
-    assert [item[11:16] for item in select_ads(merged)] == ["18:40", "21:10"]
+    assert [item[11:16] for item in select_ads(merged)] == ["11:00", "18:40", "21:10"]
     via_unix = message_from_webhook(
         {"channel_post": {"text": "Реклама сегодня\n19:00\n", "date": int(posted.timestamp())}},
         posted,
@@ -94,3 +94,94 @@ def test_news_text_is_not_an_ad_schedule():
     text = "Реклама в футболе мешает\nМанчестер Сити выиграл 2:1"
     posted = datetime(2026, 10, 22, 12, 0, tzinfo=MSK)
     assert parse_ad_post(text, posted) is None
+
+
+def msg(text, hour, minute=0, day=30, message_id=None):
+    return {"text": text, "message_at": datetime(2026, 11, day, hour, minute, tzinfo=MSK), "message_id": message_id}
+
+
+def test_separate_posts_of_one_day_add_up():
+    messages = [
+        msg("Реклама сегодня \n\n18:00\n\nВся сетка", 11, 50, message_id=921),
+        msg("Реклама сегодня в каналах\n\nБОЛЬШОЙ\nСПОРТГРАММ\nСИЛОВОЙ \n\n13:00", 11, 50, message_id=922),
+        msg("Реклама сегодня еще \n\n20:00\n\nВся сетка", 17, 54, message_id=923),
+    ]
+    assert [item["time"][11:16] for item in select_ad_entries(messages)] == ["13:00", "18:00", "20:00"]
+
+
+def test_cancel_drops_only_earlier_posts_of_that_day():
+    messages = [
+        msg("Реклама сегодня\n13:00", 9),
+        msg("Реклама сегодня\nбез рекламы", 10),
+        msg("Реклама сегодня еще\n20:00", 15),
+    ]
+    assert [item["time"][11:16] for item in select_ad_entries(messages)] == ["20:00"]
+
+
+def test_edited_post_replaces_its_old_version():
+    messages = [msg("Реклама сегодня\n15:00", 9, message_id=5), msg("Реклама сегодня\n16:00", 9, 30, message_id=5)]
+    assert [item["time"][11:16] for item in select_ad_entries(messages)] == ["16:00"]
+
+
+def test_transa_in_header_with_top_minutes_and_night_time():
+    parsed = parse_ad_post(
+        "Реклама еще будет сегодня ТРАНСА\n\n23:00 - (топ 20 минут) \n00:20 - (топ 20 минут)",
+        datetime(2026, 12, 2, 22, 15, tzinfo=MSK),
+    )
+    assert [(item["time"], item["kind"], item["hold_min"]) for item in parsed["items"]] == [
+        ("2026-12-02T23:00:00+03:00", "broadcast", 20),
+        ("2026-12-03T00:20:00+03:00", "broadcast", 20),
+    ]
+
+
+def test_explicit_cover_time_sets_the_pause():
+    parsed = parse_ad_post(
+        "По трансе сегодня \n\n22:40 первый пост (топ 15 мин) перекрываем в 22:55\n23:55 обнова (топ 15 мин) перекрываем в 00:10",
+        datetime(2026, 11, 24, 18, 13, tzinfo=MSK),
+    )
+    assert [(item["time"][11:16], item["kind"], item["cover"]) for item in parsed["items"]] == [
+        ("22:40", "broadcast", "2026-11-24T22:55:00+03:00"),
+        ("23:55", "broadcast", "2026-11-25T00:10:00+03:00"),
+    ]
+
+
+def test_follow_up_note_extends_the_last_ad_of_the_day():
+    messages = [
+        msg("Реклама сегодня \n\n17:00\n\nВся сетка", 16, 36, day=28),
+        msg("Там 1.5 часа топа ! Перекрываем в 18:30", 16, 37, day=28),
+    ]
+    [item] = select_ad_entries(messages)
+    assert item["time"][11:16] == "17:00"
+    assert item["cover"] == "2026-11-28T18:30:00+03:00"
+    assert item["hold_min"] == 90
+
+
+def test_free_form_times_are_read():
+    posted = datetime(2026, 12, 5, 9, 0, tzinfo=MSK)
+    samples = {
+        "Реклама сегодня в 20:00\nВся сетка": ["20:00"],
+        "Реклама сегодня\n15:00, 17:00 и 19:00": ["15:00", "17:00", "19:00"],
+        "⏰ 20:00\nВся сетка": ["20:00"],
+        "— 18:30\nВся сетка": ["18:30"],
+        "Реклама сегодня\n**20:00**": ["20:00"],
+    }
+    for text, clocks in samples.items():
+        assert [item["time"][11:16] for item in parse_ad_post(text, posted)["items"]] == clocks, text
+
+
+def test_until_time_is_the_end_of_pause_not_a_new_ad():
+    parsed = parse_ad_post("Реклама сегодня\n21:10 трансляция до 23:00", datetime(2026, 12, 5, 9, 0, tzinfo=MSK))
+    [item] = parsed["items"]
+    assert item["time"][11:16] == "21:10"
+    assert item["cover"] == "2026-12-05T23:00:00+03:00"
+
+
+def test_no_ads_elsewhere_does_not_cancel_a_listed_time():
+    parsed = parse_ad_post("Реклама сегодня\n\n20:00\n\nВся сетка\n\nбез рекламы на других", datetime(2026, 12, 5, 9, 0, tzinfo=MSK))
+    assert parsed["cancelled"] is False
+    assert parsed["slots"] == ["2026-12-05T20:00:00+03:00"]
+
+
+def test_dotted_time_in_the_head_is_not_a_date():
+    parsed = parse_ad_post("20.45\nВся сетка", datetime(2026, 11, 6, 9, 0, tzinfo=MSK))
+    assert parsed["slots"] == ["2026-11-06T20:45:00+03:00"]

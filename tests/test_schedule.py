@@ -9,8 +9,8 @@ from newsagent.schedule import (
     delivery_mode,
     next_publish,
     regular_slot_window,
-    relocation_plan,
 )
+from newsagent.replan import replan_pending
 
 MSK = ZoneInfo("Europe/Moscow")
 DAY = date(2026, 10, 22)
@@ -152,33 +152,82 @@ def test_evening_ad_keeps_standing_day_posts_and_adds_two_after_the_hour():
         ("23:30", "ad_overwrite"),
     ]
     scheduled = [
-        {"publish_at": moment, "message_id": str(index), "run_id": f"R-{index}"}
+        {"publish_at": moment, "status": "scheduled", "message_id": str(index), "run_id": f"R-{index}"}
         for index, moment in enumerate(sorted(standing))
     ]
-    assert relocation_plan(now, ad, scheduled) == []
+    assert replan_pending(scheduled, ad, standing, now, lambda row, new: (True, "")) == []
 
 
 def test_blocked_post_moves_to_the_next_free_minute():
     now = datetime(DAY.year, DAY.month, DAY.day, 12, 10, tzinfo=MSK)
     blocked = datetime(DAY.year, DAY.month, DAY.day, 13, 40, tzinfo=MSK)
     kept = datetime(DAY.year, DAY.month, DAY.day, 19, 40, tzinfo=MSK)
-    plan = relocation_plan(
-        now,
-        [at(13, 0)],
-        [
-            {"publish_at": blocked, "message_id": "10", "run_id": "R-old"},
-            {"publish_at": kept, "message_id": "11", "run_id": "R-keep"},
-        ],
-    )
+    pending = [
+        {"publish_at": blocked, "status": "scheduled", "message_id": "10", "run_id": "R-old"},
+        {"publish_at": kept, "status": "scheduled", "message_id": "11", "run_id": "R-keep"},
+    ]
+    plan = replan_pending(pending, [at(13, 0)], {blocked, kept}, now, lambda row, new: (True, ""))
     assert len(plan) == 1
-    assert plan[0]["status"] == "move"
-    assert plan[0]["from"] == blocked.replace(microsecond=0)
+    assert plan[0]["status"] == "moved"
+    assert plan[0]["from"] == blocked
     assert plan[0]["to"] == at(14, 0)["time"]
     assert plan[0]["run_id"] == "R-old"
 
 
 def test_future_regular_post_is_scheduled():
     assert delivery_mode(at(8, 30)["time"], at(9, 40)["time"], "regular", []) == "schedule"
+
+
+def test_two_morning_ads_keep_the_evening_windows():
+    morning = datetime(DAY.year, DAY.month, DAY.day, 8, 30, tzinfo=MSK)
+    slots = batch_slots(morning, [at(10, 0), at(12, 0)])
+    reasons = [(item["publish_at"].strftime("%H:%M"), item["reason"]) for item in slots]
+    assert [row for row in reasons if row[1] == "ad_overwrite"] == [
+        ("11:00", "ad_overwrite"),
+        ("11:30", "ad_overwrite"),
+        ("13:00", "ad_overwrite"),
+        ("13:30", "ad_overwrite"),
+    ]
+    evening = [item for item in slots if item["reason"] == "regular" and item["publish_at"].hour >= 16]
+    assert len(evening) == 2
+
+
+def test_regular_post_shifts_inside_its_window_before_an_ad():
+    slots = day_slots(DAY, [at(15, 0)])
+    window = [moment for moment, reason in slots if reason == "regular" and 13 <= moment.hour <= 14]
+    assert len(window) == 1
+    assert at(13, 30)["time"] <= window[0] <= at(14, 15)["time"]
+
+
+def test_cover_time_from_the_post_sets_pause_and_overwrites():
+    ad = {"time": at(17, 0)["time"], "kind": "regular", "cover": at(18, 30)["time"].isoformat()}
+    reasons = {moment.strftime("%H:%M"): reason for moment, reason in day_slots(DAY, [ad])}
+    assert reasons["18:30"] == "ad_overwrite"
+    assert reasons["19:00"] == "ad_overwrite"
+    assert "18:00" not in reasons
+
+
+def test_broadcast_with_top_minutes():
+    ad = {"time": at(23, 0)["time"], "kind": "broadcast", "hold_min": 20}
+    labels_ = [moment.strftime("%H:%M") for moment, reason in day_slots(DAY, [ad]) if reason == "broadcast_overwrite"]
+    assert labels_ == ["23:20", "23:50", "00:30"]
+
+
+def test_evening_run_prepares_overwrites_for_the_night_ad():
+    evening = datetime(DAY.year, DAY.month, DAY.day, 22, 15, tzinfo=MSK)
+    night_ad = {"time": datetime(DAY.year, DAY.month, 23, 0, 20, tzinfo=MSK), "kind": "broadcast", "hold_min": 20}
+    slots = batch_slots(evening, [night_ad], set(baseline_slots(DAY)))
+    assert [item["publish_at"].strftime("%d %H:%M") for item in slots] == ["23 00:40", "23 01:10", "23 01:50"]
+
+
+def test_new_ad_does_not_add_a_second_post_to_a_filled_window():
+    standing = set(baseline_slots(DAY))
+    second = sorted(standing)[1]
+    ad_time = second + timedelta(minutes=40)
+    noon = datetime(DAY.year, DAY.month, DAY.day, 12, 0, tzinfo=MSK)
+    fresh = batch_slots(noon, [{"time": ad_time, "kind": "regular"}], standing)
+    assert all(item["reason"] == "ad_overwrite" for item in fresh)
+    assert [item["publish_at"] for item in fresh] == [ad_time + timedelta(hours=1), ad_time + timedelta(minutes=90)]
 
 
 def test_occupied_slot_moves_forward():

@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.ads_watch import current_ads, flush_outbox, sync  # noqa: E402
+from newsagent.ads_watch import adopt_channel, current_ads, flush_outbox, sync  # noqa: E402
 from newsagent.channels import messages_from_updates, remember_updates  # noqa: E402
 from newsagent.runtime import load_dotenv  # noqa: E402
 
@@ -43,6 +43,10 @@ def trigger_preflight() -> str | None:
 def react() -> None:
     """Пересчёт и gate по одному: два поста рекламы подряд не запускают два параллельных выпуска."""
     with REACT:
+        try:
+            adopt_channel()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ADS WEBHOOK] отложка канала не прочитана: {exc}", file=sys.stderr, flush=True)
         try:
             items, reader = current_ads()
             result = sync(items, reader=reader, force=True)

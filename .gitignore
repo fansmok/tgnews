@@ -33,8 +33,11 @@ memory/ads-state.json
 memory/outbox.json
 memory/outbox.lock
 memory/replan-log.json
+memory/replan.lock
 memory/editor-cache.json
 memory/gemini-down.json
 memory/cron-gate.state
 memory/batch-urls.json
 memory/day-ads.json
+memory/day-plan.json
+memory/expected-noise.json

@@ -395,6 +395,60 @@ def move_slot(conn: sqlite3.Connection, old: datetime, new: datetime) -> None:
     conn.execute("COMMIT")
 
 
+def _minute_key(moment: datetime) -> str:
+    return moment.astimezone(MSK).replace(second=0, microsecond=0).isoformat(timespec="seconds")
+
+
+def adopt_channel_slots(
+    conn: sqlite3.Connection,
+    scheduled: list[tuple[int, datetime]],
+    sent: list[datetime],
+    now: datetime,
+) -> dict:
+    """Сверяет слоты с каналом: отложка и лента Telegram — правда, а news.db на новой VM пустая.
+
+    Отложка без строки в базе становится `scheduled` (её можно переносить из паузы), пост ленты — `sent`.
+    Будущая строка `scheduled`, которой больше нет в отложке, — пост удалили руками, слот свободен.
+    """
+    rows = {row["publish_at"]: dict(row) for row in conn.execute("SELECT * FROM slots").fetchall()}
+    by_message = {
+        str(row["message_id"]): key for key, row in rows.items() if row["status"] == "scheduled" and row["message_id"]
+    }
+    live_ids = {str(message_id) for message_id, _ in scheduled}
+    added = moved = dropped = 0
+    for message_id, when in scheduled:
+        key = _minute_key(when)
+        old_key = by_message.get(str(message_id))
+        if old_key == key:
+            continue
+        if old_key:
+            move_slot(conn, datetime.fromisoformat(old_key), datetime.fromisoformat(key))
+            rows[key] = {**rows.pop(old_key), "publish_at": key}
+            moved += 1
+            continue
+        row = rows.get(key)
+        if row and row["status"] in {"scheduled", "sent"} and row["message_id"]:
+            continue
+        set_slot_status(conn, datetime.fromisoformat(key), "scheduled", (row or {}).get("run_id") or "telegram", str(message_id))
+        rows[key] = {"publish_at": key, "status": "scheduled", "message_id": str(message_id), "run_id": "telegram"}
+        added += 1
+    for key, row in list(rows.items()):
+        if row["status"] != "scheduled" or not row["message_id"] or str(row["message_id"]) in live_ids:
+            continue
+        if datetime.fromisoformat(key) > now + timedelta(minutes=2):
+            set_slot_status(conn, datetime.fromisoformat(key), "skipped", row.get("run_id") or "", str(row["message_id"]))
+            dropped += 1
+    for when in sent:
+        key = _minute_key(when)
+        row = rows.get(key)
+        if row and row["status"] in {"preparing", "scheduled", "queued", "sent"}:
+            continue
+        set_slot_status(conn, datetime.fromisoformat(key), "sent", "telegram")
+        rows[key] = {"publish_at": key, "status": "sent", "message_id": ""}
+        added += 1
+    return {"added": added, "moved": moved, "dropped": dropped}
+
+
 def prune_history(conn: sqlite3.Connection, now: datetime | None = None) -> int:
     """Оставляет истории постов и слоты только за последние два дня."""
     moment = now or datetime.now(MSK)

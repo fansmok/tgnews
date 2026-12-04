@@ -1,6 +1,7 @@
 """Реакция на канал рекламы: новое или исправленное расписание сразу переставляет уже готовые посты."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ from newsagent import outbox
 from newsagent.ads import select_ad_entries
 from newsagent.channels import load_messages, normalize_messages
 from newsagent.memory import (
+    adopt_channel_slots,
     connect,
     forget_story,
     move_slot,
@@ -29,8 +31,16 @@ def state_path() -> Path:
     return repo_root() / "memory" / "ads-state.json"
 
 
+def _stored(item: dict) -> dict:
+    row = {"time": item["time"] if isinstance(item["time"], str) else iso(item["time"]), "kind": item.get("kind", "regular")}
+    for key in ("hold_min", "cover"):
+        if item.get(key):
+            row[key] = item[key]
+    return row
+
+
 def fingerprint(items: list[dict]) -> str:
-    rows = [{"time": item["time"] if isinstance(item["time"], str) else iso(item["time"]), "kind": item.get("kind", "regular")} for item in items]
+    rows = [_stored(item) for item in items]
     return hashlib.sha256(json.dumps(sorted(rows, key=lambda row: row["time"]), ensure_ascii=False).encode()).hexdigest()[:16]
 
 
@@ -45,6 +55,23 @@ def current_ads() -> tuple[list[dict], str]:
         raise RuntimeError("ADS_CHANNEL is missing")
     messages, reader = load_messages(channel)
     return select_ad_entries(normalize_messages(messages)), reader
+
+
+def adopt_channel(now: datetime | None = None) -> dict:
+    """Отложка и сегодняшняя лента канала новостей → слоты news.db. Без Telethon — пропуск."""
+    from newsagent.telegram_user import channel_posts
+
+    chat = os.environ.get("NEWS_CHANNEL_ID", "").strip()
+    if not chat or not user_ready():
+        return {"status": "skipped", "why": "нет Telethon-сессии или NEWS_CHANNEL_ID"}
+    now = now or now_msk()
+    posts = channel_posts(chat, hours=30)
+    scheduled = [(int(post["id"]), post["date"]) for post in posts if post["scheduled"]]
+    sent = [
+        post["date"] for post in posts if not post["scheduled"] and post["date"].astimezone(now.tzinfo).date() == now.date()
+    ]
+    conn = connect(repo_root() / "memory" / "news.db")
+    return {"status": "ok", **adopt_channel_slots(conn, scheduled, sent, now)}
 
 
 def _run_dir(run_id: str) -> Path:
@@ -65,6 +92,21 @@ def _note_move(run_id: str, old: datetime, new: datetime, reason: str) -> None:
         write_json(path, payload)
 
 
+def _drop_blocked(conn, chat: str, row: dict, why: str) -> str:
+    """Перенос не удался: пост не должен выйти в рекламную паузу. Отложка снимается, слот свободен для нового поста."""
+    from newsagent.telegram_user import delete_messages
+
+    try:
+        delete_messages(chat, [int(row["message_id"])], scheduled=True)
+    except Exception as exc:  # noqa: BLE001
+        return f"перенос: {why}; удалить отложку тоже не вышло: {safe_error(exc)} — ПОСТ ВЫЙДЕТ В ПАУЗУ"
+    set_slot_status(conn, row["publish_at"], "skipped", row.get("run_id") or "")
+    run_dir = _run_dir(row.get("run_id") or "")
+    if row.get("run_id") and (run_dir / "story.json").exists():
+        forget_story(conn, read_json(run_dir / "story.json"))
+    return f"перенос: {why}; отложка из паузы удалена, слот свободен"
+
+
 def mover(conn, chat: str):
     def move(row: dict, new: datetime) -> tuple[bool, str]:
         old = row["publish_at"]
@@ -79,7 +121,7 @@ def mover(conn, chat: str):
             try:
                 reschedule_user(chat, int(row["message_id"]), new)
             except Exception as exc:  # noqa: BLE001
-                return False, safe_error(exc)
+                return False, _drop_blocked(conn, chat, row, safe_error(exc))
         else:
             return False, f"статус {row['status']} не переносится"
         move_slot(conn, old, new)
@@ -98,7 +140,7 @@ def sync(items: list[dict], *, reader: str = "", now: datetime | None = None, fo
     changed = digest != state.get("fingerprint")
     payload = {
         "fingerprint": digest,
-        "items": [{"time": item["time"] if isinstance(item["time"], str) else iso(item["time"]), "kind": item.get("kind", "regular")} for item in items],
+        "items": [_stored(item) for item in items],
         "reader": reader,
         "checked_at": iso(now),
         "changed_at": iso(now) if changed else state.get("changed_at", iso(now)),
@@ -108,7 +150,17 @@ def sync(items: list[dict], *, reader: str = "", now: datetime | None = None, fo
         return {"changed": False, "moves": []}
     conn = connect(repo_root() / "memory" / "news.db")
     chat = os.environ.get("NEWS_CHANNEL_ID", "")
-    actions = replan_pending(pending_slots(conn, now + timedelta(seconds=60)), items, occupied_slots(conn), now, mover(conn, chat))
+    lock_path = repo_root() / "memory" / "replan.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("w") as lock:
+        # Утро и вебхук могут идти одновременно: одну отложку двигает только один пересчёт.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            actions = replan_pending(
+                pending_slots(conn, now + timedelta(seconds=60)), items, occupied_slots(conn), now, mover(conn, chat)
+            )
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
     log = [
         {
             **action,

@@ -97,11 +97,6 @@ def send_user(chat: str, photo: Path, plain: str, entities: list[dict], schedule
 
 def reschedule_user(chat: str, message_id: int, when: datetime) -> None:
     """Переносит уже отложенный пост Telegram на новую минуту (messages.editMessage с schedule_date)."""
-    from telethon import functions
+    from newsagent.telegram_user import reschedule_message
 
-    client = _client()
-    client.connect()
-    try:
-        client(functions.messages.EditMessageRequest(peer=_peer(chat), id=int(message_id), schedule_date=when))
-    finally:
-        client.disconnect()
+    reschedule_message(chat, message_id, when)

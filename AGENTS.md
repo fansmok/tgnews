@@ -5,13 +5,11 @@
 Механику выпуска делает `scripts/pipeline.py` (скрипты, без модели). Модель тратится только там, где нужен смысл:
 
 ```text
-pipeline.py gate      → idle: выход сразу, агентов не запускать
-pipeline.py scout     → no_news / slot_busy: сразу finish
-pipeline.py produce   → текст Gemini + emoji + голос ‖ фото + карточка Kie/fallback + ревью
-   код 3 → Task fn-copy (Gemini недоступен) → pipeline.py after_copy
-Task fn-critic        → PASS | REWORK (до 2 раз: pipeline.py rework --target …)
-pipeline.py publish
-pipeline.py finish    → fixer=needed: Task fn-fixer; fixer=skip: конец
+pipeline.py day       → idle: выход сразу, агентов не запускать
+pipeline.py prepare   → все слоты: новость + текст Gemini + emoji + голос ‖ фото + карточка + авто-rework машинного FAIL
+   needs_copy → Task fn-copy (Gemini недоступен) → pipeline.py after_copy
+Task fn-critic        → на каждый ready, параллельно: PASS | REWORK (до 2 раз: pipeline.py rework --target …) | REJECT
+pipeline.py release   → publish всех PASS + общий finish → fixer=needed: Task fn-fixer; skip: конец
 ```
 
 Роли-агенты: `fn-director`, `fn-critic` (каждый выпуск), `fn-copy` (только если Gemini упал), `fn-fixer` (только при трудностях). Порядок и gates: `agents/fn-director.md`.
@@ -22,7 +20,7 @@ pipeline.py finish    → fixer=needed: Task fn-fixer; fixer=skip: конец
 - Публикация без `critic.json` PASS и машинного PASS (`publish` проверяет сам).
 - Сообщение ушло во время рекламной паузы или перебитие не на точную минуту `publish_at`.
 - Опубликована новость, которая уже есть в `memory/news.db`.
-- `finish` сказал `fixer=needed`, а `fn-fixer` не запущен.
+- `release`/`finish` сказал `fixer=needed`, а `fn-fixer` не запущен. Штатные ситуации (нет новости, дубль, REWORK, Gemini/ленты недоступны) идут с `--category expected` и фиксера не будят, пока не повторятся 3 дня за неделю.
 - В git попал секрет или отчёт о трудности с токеном.
 
 ## Пути
@@ -39,7 +37,7 @@ pipeline.py finish    → fixer=needed: Task fn-fixer; fixer=skip: конец
 - 2 клуба в новости → 2 герба в начале заголовка.
 - Новость ищется за последние 24 ч в Telegram-каналах из `shared/sources.json` (до 30 кандидатов), берётся лучшая неопубликованная. Реклама, счета, итоги матчей и анонсы «сегодня» в кандидаты не попадают.
 - Утро одним прогоном ставит обычный день: 4 поста (9:30–10:30, 13:30–14:30, 16:30–17:30, 19:30–20:30 МСК), отложкой.
-- Вебхук — это новое сообщение в канале рекламы, не повтор утра. Уже стоящий пост из паузы переносится на свободную минуту, та же карточка. Пустые перебития добавляются: обычная реклама — пауза 1 ч, затем +1ч и +1ч30м; «трансляция» — пауза 15 мин, затем +15м, +45м, +1ч30м (`shared/schedule-policy.md`).
+- Вебхук — это новое сообщение в канале рекламы, не повтор утра. Посты канала рекламы за день складываются. Уже стоящий пост из паузы переносится той же отложкой (правка даты, не копия) на свободную минуту. Пустые перебития добавляются: обычная реклама — пауза 1 ч, затем +1ч и +1ч30м; «трансляция» — пауза 15 мин, затем +15м, +45м, +1ч30м; «топ N минут» / «перекрываем в ЧЧ:ММ» в посте меняют паузу (`shared/schedule-policy.md`).
 
 ## Отчёты о трудностях
 

@@ -8,11 +8,26 @@ from zoneinfo import ZoneInfo
 from newsagent.runtime import iso, parse_iso
 
 MSK = ZoneInfo("Europe/Moscow")
-TIME_LINE = re.compile(
-    r"^(\d{1,2})[:.-](\d{2})(?:\s+(.*))?$",
-    re.IGNORECASE,
-)
-DATE_IN_TEXT = re.compile(r"(?<!\d)(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?(?!\d)")
+# Эмодзи, тире, точки, ** перед временем («⏰ 20:00», «— 18:30», «...20:45», «**20:00**»).
+LEAD_NOISE = re.compile(r"^[^\w]+")
+# Время в начале строки: «20:00», «18-40», «20.45».
+TIME_START = re.compile(r"^(\d{1,2})[:.-](\d{2})(?!\d)")
+# Время внутри строки — только через двоеточие: «в 20:00», «15:00, 17:00 и 19:00».
+TIME_INLINE = re.compile(r"(?<![\d:.,])(\d{1,2}):(\d{2})(?!\d)")
+# «перекрываем в 18:30», «до 23:00» — это конец паузы, а не новая реклама.
+COVER_PREFIX = re.compile(r"(?:перекрыва\w*\s+(?:в\s+)?|(?<!\w)до\s+)$", re.IGNORECASE)
+UNTIL_AT = re.compile(r"(?<!\w)до\s+(\d{1,2})[:.](\d{2})", re.IGNORECASE)
+# «05.12», «5/12/2026». Месяц двумя цифрами: «1.5 часа топа» — не дата.
+DATE_IN_TEXT = re.compile(r"(?<![\d.,])(\d{1,2})[./](0[1-9]|1[0-2])(?:[./](\d{2,4}))?(?![\d.,]?\d)")
+CANCEL_PHRASES = ("без рекламы", "рекламы нет", "отмена рекламы")
+# «перекрываем в 22:55», «Перекрываем в 18:30»
+COVER_AT = re.compile(r"перекрыва\w*\s+(?:в\s+)?(\d{1,2})[:.-](\d{2})", re.IGNORECASE)
+# «(топ 20 минут)», «топ 15 мин», «1.5 часа топа», «2 ч топ»
+HOLD_AFTER_TOP = re.compile(r"топ\w*\s*(\d+(?:[.,]\d+)?)\s*(мин|час|ч)", re.IGNORECASE)
+HOLD_BEFORE_TOP = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мин|час|ч)\w*\.?\s+топ", re.IGNORECASE)
+# Пост с вечера: «00:20» — это уже следующая ночь, а не прошедшая.
+NIGHT_UNTIL_HOUR = 6
+EVENING_FROM_HOUR = 12
 
 
 def is_broadcast(text: str) -> bool:
@@ -20,14 +35,43 @@ def is_broadcast(text: str) -> bool:
     return any(kw in low for kw in ("трансл", "транс"))
 
 
+def hold_minutes(text: str) -> int | None:
+    """Сколько реклама держится в топе, если пост это назвал."""
+    match = HOLD_AFTER_TOP.search(text or "") or HOLD_BEFORE_TOP.search(text or "")
+    if not match:
+        return None
+    value = float(match.group(1).replace(",", "."))
+    minutes = value if match.group(2).lower().startswith("мин") else value * 60
+    return int(round(minutes)) if minutes > 0 else None
+
+
 def _lines(text: str) -> list[str]:
     cleaned = text.replace("\xa0", " ")
     return [line.strip() for line in cleaned.splitlines() if line.strip()]
 
 
-def _match_time(line: str):
-    """Время в начале строки. Точки перед ним («...20:45») не мешают."""
-    return TIME_LINE.match(line.lstrip(".…").strip())
+def _clean(line: str) -> str:
+    return LEAD_NOISE.sub("", line).strip()
+
+
+def _line_times(line: str) -> list[tuple[int, int]]:
+    """Времена рекламы в строке. Минута после «перекрываем в» / «до» — конец паузы, она не считается."""
+    clean = _clean(line)
+    found: list[tuple[int, int]] = []
+    start = TIME_START.match(clean)
+    if start:
+        found.append((int(start.group(1)), int(start.group(2))))
+    for match in TIME_INLINE.finditer(clean):
+        if start and match.start() == 0:
+            continue
+        if COVER_PREFIX.search(clean[: match.start()]):
+            continue
+        found.append((int(match.group(1)), int(match.group(2))))
+    return [(hour, minute) for hour, minute in found if hour <= 23 and minute <= 59]
+
+
+def _match_time(line: str) -> bool:
+    return bool(_line_times(line))
 
 
 def looks_like_ad_post(text: str) -> bool:
@@ -35,13 +79,15 @@ def looks_like_ad_post(text: str) -> bool:
     if not lines:
         return False
     lowered = text.lower()
-    if any(phrase in lowered for phrase in ("без рекламы", "рекламы нет", "отмена рекламы")):
+    if any(phrase in lowered for phrase in CANCEL_PHRASES):
+        return True
+    if COVER_AT.search(text):
         return True
     return any(_match_time(line) for line in lines)
 
 
 def _target_date(lines: list[str], message_dt: datetime):
-    head = " ".join(lines[:3]).lower()
+    head = " ".join(TIME_START.sub("", _clean(line)) for line in lines[:3]).lower()
     base = message_dt.astimezone(MSK).date()
     if "завтра" in head:
         return base + timedelta(days=1)
@@ -53,8 +99,37 @@ def _target_date(lines: list[str], message_dt: datetime):
         year = base.year if not year_raw else int(year_raw)
         if year < 100:
             year += 2000
-        return base.replace(year=year, month=month, day=day)
+        try:
+            return base.replace(year=year, month=month, day=day)
+        except ValueError:
+            return base
     return base
+
+
+def _clock(target, hour: int, minute: int) -> datetime | None:
+    if hour > 23 or minute > 59:
+        return None
+    return datetime(target.year, target.month, target.day, hour, minute, tzinfo=MSK)
+
+
+def _after_midnight(moment: datetime, message_dt: datetime) -> datetime:
+    """Вечерний пост «сегодня … 00:20» говорит о ближайшей ночи."""
+    posted = message_dt.astimezone(MSK)
+    if moment.date() == posted.date() and moment.hour < NIGHT_UNTIL_HOUR and posted.hour >= EVENING_FROM_HOUR:
+        return moment + timedelta(days=1)
+    return moment
+
+
+def _cover_after(text: str, start: datetime) -> datetime | None:
+    match = COVER_AT.search(text or "") or UNTIL_AT.search(text or "")
+    if not match:
+        return None
+    cover = _clock(start.date(), int(match.group(1)), int(match.group(2)))
+    if cover is None:
+        return None
+    if cover <= start:
+        cover += timedelta(days=1)
+    return cover
 
 
 def parse_ad_post(text: str, message_dt: datetime) -> dict | None:
@@ -63,58 +138,114 @@ def parse_ad_post(text: str, message_dt: datetime) -> dict | None:
     lines = _lines(text)
     target = _target_date(lines, message_dt)
     lowered = "\n".join(lines).lower()
-    cancelled = any(phrase in lowered for phrase in ("без рекламы", "рекламы нет", "отмена рекламы"))
-    slots: list[datetime] = []
-    items: list[dict] = []
-    bare_broadcast = any(is_broadcast(line) and not _match_time(line) for line in lines)
-    if not cancelled:
-        for line in lines:
-            match = _match_time(line)
-            if not match:
-                continue
-            hour = int(match.group(1))
-            minute = int(match.group(2))
-            if hour > 23 or minute > 59:
-                continue
-            rest = match.group(3) or ""
-            kind = "broadcast" if is_broadcast(rest) or (bare_broadcast and not rest.strip()) else "regular"
-            moment = datetime(target.year, target.month, target.day, hour, minute, tzinfo=MSK)
-            slots.append(moment)
-            items.append({"time": iso(moment), "kind": kind, "label": line})
-    unique_slots = sorted(set(slots))
-    unique_items_map = {}
-    for item in items:
-        t = item["time"]
-        if t not in unique_items_map or item["kind"] == "broadcast":
-            unique_items_map[t] = item
-    unique_items = [unique_items_map[t] for t in sorted(unique_items_map)]
+    cancelled = any(phrase in lowered for phrase in CANCEL_PHRASES)
+    header = [line for line in lines if not _match_time(line)]
+    header_broadcast = any(is_broadcast(line) for line in header)
+    header_hold = next((hold_minutes(line) for line in header if hold_minutes(line)), None)
+    items_map: dict[str, dict] = {}
+    for line in lines:
+        for hour, minute in _line_times(line):
+            moment = _after_midnight(_clock(target, hour, minute), message_dt)
+            item: dict = {
+                "time": iso(moment),
+                "kind": "broadcast" if is_broadcast(line) or header_broadcast else "regular",
+                "label": line,
+            }
+            hold = hold_minutes(line) or header_hold
+            if hold:
+                item["hold_min"] = hold
+            cover = _cover_after(line, moment)
+            if cover:
+                item["cover"] = iso(cover)
+            known = items_map.get(item["time"])
+            if known is None or item["kind"] == "broadcast":
+                items_map[item["time"]] = item
+    items = [items_map[key] for key in sorted(items_map)]
+    modifier = None
+    if not items and not cancelled:
+        # «Там 1.5 часа топа! Перекрываем в 18:30» — уточнение к последней рекламе дня.
+        joined = " ".join(lines)
+        cover_match = COVER_AT.search(joined)
+        cover = _clock(target, int(cover_match.group(1)), int(cover_match.group(2))) if cover_match else None
+        cover = _after_midnight(cover, message_dt) if cover else None
+        hold = hold_minutes(joined)
+        if cover or hold:
+            modifier = {"cover": iso(cover) if cover else None, "hold_min": hold}
     return {
         "target_date": target.isoformat(),
-        "cancelled": cancelled and not unique_slots,
+        "cancelled": cancelled and not items,
         "message_at": iso(message_dt),
-        "slots": [iso(item) for item in unique_slots],
-        "items": unique_items,
+        "slots": [item["time"] for item in items],
+        "items": items,
+        "modifier": modifier,
         "raw": text.strip(),
     }
 
 
-def select_ad_entries(messages: list[dict]) -> list[dict]:
-    """messages: newest first, each {text, message_at}. Returns [{'time': iso, 'kind': ...}]"""
-    newest_by_date: dict[str, dict] = {}
+def _comparable_text(text: str) -> str:
+    return " ".join((text or "").replace("\xa0", " ").split())
+
+
+def _latest_versions(messages: list[dict]) -> list[dict]:
+    """Правка поста (тот же message_id) заменяет старую версию; повтор того же текста не нужен."""
+    seen: dict = {}
     for message in messages:
+        key = message.get("message_id") or ("text", _comparable_text(message["text"]))
+        known = seen.get(key)
+        if known is None or message["message_at"] > known["message_at"]:
+            seen[key] = message
+    return sorted(seen.values(), key=lambda row: row["message_at"])
+
+
+def _apply_modifier(items: dict[str, dict], target_date: str, modifier: dict) -> None:
+    same_day = [item for item in items.values() if item["day"] == target_date]
+    if modifier.get("cover"):
+        cover = parse_iso(modifier["cover"])
+        same_day = [item for item in same_day if parse_iso(item["time"]) < cover]
+    if not same_day:
+        return
+    target = max(same_day, key=lambda item: item["time"])
+    if modifier.get("cover"):
+        target["cover"] = modifier["cover"]
+        target["hold_min"] = int((parse_iso(modifier["cover"]) - parse_iso(target["time"])).total_seconds() // 60)
+    elif modifier.get("hold_min"):
+        target["hold_min"] = modifier["hold_min"]
+        target.pop("cover", None)
+
+
+def select_ad_entries(messages: list[dict]) -> list[dict]:
+    """Все рекламы из постов канала: каждый пост добавляет свои, «без рекламы» снимает день.
+
+    messages: каждый {text, message_at[, message_id]}, порядок любой.
+    Возвращает [{'time': iso, 'kind': regular|broadcast[, 'hold_min': int][, 'cover': iso]}].
+    """
+    items: dict[str, dict] = {}
+    for message in _latest_versions(messages):
         parsed = parse_ad_post(message["text"], message["message_at"])
         if not parsed:
             continue
-        newest_by_date.setdefault(parsed["target_date"], parsed)
-    items_map: dict[str, dict] = {}
-    for parsed in newest_by_date.values():
+        day = parsed["target_date"]
         if parsed["cancelled"]:
+            items = {key: item for key, item in items.items() if item["day"] != day}
             continue
-        for it in parsed.get("items") or []:
-            t = it["time"]
-            if t not in items_map or it.get("kind") == "broadcast":
-                items_map[t] = {"time": t, "kind": it.get("kind", "regular")}
-    return [items_map[k] for k in sorted(items_map)]
+        if parsed.get("modifier"):
+            _apply_modifier(items, day, parsed["modifier"])
+            continue
+        for item in parsed["items"]:
+            entry = {key: value for key, value in item.items() if key in {"time", "kind", "hold_min", "cover"}}
+            entry["day"] = day
+            known = items.get(entry["time"])
+            if known:
+                if known["kind"] == "broadcast":
+                    entry["kind"] = "broadcast"
+                for key in ("hold_min", "cover"):
+                    if key in known and key not in entry:
+                        entry[key] = known[key]
+            items[entry["time"]] = entry
+    return [
+        {key: value for key, value in items[key].items() if key != "day"}
+        for key in sorted(items)
+    ]
 
 
 def combine_ad_messages(channel_messages: list[dict], inbox_messages: list[dict]) -> list[dict]:
@@ -150,33 +281,23 @@ def payload_from_body(raw: str) -> dict | None:
     if isinstance(payload, str) and payload.strip():
         return {"text": payload.strip()}
     if isinstance(payload, dict):
+        if isinstance(payload.get("context"), str) and not payload.get("text"):
+            return {**payload, "text": payload["context"]}
         return payload
     return {"text": raw}
 
 
 def message_from_webhook(payload: dict, now: datetime) -> dict | None:
     """Текст поста из тела вебхука Make. Время строки расписания дальше считается московским."""
-    post = payload.get("channel_post") or payload.get("message") or payload
+    post = payload.get("channel_post") or payload.get("edited_channel_post") or payload.get("message") or payload
     if not isinstance(post, dict):
         return None
     text = str(post.get("text") or post.get("caption") or "").strip()
     if not text:
         return None
-    raw_date = post.get("date") if post.get("date") not in (None, "") else post.get("message_at")
+    raw_date = next((post.get(key) for key in ("edit_date", "date", "message_at") if post.get(key) not in (None, "")), None)
     return {"text": text, "message_at": _coerce_moment(raw_date, now)}
 
 
 def select_ads(messages: list[dict]) -> list[str]:
-    """messages: newest first, each {text, message_at}."""
-    newest_by_date: dict[str, dict] = {}
-    for message in messages:
-        parsed = parse_ad_post(message["text"], message["message_at"])
-        if not parsed:
-            continue
-        newest_by_date.setdefault(parsed["target_date"], parsed)
-    slots: list[str] = []
-    for parsed in newest_by_date.values():
-        if parsed["cancelled"]:
-            continue
-        slots.extend(parsed["slots"])
-    return sorted(set(slots))
+    return [item["time"] for item in select_ad_entries(messages)]

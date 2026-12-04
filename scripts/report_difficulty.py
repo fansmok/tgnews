@@ -23,6 +23,7 @@ def main() -> int:
     parser.add_argument("--recovered", default="")
     parser.add_argument("--fix", default="")
     parser.add_argument("--files", default="")
+    parser.add_argument("--kind", default="")
     args = parser.parse_args()
     run_dir = Path(args.run_dir)
     if not run_dir.is_absolute():
@@ -42,6 +43,7 @@ def main() -> int:
             recovered=args.recovered,
             fix=args.fix,
             files=files,
+            kind=args.kind,
         )
     except SecretInReport as exc:
         print(f"ERROR {exc}")

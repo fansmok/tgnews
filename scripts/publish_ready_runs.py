@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import load_dotenv, read_json, repo_root  # noqa: E402
+from newsagent.runtime import load_dotenv, now_msk, parse_iso, read_json, repo_root  # noqa: E402
 
 
 def ready_runs(root: Path) -> list[Path]:
@@ -33,6 +33,8 @@ def ready_runs(root: Path) -> list[Path]:
         if result.exists() and read_json(result).get("status") in {"sent", "scheduled"}:
             continue
         if not read_json(plan).get("batch_defer"):
+            continue
+        if parse_iso(read_json(plan)["publish_at"]) <= now_msk():
             continue
         ready.append(run_dir)
     return ready

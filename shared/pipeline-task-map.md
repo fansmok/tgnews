@@ -2,10 +2,12 @@
 
 | Шаг | Кто | Что внутри | Артефакты | Дальше только если |
 |-----|-----|------------|-----------|--------------------|
-| gate | `pipeline.py gate` | doctor, start_run, fetch_ads, plan_slot | `context.json`, `ads.json`, `slot-plan.json` | `prepare=true` (иначе run удаляется) |
-| scout | `pipeline.py scout` | lock_slot, fetch_news, pick_story | `candidates.json`, `story.json`, `memory-decision.json` | слот свободен, есть неопубликованная новость дня |
-| produce | `pipeline.py produce` | write_copy, place_emoji, write_voice, render_caption ‖ fetch_photo, compose_photo, review_photo, validate_post | `copy.json`, `emoji.json`, `voice.json`, `caption.html`, `design.json`, `photo-review.json`, `machine.json` | machine PASS |
-| copy | Task `fn-copy` | только при коде 3 (Gemini упал), затем `after_copy` | `copy.json` engine=cursor | — |
-| critic | Task `fn-critic` | смысл, фото, гербы | `critic.json` | PASS (REWORK → `pipeline.py rework`, до 2 раз) |
-| publish | `pipeline.py publish` | validate --require-critic, publish | `publish-result.json` | — |
-| finish | `pipeline.py finish` | collect_difficulties, optimize_pipeline, prune_runs | `fixer-brief.md` | `fixer=needed` → Task `fn-fixer` |
+| day | `pipeline.py day` | doctor, реклама, перенос из паузы, сетка | `memory/day-ads.json`, `memory/day-plan.json` | `status=batch` |
+| prepare | `pipeline.py prepare` | на каждый слот: open_post, lock_slot, fetch_news, pick_story; затем produce по 2 слота параллельно: write_copy, place_emoji, write_voice, render_caption ‖ fetch_photo, compose_photo, review_photo, validate_post; машинный FAIL — до 2 авто-rework | `story.json`, `copy.json`, `caption.html`, `design.json`, `machine.json`, `critic-brief.md` | `ready` или `needs_copy` |
+| copy | Task `fn-copy` | только для `needs_copy` (Gemini упал), затем `after_copy` (emoji, голос, caption, карточка) | `copy.json` engine=cursor | — |
+| critic | Task `fn-critic` | смысл, фото, гербы по `critic-brief.md` + картинка; вердикт `critic_verdict.py` | `critic.json` | PASS (REWORK → `pipeline.py rework`, до 2 раз) |
+| release | `pipeline.py release` | publish всех PASS (validate --require-critic, refit под свежую рекламу), finish на всю пачку | `publish-result.json`, `fixer-brief.md` | `fixer=needed` → Task `fn-fixer` |
+
+Поштучные `scout`, `produce`, `publish`, `finish` остались для отладки одного слота.
+
+Штатные ситуации (`no_news`, `feeds_down`, `gemini_down`, `rework_copy`, `rework_design`, `duplicate`, `abort_too_late`, `no_free_minute`) пишутся с `category=expected`: в очередь инцидентов не идут и фиксера не будят. Счётчик — `memory/expected-noise.json`; та же ситуация 3 разных дня за 7 — инцидент `recurring` для фиксера.

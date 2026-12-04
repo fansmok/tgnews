@@ -6,7 +6,7 @@ import mimetypes
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -23,13 +23,15 @@ from newsagent.memory import (  # noqa: E402
     set_slot_status,
 )
 from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
-from newsagent.schedule import SCHEDULE_BUFFER, delivery_mode  # noqa: E402
+from newsagent.schedule import SCHEDULE_BUFFER, delivery_mode, in_blackout  # noqa: E402
 
 MSK = __import__("zoneinfo").ZoneInfo("Europe/Moscow")
 
 PUBLISH_ATTEMPTS = 3
 PUBLISH_RETRY_DELAY_SEC = 2
 SCHEDULE_TOLERANCE_SEC = 120
+# Пост, чья минута прошла давно, уже попадёт в чужое окно или под чужую рекламу.
+MAX_LATE = timedelta(minutes=30)
 
 
 def run_dir_from(value: str) -> Path:
@@ -268,6 +270,10 @@ def main() -> int:
         mode = resolve_mode(plan, publish_at, plan["reason"], ad_times, now)
         if mode == "wait_then_send":
             mode = "abort_too_early"
+    if mode == "schedule" and in_blackout(publish_at, ad_times):
+        mode = "abort_slot_in_pause"
+    if now - publish_at > MAX_LATE:
+        mode = "abort_too_late"
     if mode.startswith("abort"):
         conn = connect(repo_root() / "memory" / "news.db")
         set_slot_status(conn, publish_at, "failed", context["run_id"])

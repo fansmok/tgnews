@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from bs4 import BeautifulSoup
 
 from newsagent.runtime import iso, parse_iso, read_json, repo_root, write_json
 
+# Веб-превью канала может отставать на минуты: свежий текст из вебхука берётся, даже если его ещё не видно.
+INBOX_FRESH = timedelta(minutes=15)
 
 def username_of(channel: str) -> str | None:
     value = channel.strip()
@@ -240,13 +242,21 @@ def fetch_telethon(channel: str) -> list[dict]:
         client.disconnect()
 
 
-def _merge_inbox(messages: list[dict]) -> list[dict]:
-    """Посты, которые пришли пушем (вебхук), добавляются к прочитанным: так правка видна сразу."""
+def _plain(text: str) -> str:
+    return " ".join((text or "").replace("\xa0", " ").split())
+
+
+def _merge_inbox(messages: list[dict], now: datetime | None = None) -> list[dict]:
+    """Посты, которые пришли пушем (вебхук), добавляются к прочитанным: так правка видна сразу.
+
+    Если канал прочитан, а старого текста из вебхука в нём нет — пост исправили или удалили, текст не берётся.
+    """
     inbox = read_inbox()
     if not inbox:
         return messages
+    now = now or datetime.now(timezone.utc)
     by_id = {item.get("message_id"): item for item in messages if item.get("message_id")}
-    texts = {item["text"] for item in messages}
+    texts = {_plain(item["text"]) for item in messages}
     merged = list(messages)
     for item in inbox:
         moment = parse_iso(item["message_at"]) if isinstance(item["message_at"], str) else item["message_at"]
@@ -256,7 +266,9 @@ def _merge_inbox(messages: list[dict]) -> list[dict]:
             if moment > known_at:
                 known.update({"text": item["text"], "message_at": moment})
             continue
-        if item["text"] in texts:
+        if _plain(item["text"]) in texts:
+            continue
+        if messages and now - moment > INBOX_FRESH:
             continue
         merged.append({"text": item["text"], "message_at": moment, "message_id": item.get("message_id")})
     merged.sort(key=lambda row: row["message_at"] if not isinstance(row["message_at"], str) else parse_iso(row["message_at"]), reverse=True)
@@ -268,8 +280,13 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
     username = username_of(channel)
     public: list[dict] = []
     hidden = False
+    public_error = ""
     if username:
-        public, hidden = inspect_public(username)
+        try:
+            public, hidden = inspect_public(username)
+        except Exception as exc:  # noqa: BLE001
+            # t.me/s отвечает 429/5xx с облачных IP: дальше Telethon или бот, а не отказ.
+            public_error = f"{type(exc).__name__}: {exc}"
     if public:
         return _merge_inbox(public), "web"
     if session and os.environ.get("TELEGRAM_API_ID") and os.environ.get("TELEGRAM_API_HASH"):
@@ -283,6 +300,8 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
                 "Канал рекламы скрывает историю. Бот в канале есть, но старые посты Telegram не отдаёт. "
                 "Опубликуйте расписание ещё раз после добавления бота."
             )
+    if public_error:
+        raise RuntimeError(f"канал рекламы не прочитан: {public_error}")
     if username and not hidden:
         return _merge_inbox([]), "web"
     raise RuntimeError("ADS_CHANNEL is private and TELEGRAM_STRING_SESSION is not configured")

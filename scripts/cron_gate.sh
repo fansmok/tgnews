@@ -56,7 +56,9 @@ publish_at=""
 if [[ $code -eq 0 ]]; then
   publish_at="$(printf '%s' "$line" | python3 -c 'import json,sys
 try:
-    print(json.loads(sys.stdin.read()).get("publish_at") or "")
+    data = json.loads(sys.stdin.read())
+    slots = data.get("slots") or []
+    print(",".join(item["publish_at"] for item in slots) or data.get("publish_at") or "")
 except Exception:
     print("")')"
 fi
