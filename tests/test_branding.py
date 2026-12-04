@@ -1,6 +1,14 @@
 from PIL import Image
 
-from newsagent.branding import boxes_overlap, choose_size, compose, draw_logo, pick_template, pillow_footer
+from newsagent.branding import (
+    badge_label,
+    boxes_overlap,
+    choose_size,
+    compose,
+    draw_logo,
+    pick_template,
+    pillow_footer,
+)
 
 
 def test_pillow_fallback_signs_the_brand_not_the_source():
@@ -21,6 +29,22 @@ def test_refusal_to_buy_without_a_fee_is_a_news_card():
         "summary": "«ПСЖ» не будет покупать нового вратаря в зимнее трансферное окно, несмотря на слухи.",
     }
     assert pick_template(story, {"title": story["title"], "paragraphs": [story["summary"]]}) == "main"
+
+
+def test_soft_interest_is_not_a_transfer_card():
+    interest = {"action": "transfer", "title": "«Реал» следит за Калафьори"}
+    assert pick_template(interest, {"title": interest["title"]}) == "main"
+    assert badge_label(interest, {"title": interest["title"]}, "main") == "ИНТЕРЕС"
+
+
+def test_main_badge_follows_the_story():
+    contract = {"action": "contract", "title": "Тренер продлил контракт"}
+    assert badge_label(contract, {"title": contract["title"]}, "main") == "КОНТРАКТ"
+    injury = {"action": "injury", "title": "Стерлинг получил травму"}
+    assert badge_label(injury, {"title": injury["title"]}, "urgent") == "ТРАВМА"
+    plain = {"action": "news", "title": "Клуб открыл новый стадион"}
+    assert badge_label(plain, {"title": plain["title"]}, "main") in {"ФАКТ", "ТЕМА", "В ФОКУСЕ", "ДЕТАЛИ", "МОМЕНТ"}
+    assert badge_label(plain, {"title": plain["title"]}, "main") != "НОВОСТЬ"
 
 
 def test_priced_or_agreed_transfer_stays_on_the_transfer_card():

@@ -19,7 +19,7 @@ def test_card_says_news_when_transfer_is_doubtful():
     opinion = {"action": "transfer", "title": "Аршавин о «Локомотиве» и «Ахмате»"}
     assert pick_template(opinion, {"title": "Аршавин о «Локомотиве» и «Ахмате»"}) == "main"
     interest = {"action": "transfer", "title": "«Реал» следит за Калафьори"}
-    assert pick_template(interest, {"title": "«Реал» следит за Калафьори"}) == "transfer"
+    assert pick_template(interest, {"title": "«Реал» следит за Калафьори"}) == "main"
 
 
 def test_statement_without_content_is_rejected():

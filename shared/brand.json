@@ -16,7 +16,7 @@
     "text": "assets/brand/fonts/Montserrat-Regular.ttf"
   },
   "templates": {
-    "main": {"badge": "news", "label": "НОВОСТЬ"},
+    "main": {"badge": "news", "label": "ФАКТ"},
     "urgent": {"badge": "urgent", "label": "СРОЧНО"},
     "transfer": {"badge": "transfer", "label": "ТРАНСФЕР"},
     "insider": {"badge": "insider", "label": "ИНСАЙД"},
@@ -24,7 +24,7 @@
     "result": {"badge": "news", "label": "РЕЗУЛЬТАТ"},
     "fixture": {"badge": "news", "label": "МАТЧ"},
     "stats": {"badge": "news", "label": "СТАТИСТИКА"},
-    "scandal": {"badge": "urgent", "label": "СРОЧНО"},
+    "scandal": {"badge": "urgent", "label": "СКАНДАЛ"},
     "meme": {"badge": "news", "label": "ФУТБОЛ"},
     "infographic": {"badge": "news", "label": "ИНФОГРАФИКА"}
   },

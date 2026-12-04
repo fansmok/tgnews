@@ -1,0 +1,18 @@
+Выпуск футбольного Telegram-канала строго по agents/fn-director.md. Репозиторий fansmok/tgnews, ветка main.
+
+Секрет PUBLISH_ALLOW=yes — посты реально уходят в канал (scheduled/sent). Не меняй секреты и не пиши текст поста сам. Вердикт критика не подменяй.
+
+Если во входящем webhook JSON есть поле context с текстом поста канала рекламы — сначала ingest_ad.py с этим текстом (московское время в строках), потом day. Это не повтор утра.
+
+Если context пустой или нет текста рекламы — утренний/ручной запуск: сразу python3 scripts/pipeline.py day.
+
+После day (код не idle и не ошибка):
+1. python3 scripts/pipeline.py prepare — один вызов, жди до 20 минут, не опрашивай в цикле.
+2. Task fn-critic параллельно на каждый run_dir со status ready (в промпте Task только: fn-critic и run_dir).
+3. python3 scripts/pipeline.py release
+
+fn-copy только если prepare вернул needs_copy. fn-fixer только если release сказал fixer=needed.
+
+Вебхук рекламы: если после day только regular и moved пустой — остановись, обычную сетку заново не публикуй.
+
+Пользователю в конце: сколько постов, publish_at каждого, dry_run/scheduled/sent, moved/move_alerts, трудности.

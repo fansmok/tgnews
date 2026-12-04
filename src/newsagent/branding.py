@@ -65,17 +65,83 @@ _FEE = re.compile(
     re.IGNORECASE,
 )
 _DEAL = re.compile(
-    r"подписал|подпишет|подпишут|переш[её]л|перейд[её]т|арендовал|арендует|(?<![а-яё])купил|"
-    r"согласовал\w* переход|\bsigns\b|\bsigned\b",
+    r"подписал|подпишет|подпишут|переш[её]л|перейд[её]т|арендовал|арендует|(?<![а-яё])купил|купит|"
+    r"согласовал\w* переход|оформит\w* трансфер|"
+    r"\bsigns\b|\bsigned\b|\bloan\b|\bbid\b|\bmove to\b",
+    re.IGNORECASE,
+)
+# Жёсткий трансфер: сделка, переход, аренда, сумма. Мягкий интерес сюда не входит.
+_HARD_TRANSFER = re.compile(
+    r"(?<![а-яё])трансфер(?:а|е|ом|у|ы)?(?![а-яё])|(?<![а-яё])переход(?:а|е|ом|у)?(?![а-яё])|"
+    r"перейд[её]т|переш[её]л|аренд|"
+    r"подписал|подпишет|подпишут|(?<![а-яё])купил|купит|"
+    r"согласовал\w* переход|оформит\w* трансфер|предложени\w* за|"
+    r"\btransfers?\b|\bbid\b|\boffer\b|\bmove to\b|\bloan\b|\bsign(?:s|ed|ing)?\b",
+    re.IGNORECASE,
+)
+_SOFT_TRANSFER = re.compile(
+    r"интерес\w*|следит за|хоч\w* (?:подписать|купить|забрать|оформить)|переговор|"
+    r"\binterest(?:ed)?\b|\btalks\b|\bmonitor(?:ing)?\b|\btarget(?:ing)?\b",
     re.IGNORECASE,
 )
 
-
-_TRANSFER_SIGNAL = re.compile(
-    r"трансфер|(?<![а-яё])переход(?:а|е|ом|у)?(?![а-яё])|перейд[её]т|переш[её]л|аренд|"
-    r"интерес\w*|следит за|хоч\w* (?:подписать|купить|забрать|оформить)|переговор|предложени\w* за|"
-    r"\btransfers?\b|\bbid\b|\boffer\b|\binterest(?:ed)?\b|\btalks\b|\bmove to\b|\bloan\b|\bsign(?:s|ed|ing)?\b",
-    re.IGNORECASE,
+# Тематические плашки вместо безликой «НОВОСТЬ». Порядок = приоритет.
+_BADGE_HINTS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"травм|поврежд|выбыл|injur|limps off", re.I), "ТРАВМА"),
+    (re.compile(r"увол|отставк|sack|fired|dismiss", re.I), "ОТСТАВКА"),
+    (re.compile(r"контракт|продлил|продлит|contract", re.I), "КОНТРАКТ"),
+    (re.compile(r"назнач|appointed|new manager|главн\w* тренер\w* стал", re.I), "НАЗНАЧЕНИЕ"),
+    (re.compile(r"дебют|debut", re.I), "ДЕБЮТ"),
+    (re.compile(r"красн\w* карто|удал[её]н|sent off|red card", re.I), "УДАЛЕНИЕ"),
+    (re.compile(r"наград|приз|ballon|золотой мяч|award|trophy|трофе", re.I), "НАГРАДА"),
+    (re.compile(r"заявлен|обращен|потребовал|опубликовал\w* обращение", re.I), "ЗАЯВЛЕНИЕ"),
+    (re.compile(r"отреагир|ответил на слова|reaction", re.I), "РЕАКЦИЯ"),
+    (re.compile(r"официальн|confirm(?:ed|s)?|announced", re.I), "ОФИЦИАЛЬНО"),
+    (re.compile(r"слу[хш]|rumou?r", re.I), "СЛУХ"),
+    (_SOFT_TRANSFER, "ИНТЕРЕС"),
+]
+_MAIN_VARIETY = ("ФАКТ", "ТЕМА", "В ФОКУСЕ", "ДЕТАЛИ", "МОМЕНТ")
+_TEMPLATE_BADGE = {
+    "urgent": "СРОЧНО",
+    "transfer": "ТРАНСФЕР",
+    "insider": "ИНСАЙД",
+    "quote": "ЦИТАТА",
+    "result": "РЕЗУЛЬТАТ",
+    "fixture": "МАТЧ",
+    "stats": "СТАТИСТИКА",
+    "scandal": "СКАНДАЛ",
+    "meme": "ФУТБОЛ",
+    "infographic": "ИНФОГРАФИКА",
+}
+_FORBIDDEN_BADGES = (
+    "НОВОСТЬ",
+    "СРОЧНО",
+    "ТРАНСФЕР",
+    "ИНСАЙД",
+    "ЦИТАТА",
+    "РЕЗУЛЬТАТ",
+    "МАТЧ",
+    "СТАТИСТИКА",
+    "СКАНДАЛ",
+    "ФУТБОЛ",
+    "ИНФОГРАФИКА",
+    "ТРАВМА",
+    "ОТСТАВКА",
+    "КОНТРАКТ",
+    "НАЗНАЧЕНИЕ",
+    "ДЕБЮТ",
+    "УДАЛЕНИЕ",
+    "НАГРАДА",
+    "ЗАЯВЛЕНИЕ",
+    "РЕАКЦИЯ",
+    "ОФИЦИАЛЬНО",
+    "СЛУХ",
+    "ИНТЕРЕС",
+    "ФАКТ",
+    "ТЕМА",
+    "В ФОКУСЕ",
+    "ДЕТАЛИ",
+    "МОМЕНТ",
 )
 
 
@@ -90,6 +156,43 @@ def _card_text(story: dict, copy: dict | None) -> str:
     return " ".join(part for part in parts if part).replace("ё", "е")
 
 
+def _transfer_declined(blob: str) -> bool:
+    return bool(_DECLINES_MOVE.search(blob) and not _FEE.search(blob) and not _DEAL.search(blob))
+
+
+def _hard_transfer(blob: str) -> bool:
+    return bool(_HARD_TRANSFER.search(blob) or _FEE.search(blob) or _DEAL.search(blob))
+
+
+def badge_label(story: dict, copy: dict | None, template: str) -> str:
+    """Одна точная плашка под смысл поста. Без безликой «НОВОСТЬ»."""
+    if template in _TEMPLATE_BADGE:
+        if template == "urgent":
+            blob = _card_text(story, copy)
+            if re.search(r"травм|поврежд|выбыл|injur", blob, re.I):
+                return "ТРАВМА"
+            if re.search(r"увол|отставк|sack|fired|dismiss", blob, re.I):
+                return "ОТСТАВКА"
+        return _TEMPLATE_BADGE[template]
+    blob = _card_text(story, copy)
+    action = (story or {}).get("action") or ""
+    if action == "contract":
+        return "КОНТРАКТ"
+    if action == "debut":
+        return "ДЕБЮТ"
+    if action == "red-card":
+        return "УДАЛЕНИЕ"
+    for pattern, label in _BADGE_HINTS:
+        if pattern.search(blob):
+            return label
+    seed = (copy or {}).get("title") or (story or {}).get("title") or blob or "fact"
+    return _MAIN_VARIETY[sum(ord(ch) for ch in seed) % len(_MAIN_VARIETY)]
+
+
+def forbidden_badges(allowed: str) -> list[str]:
+    return [label for label in _FORBIDDEN_BADGES if label != allowed]
+
+
 def pick_template(story: dict, copy: dict | None) -> str:
     if (story or {}).get("visual") == "infographic":
         return "infographic"
@@ -102,11 +205,9 @@ def pick_template(story: dict, copy: dict | None) -> str:
     if action == "lineup":
         return "fixture"
     if action == "transfer":
-        # «ТРАНСФЕР» на карточке — только при явном трансферном сигнале; сомнение — «НОВОСТЬ».
+        # «ТРАНСФЕР» только на жёсткую сделку/сумму/переход. Интерес и слухи → main.
         blob = _card_text(story, copy)
-        signal = _TRANSFER_SIGNAL.search(blob) or _FEE.search(blob) or _DEAL.search(blob)
-        declined = _DECLINES_MOVE.search(blob) and not _FEE.search(blob) and not _DEAL.search(blob)
-        if signal and not declined:
+        if _hard_transfer(blob) and not _transfer_declined(blob):
             return "transfer"
     if action in {"sack", "injury"}:
         return "urgent"

@@ -8,11 +8,11 @@ def test_prompt_uses_content_board_and_centers_the_news_photo():
         "quote",
         {"quote": "Я хочу играть", "attribution": "Винисиус", "score": "", "amount": "", "stat_value": ""},
     )
-    assert text.startswith("Image 1 — это контент-борд канала")
-    assert "использовать как референс" in text
-    assert "Image 2 — фото новости" in text
+    assert text.startswith("Image 1 — контент-борд канала")
+    assert "палитру, рамку и общий стиль" in text
+    assert "Image 2 — фото события" in text
     assert "апскейл" in text.lower()
-    assert "фигуру, которая указана на этом фото" in text
+    assert "фигуру с этого фото" in text
     assert "шаблон «Цитата»" in text
     assert "по-русски" in text
     assert "Картинка строго без логотипов" in text
@@ -24,22 +24,36 @@ def test_prompt_uses_content_board_and_centers_the_news_photo():
     assert "контровой свет" in text
     assert "Не пиши просмотры, дату и время" in text
     assert "«Я хочу играть»" in text
+    assert "Бейдж строго один и только с текстом «ЦИТАТА»" in text
+    assert "Это не трансферная карточка" in text
 
 
 def test_prompt_picks_result_transfer_or_plain_photo():
     result = build_prompt({}, {"title": "Сити победил"}, "result", {"quote": "", "score": "2 : 1", "amount": ""})
     transfer = build_prompt({}, {"title": "Переход закрыт"}, "transfer", {"quote": "", "score": "", "amount": "45 млн евро"})
-    plain = build_prompt({}, {"title": "Тренер продлил контракт"}, "main", {"quote": "", "score": "", "amount": ""})
+    plain = build_prompt(
+        {"action": "contract", "title": "Тренер продлил контракт"},
+        {"title": "Тренер продлил контракт"},
+        "main",
+        {"quote": "", "score": "", "amount": ""},
+    )
     assert "результат матча" in result
     assert "2 : 1" in result
-    assert "трансфер" in transfer
+    assert "трансфер" in transfer.lower()
     assert "45 млн евро" in transfer
-    assert "просто фото с текстом" in plain
+    assert "премиальный фото-постер" in plain
     assert "не придумывай" in plain
-    assert "Бейдж только «НОВОСТЬ»" in plain
-    assert "Бейдж «СРОЧНО» не ставь" in plain
-    urgent = build_prompt({}, {"title": "Тренер уволен"}, "urgent", {"quote": "", "score": "", "amount": ""})
-    assert "Бейдж только «НОВОСТЬ»" not in urgent
+    assert "Бейдж строго один и только с текстом «КОНТРАКТ»" in plain
+    assert "«НОВОСТЬ»" in plain  # в списке запрещённых
+    assert "Это не трансферная карточка" in plain
+    urgent = build_prompt(
+        {"action": "sack", "title": "Тренер уволен"},
+        {"title": "Тренер уволен"},
+        "urgent",
+        {"quote": "", "score": "", "amount": ""},
+    )
+    assert "Бейдж строго один и только с текстом «ОТСТАВКА»" in urgent
+    assert "Это не трансферная карточка" in urgent
 
 
 def test_timeout_retries_the_card_once(tmp_path, monkeypatch):
