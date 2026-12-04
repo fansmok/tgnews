@@ -78,6 +78,6 @@ python3 scripts/sync_cursor_tree.py
 ## Репозиторий и Cursor Cloud
 
 - GitHub: [github.com/fansmok/tgnews](https://github.com/fansmok/tgnews)
-- Облако: подключите этот репозиторий в Cursor (Settings → Git / Cloud Agents), секреты — **Dashboard → Cloud Agents → Secrets** (имена из `.env.example`, значения не в git). Промпт Automation — **`.cursor/automation-instructions.txt`**; после push: Run now при `PUBLISH_ALLOW=yes`.
+- Облако: репозиторий в Cursor Cloud Agents, секреты — **Dashboard → Secrets** (`.env.example`). Automation: **Instructions** — `.cursor/automation-instructions.txt`, промпт запуска — `.cursor/automation-run-prompt.txt` (цепочка `day` → `prepare` → `fn-critic` → `release`). Подробно — `CURSOR-CLOUD-RUNBOOK.md`.
 - После правок: `git push` на ветку, которую указали в Automation (обычно `main`); следующий Cloud Agent подхватит новый коммит.
 - Перед коммитом после правок агентов: `python3 scripts/sync_cursor_tree.py` (синхронизация `agents/` → `.cursor/agents/`).

@@ -12,7 +12,7 @@
 
 1. Automation: триггер **Webhook** (реклама через Make) + при желании **расписание утра** `30 8 * * *` МСК. Репозиторий `fansmok/tgnews`, ветка `main`, модель — самая дешёвая без длинного reasoning.
 
-**Инструкцию Agent** после каждого push копируйте целиком из файла **`.cursor/automation-instructions.txt`** (полная цепочка `day` → `prepare` → `fn-critic` → `release`, иначе посты не выйдут).
+После каждого push обновите в Automation два поля: **Instructions** — `.cursor/automation-instructions.txt`, поле промпта запуска — `.cursor/automation-run-prompt.txt` (цепочка `day` → `prepare` → `fn-critic` → `release`).
 
 Для **немедленного запуска после push**: Dashboard → Automation → **Run now** (ветка `main`, `PUBLISH_ALLOW=yes` в Secrets). Либо с Mac:
 
@@ -122,20 +122,23 @@ CRON_TZ=Europe/Moscow
 3. **Первый прогон вручную** из Dashboard или Automation с `PUBLISH_ALLOW=no` — до `publish-result.json` со статусом `dry_run`. Потом `PUBLISH_ALLOW=yes`.
 4. **Custom emoji / Premium** — если нужны гербы в посте: `PUBLISH_BACKEND=user` и `TELEGRAM_STRING_SESSION` в секретах; один раз локально `login_user.py`, строку сессии — в секреты.
 
-### Automation (расписание)
+### Automation (утро + webhook рекламы)
 
-В Cursor: **Automations** → новая автomation:
+В Cursor: **Automations** → одна automation на выпуск:
 
-- **Trigger:** расписание, cron каждые 15 минут в окне выпусков. В UTC для 09:00–23:59 МСК (UTC+3): `*/15 6-20 * * *`. Если редактор поддерживает только «локальное» время — задайте эквivalent 9–23 по Москве так, как показывает UI.
-- **Repo / branch:** этот репозиторий, ветка с актуальным `agents/` и `scripts/`.
-- **Cloud compute:** включено в [Cloud Agent dashboard](https://cursor.com/dashboard/cloud-agents) для аккаунта/команды.
-- **Instructions (промпт):**
+| Поле | Что вставить |
+|------|----------------|
+| **Trigger 1** | Cron `30 8 * * *` в **Europe/Moscow** (утро: все слоты дня отложкой) |
+| **Trigger 2** | **Webhook** (Make → JSON с полем `context`, см. выше) |
+| **Repo / branch** | `fansmok/tgnews`, `main` |
+| **Instructions** | Целиком из **`.cursor/automation-instructions.txt`** |
+| **Промпт запуска** | Целиком из **`.cursor/automation-run-prompt.txt`** |
 
-```text
-Выпуск футбольной новости по agents/fn-director.md. Утро без текста поста готовит обычный день. Вебхук с текстом поста — не повтор утра: посты вне паузы не трогать, из паузы перенести, пустые перебития добавить. Обычная строка 22:00 даёт 23:00 и 23:30. Обычную сетку заново не публиковать, если реклама не применилась.
-```
+Цепочка на VM: `day` → `prepare` (до 20 мин) → параллельно **fn-critic** → `release`. Поштучные `scout`/`produce`/`publish` в Automation не использовать.
 
-Агент сам вызывает subagent **fn-critic** (обязательно для publish). Director не пишет текст и не подменяет критика.
+Не дергайте Automation каждые 15 минут — на idle всё равно тратятся токены Cloud Agent. Реклама — webhook; утро — один cron в 8:30 МСК.
+
+Subagent **fn-critic** обязателен для publish. Director не пишет текст и не подменяет критика.
 
 ### Реклама и слоты
 
