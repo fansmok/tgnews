@@ -1,7 +1,7 @@
 from newsagent.lexicon import classify, load_lexicon
 
 
-def test_world_football_stays_and_domestic_or_other_sports_drop():
+def test_world_and_russian_football_stay_other_sports_drop():
     lexicon = load_lexicon()
     city = classify("Холанд оформил хет-трик за Манчестер Сити", "", lexicon)
     assert city["keep"] is True
@@ -12,8 +12,15 @@ def test_world_football_stays_and_domestic_or_other_sports_drop():
     assert "galatasaray" in galatasaray["clubs"]
 
     rpl = classify("Зенит обыграл Спартак в РПЛ", "", lexicon)
-    assert rpl["keep"] is False
-    assert rpl["drop_reason"] == "domestic_ru"
+    assert rpl["keep"] is True
+    assert {"zenit", "spartak"} <= set(rpl["clubs"])
+    assert rpl["tier"] < city["tier"]
+
+    hockey = classify("СКА обыграл ЦСКА в матче КХЛ", "", lexicon)
+    assert hockey["keep"] is False
+
+    assert classify("Тренер Ромы подал в отставку после поражения от Интера", "", lexicon)["keep"] is True
+    assert classify("Прогноз и ставки на матч Реал — Барселона", "", lexicon)["drop_reason"] == "betting"
 
     nba = classify("Doncic outshines Curry with a half-court shot", "", lexicon)
     assert nba["keep"] is False

@@ -26,9 +26,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.difficulties import collect_difficulties, report_difficulty  # noqa: E402
+from newsagent.outbox import load as outbox_items  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
 
 HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
+
+
+def queued_count() -> int:
+    return sum(1 for item in outbox_items() if item.get("status") == "queued")
 
 
 def run(script: str, *args: str) -> tuple[int, str]:
@@ -90,6 +95,12 @@ def stage_gate(_args) -> int:
     if code != 0:
         report(run_dir, "fn-scout", [f"реклама не прочитана: {out}"], fix="проверить ADS_CHANNEL и reader")
         return emit({"stage": "gate", "status": "ads_error", "run_dir": run_dir_rel, "detail": out}, 1)
+    ads = read_json(run_dir / "ads.json")
+    moves = ads.get("moves") or []
+    if moves:
+        note("ADS REPLAN", [f"{item['status']}: {item['from']} -> {item.get('to')} ({item['why']}) {item.get('detail') or ''}".strip() for item in moves])
+    if queued_count():
+        run("outbox.py")
     code, out = run("plan_slot.py", "--run-dir", run_dir_rel)
     plan = read_json(run_dir / "slot-plan.json") if (run_dir / "slot-plan.json").exists() else {}
     if code == 1:
@@ -136,8 +147,17 @@ def stage_scout(args) -> int:
     )
 
 
-def copy_chain(run_dir_rel: str, copy_ready: threading.Event | None = None) -> dict:
+PHOTO_WAIT = 150
+
+
+def copy_chain(
+    run_dir_rel: str,
+    copy_ready: threading.Event | None = None,
+    photo_ready: threading.Event | None = None,
+) -> dict:
     result: dict = {"problems": []}
+    if photo_ready is not None:
+        photo_ready.wait(PHOTO_WAIT)
     code, out = run("write_copy.py", "--run-dir", run_dir_rel)
     if copy_ready is not None:
         copy_ready.set()
@@ -161,14 +181,30 @@ def copy_chain(run_dir_rel: str, copy_ready: threading.Event | None = None) -> d
     return result
 
 
-def design_chain(run_dir_rel: str, force: bool = False, copy_ready: threading.Event | None = None) -> dict:
+def design_chain(
+    run_dir_rel: str,
+    force: bool = False,
+    copy_ready: threading.Event | None = None,
+    photo_ready: threading.Event | None = None,
+) -> dict:
     result: dict = {"problems": [], "notes": []}
     run_dir = resolve(run_dir_rel)
     if not force:
         code, out = run("fetch_photo.py", "--run-dir", run_dir_rel)
         if code != 0:
+            if photo_ready is not None:
+                photo_ready.set()
             result["problems"].append(f"фото не найдено: {out}")
             return result
+        code, out = run("inspect_photo.py", "--run-dir", run_dir_rel)
+        if photo_ready is not None:
+            photo_ready.set()
+        if code != 0:
+            result["notes"].append(f"распознавание фото: {out}")
+        elif "visual=infographic" in out:
+            result["notes"].append("новость-картинка: оригинал в фирменной рамке")
+        if "engine=heuristic translate" in out:
+            result["notes"].append("Gemini Vision недоступен, тип картинки определён эвристикой")
     if copy_ready is not None:
         copy_ready.wait()
     if not (run_dir / "copy.json").exists():
@@ -188,6 +224,8 @@ def design_chain(run_dir_rel: str, force: bool = False, copy_ready: threading.Ev
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
     if design.get("flux_error"):
         result["notes"].append("Kie не ответил за 4 попытки, взято обычное фото")
+    if design.get("translation") in {"failed", "rejected"}:
+        result["notes"].append(f"перевод инфографики не принят ({design.get('translation_error', '')}), опубликуется оригинал")
     result["engine"] = design.get("engine")
     result["review"] = out.split("=", 1)[-1] if out else ""
     return result
@@ -217,9 +255,10 @@ def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
 def stage_produce(args) -> int:
     run_dir = resolve(args.run_dir)
     copy_ready = threading.Event()
+    photo_ready = threading.Event()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        copy_future = pool.submit(copy_chain, args.run_dir, copy_ready)
-        design_future = pool.submit(design_chain, args.run_dir, False, copy_ready)
+        copy_future = pool.submit(copy_chain, args.run_dir, copy_ready, photo_ready)
+        design_future = pool.submit(design_chain, args.run_dir, False, copy_ready, photo_ready)
         copy, design = copy_future.result(), design_future.result()
     report(run_dir, "fn-copy", copy["problems"], recovered="см. produce", files="scripts/write_copy.py")
     report(run_dir, "fn-design", design["problems"], recovered="; ".join(design["notes"]), files="scripts/compose_photo.py")
@@ -281,7 +320,7 @@ def stage_publish(args) -> int:
     code, out = run("publish.py", "--run-dir", args.run_dir)
     result = read_json(run_dir / "publish-result.json") if (run_dir / "publish-result.json").exists() else {}
     status = result.get("status") or out
-    ok = code == 0 and status in {"send", "schedule", "sent", "scheduled", "dry_run"}
+    ok = code == 0 and status in {"send", "schedule", "sent", "scheduled", "queued", "dry_run"}
     report(run_dir, "fn-publish", [] if ok else [f"публикация: {status} {result.get('detail', '')}".strip()])
     note("FN-PUBLISH", [f"status: {status}", f"message_id: {result.get('message_id', '')}"])
     return emit(

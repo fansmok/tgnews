@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.outbox import queued_runs  # noqa: E402
 from newsagent.runtime import now_msk, parse_iso, read_json, repo_root  # noqa: E402
 
 
@@ -32,6 +33,8 @@ def main() -> int:
         rows.append((folder, started))
     rows.sort(key=lambda row: row[1], reverse=True)
     protected = {folder for folder, _started in rows[: max(0, args.keep)]}
+    waiting = queued_runs()
+    protected |= {folder for folder, _started in rows if folder.name in waiting}
     cutoff = now_msk() - timedelta(days=max(1, args.days))
     removed = 0
     freed = 0

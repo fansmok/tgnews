@@ -18,7 +18,7 @@ ACTION_RULES: list[tuple[str, list[str]]] = [
 ]
 
 SCORE_RE = re.compile(r"\d+\s*[:\-–]\s*\d+")
-TIP_RE = re.compile(r"прогноз|ставк|коэффициент|букмекер|экспресс", re.IGNORECASE)
+TIP_RE = re.compile(r"прогноз|(?<![а-яё])ставк|коэффициент|букмекер|(?<![\w-])экспресс", re.IGNORECASE)
 _MOTOR = re.compile(
     r"(?<!\w)(?:formula(?:[\s-]*(?:1|one))|f1|формула(?:[\s-]*1)?)(?!\w)|/auto(?:/|$)|formulaone|formula-1",
     re.IGNORECASE,
@@ -70,14 +70,18 @@ def classify(title: str, summary: str, lexicon: dict | None = None, url: str = "
     lowered = text.lower()
     clubs = find_ids(text, lexicon["clubs"])
     competitions = find_ids(text, lexicon["competitions"])
+    stars = find_ids(text, lexicon.get("stars") or [])
     domestic = find_ids(text, [{"id": item, "aliases": [item]} for item in lexicon["domestic_ru"]])
     domestic += [stem for stem in lexicon.get("domestic_stems", []) if re.search(rf"(?<!\w){re.escape(stem)}", lowered)]
     other_sport = any(_pattern(word).search(lowered) for word in lexicon["other_sports"])
     football_word = any(_pattern(word).search(lowered) for word in lexicon["football_words"])
+    noise = [word for word in lexicon.get("noise") or [] if word in lowered]
     action = detect_action(text)
     club_entries = {item["id"]: item for item in lexicon["clubs"]}
-    top = any(club_entries[club].get("tier") == "top" for club in clubs)
-    foreign = bool(clubs or competitions)
+    tiers = {club_entries[club].get("tier") for club in clubs}
+    top = "top" in tiers
+    russian = bool(tiers & {"ru-top", "ru"})
+    foreign = bool([club for club in clubs if not str(club_entries[club].get("tier")).startswith("ru")] or competitions)
     located = f"{title}\n{summary}\n{url}"
 
     drop_reason = ""
@@ -89,20 +93,29 @@ def classify(title: str, summary: str, lexicon: dict | None = None, url: str = "
         drop_reason = "betting"
     elif other_sport and not foreign:
         drop_reason = "other_sport"
-    elif domestic and not foreign:
-        drop_reason = "domestic_ru"
-    elif not foreign and not football_word:
+    elif not foreign and not russian and not domestic and not stars and not football_word:
         drop_reason = "not_football"
 
-    tier = 6 if top or any(item in competitions for item in ("ucl", "world-cup", "euros")) else (3 if foreign else 0)
+    if top or any(item in competitions for item in ("ucl", "world-cup", "euros", "ballon-dor")):
+        tier = 6
+    elif foreign:
+        tier = 3
+    elif "ru-top" in tiers:
+        tier = 4
+    elif russian or domestic:
+        tier = 2
+    else:
+        tier = 0
     return {
         "keep": not drop_reason,
         "drop_reason": drop_reason,
         "clubs": clubs,
         "competitions": competitions,
+        "stars": stars,
         "action": action,
         "tier": tier,
         "domestic": domestic,
+        "noise": noise,
     }
 
 

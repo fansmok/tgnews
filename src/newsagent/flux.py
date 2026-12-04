@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import time
@@ -144,7 +145,7 @@ def upload_image(path: Path) -> str:
     return str(url)
 
 
-def _create_task(image_urls: list[str], prompt: str) -> str:
+def _create_task(image_urls: list[str], prompt: str, aspect_ratio: str = "1:1", resolution: str = "1K") -> str:
     response = httpx.post(
         f"{API}/api/v1/jobs/createTask",
         headers={**_auth(), "Content-Type": "application/json"},
@@ -153,8 +154,8 @@ def _create_task(image_urls: list[str], prompt: str) -> str:
             "input": {
                 "prompt": prompt[:20000],
                 "image_input": image_urls,
-                "aspect_ratio": "1:1",
-                "resolution": "1K",
+                "aspect_ratio": aspect_ratio,
+                "resolution": resolution,
                 "output_format": "jpg",
             },
         },
@@ -252,6 +253,67 @@ def _render_once(photo: Path, reference: Path | None, prompt: str, dest: Path, w
     fitted.save(dest, quality=92, subsampling=0)
     raw.unlink(missing_ok=True)
     return {"task_id": task_id, "width": OUT, "height": OUT, "model": _model(), "resolution": "1K"}
+
+
+ASPECTS = {
+    "1:1": 1.0,
+    "2:3": 2 / 3,
+    "3:2": 3 / 2,
+    "3:4": 3 / 4,
+    "4:3": 4 / 3,
+    "4:5": 4 / 5,
+    "5:4": 5 / 4,
+    "9:16": 9 / 16,
+    "16:9": 16 / 9,
+}
+TRANSLATE_RESOLUTION = "2K"
+
+
+def nearest_aspect(width: int, height: int) -> str:
+    ratio = width / max(1, height)
+    return min(ASPECTS, key=lambda key: abs(ASPECTS[key] - ratio))
+
+
+def translation_prompt(pairs: list[dict]) -> str:
+    rows = "\n".join(f"- «{item['src']}» → «{item['ru']}»" for item in pairs[:60])
+    return "\n".join(
+        [
+            "Это футбольная инфографика. Нужен точный перевод надписей на русский, а не новая картинка.",
+            "Замени на месте только надписи из списка ниже. Тот же шрифт по стилю, тот же цвет, тот же размер и выравнивание.",
+            "Всё остальное оставь без изменений: каждую цифру, проценты, даты, счёт, порядок строк, гербы клубов, флаги, фото игроков, фон, сетку таблицы, иконки.",
+            "Не добавляй и не удаляй элементы, не перерисовывай людей, не меняй композицию и не кадрируй.",
+            "Если надпись не помещается, уменьши кегль, но не сокращай слова и не трогай цифры.",
+            "Список замен:",
+            rows,
+        ]
+    )
+
+
+def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 300) -> dict:
+    """Перевод надписей инфографики. Результат не кадрируется: пропорции исходника сохраняются."""
+    with Image.open(photo) as image:
+        width, height = image.size
+    aspect = nearest_aspect(width, height)
+    prompt = translation_prompt(pairs)
+    deadline = time.monotonic() + budget
+    error: Exception | None = None
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining < 30:
+            break
+        try:
+            task_id = _create_task([upload_image(photo)], prompt, aspect_ratio=aspect, resolution=TRANSLATE_RESOLUTION)
+            result_url = _wait(task_id, timeout=min(ATTEMPT_WAIT * 1.5, remaining))
+            response = httpx.get(result_url, timeout=60, follow_redirects=True)
+            response.raise_for_status()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            Image.open(io.BytesIO(response.content)).convert("RGB").save(dest, quality=94, subsampling=0)
+            return {"task_id": task_id, "model": _model(), "aspect_ratio": aspect, "resolution": TRANSLATE_RESOLUTION}
+        except Exception as exc:  # noqa: BLE001
+            error = exc
+            if attempt == 0:
+                time.sleep(5)
+    raise error or FluxUnavailable("translation budget exhausted")
 
 
 def render_card(photo: Path, reference: Path | None, prompt: str, dest: Path, budget: float = RENDER_BUDGET) -> dict:

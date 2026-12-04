@@ -32,6 +32,8 @@ def _topic(template: str, story: dict) -> str:
         return "injury"
     if template == "urgent" and action == "sack":
         return "sack"
+    if template == "infographic":
+        return "stats"
     if template in TOPIC_FALLBACKS:
         return template
     return "main"

@@ -18,7 +18,7 @@ is_background: false
    - код 3: Task `fn-copy` с `run_dir`, затем `pipeline.py after_copy --run-dir <run_dir>`.
    - код 1 (`machine_fail`): `pipeline.py rework --run-dir <run_dir> --target fn-copy|fn-design` по `failed_checks` (emoji/текст → copy, фото → design), не больше 2 раз; не помогло — шаг 6.
 4. Task `fn-critic` с `run_dir`. REWORK → `pipeline.py rework --run-dir <run_dir> --target <target>` и снова критик; всего не больше 2 возвратов.
-5. `python3 scripts/pipeline.py publish --run-dir <run_dir>` (сам проверяет critic PASS и рекламную паузу).
+5. `python3 scripts/pipeline.py publish --run-dir <run_dir>` (сам проверяет critic PASS и рекламу, при конфликте сдвигает слот). Успех: `sent`, `scheduled`, `queued` (уйдёт ровно в `publish_at`), `dry_run`.
 6. `python3 scripts/pipeline.py finish --run-dir <run_dir>` — `fixer=needed`: Task `fn-fixer` с `run_dir` и `brief`; `skip`: конец.
 
 Промпт любого Task — 2 строки: роль и `run_dir`. Правила роль читает сама.

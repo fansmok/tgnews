@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
-"""HTTP Webhook server for receiving Telegram ad channel updates.
+"""Webhook канала рекламы.
 
-When an ad schedule is posted to the ads channel, Telegram posts an update to this webhook.
-The server records the message in `memory/ads-inbox.json` and immediately re-plans the slot
-via `scripts/pipeline.py gate`.
+Новый или отредактированный пост расписания → `memory/ads-inbox.json` → пересчёт уже готовых постов
+(`newsagent.ads_watch.sync`) → `pipeline.py gate`. Фоновый поток шлёт очередь бота ровно в минуту.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.channels import messages_from_updates, read_inbox, save_inbox  # noqa: E402
-from newsagent.runtime import iso, load_dotenv, repo_root  # noqa: E402
+from newsagent.ads_watch import current_ads, flush_outbox, sync  # noqa: E402
+from newsagent.channels import messages_from_updates, remember_updates  # noqa: E402
+from newsagent.runtime import load_dotenv  # noqa: E402
+
+REACT = threading.Lock()
+OUTBOX_TICK = 20
 
 
 def trigger_preflight() -> str | None:
@@ -30,79 +35,87 @@ def trigger_preflight() -> str | None:
         text=True,
     )
     if proc.returncode == 1:
-        print(f"[ADS WEBHOOK] gate error: {proc.stdout.strip() or proc.stderr.strip()}", file=sys.stderr)
+        print(f"[ADS WEBHOOK] gate error: {proc.stdout.strip() or proc.stderr.strip()}", file=sys.stderr, flush=True)
         return None
     return proc.stdout.strip()
 
 
+def react() -> None:
+    """Пересчёт и gate по одному: два поста рекламы подряд не запускают два параллельных выпуска."""
+    with REACT:
+        try:
+            items, reader = current_ads()
+            result = sync(items, reader=reader, force=True)
+            for move in result["moves"]:
+                print(f"[ADS WEBHOOK] {move['status']}: {move['from']} -> {move['to']} ({move['why']})", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ADS WEBHOOK] replan error: {exc}", file=sys.stderr, flush=True)
+        print(f"[ADS WEBHOOK] gate: {trigger_preflight()}", flush=True)
+
+
+def outbox_loop() -> None:
+    while True:
+        try:
+            for item in flush_outbox(lead_seconds=OUTBOX_TICK + 5):
+                print(f"[ADS WEBHOOK] outbox {item['status']}: {item['publish_at']}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ADS WEBHOOK] outbox error: {exc}", file=sys.stderr, flush=True)
+        time.sleep(OUTBOX_TICK)
+
+
+def authorized(headers) -> bool:
+    secret = os.environ.get("WEBHOOK_SECRET", "").strip()
+    if not secret:
+        return True
+    return hmac.compare_digest(headers.get("X-Telegram-Bot-Api-Secret-Token", ""), secret)
+
+
 class AdsWebhookHandler(BaseHTTPRequestHandler):
+    def _reply(self, code: int, payload: dict) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode() + b"\n")
+
     def do_GET(self):
         if self.path in ("/", "/health"):
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"status": "ok", "service": "ads-webhook"}\n')
+            self._reply(200, {"status": "ok", "service": "ads-webhook"})
             return
-        self.send_response(404)
-        self.end_headers()
+        self._reply(404, {"ok": False})
 
     def do_POST(self):
-        load_dotenv()
+        if not authorized(self.headers):
+            self._reply(403, {"ok": False})
+            return
         channel = os.environ.get("ADS_CHANNEL", "").strip()
-        length = int(self.headers.get("Content-Length", 0))
+        length = int(self.headers.get("Content-Length", 0) or 0)
         body = self.rfile.read(length) if length > 0 else b"{}"
-
         try:
             payload = json.loads(body.decode("utf-8"))
         except Exception:  # noqa: BLE001
             payload = {}
 
-        # Handle direct trigger endpoint: POST /trigger
         if self.path == "/trigger":
-            run_id = trigger_preflight()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"status": "triggered", "run_id": run_id}).encode())
+            threading.Thread(target=react, daemon=True).start()
+            self._reply(200, {"status": "triggered"})
             return
 
-        # Telegram webhook update
         fresh, _ = messages_from_updates(payload if "result" in payload else {"result": [payload]}, channel)
-
-        if not fresh and "channel_post" in payload:
-            post = payload["channel_post"]
-            text = post.get("text") or post.get("caption") or ""
-            if text and "date" in post:
-                dt = datetime.fromtimestamp(int(post["date"]), tz=timezone.utc)
-                fresh = [{"text": text, "message_at": dt, "message_id": post.get("message_id")}]
-
         if fresh:
-            known = {item.get("message_id"): item for item in read_inbox()}
-            for item in fresh:
-                known[item.get("message_id")] = {
-                    "text": item["text"],
-                    "message_at": iso(item["message_at"]),
-                    "message_id": item.get("message_id"),
-                }
-            save_inbox(list(known.values()))
-            print(f"[ADS WEBHOOK] Received new ad message from channel. Triggering run...", flush=True)
-            run_id = trigger_preflight()
-            print(f"[ADS WEBHOOK] Triggered preflight run: {run_id}", flush=True)
-
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(b'{"ok": true}\n')
+            remember_updates(fresh)
+            print(f"[ADS WEBHOOK] пост рекламы ({len(fresh)}): пересчитываю расписание", flush=True)
+            threading.Thread(target=react, daemon=True).start()
+        self._reply(200, {"ok": True})
 
     def log_message(self, format, *args):
-        # Concise logging
-        sys.stderr.write(f"[ADS WEBHOOK] {args[0]} - {args[1]} {args[2]}\n")
+        sys.stderr.write(f"[ADS WEBHOOK] {format % args}\n")
 
 
 def main() -> int:
     load_dotenv()
     port = int(os.environ.get("WEBHOOK_PORT", "8080"))
-    server = HTTPServer(("0.0.0.0", port), AdsWebhookHandler)
+    threading.Thread(target=outbox_loop, daemon=True).start()
+    server = ThreadingHTTPServer(("0.0.0.0", port), AdsWebhookHandler)
     print(f"[ADS WEBHOOK] Server running on port {port}...", flush=True)
     try:
         server.serve_forever()

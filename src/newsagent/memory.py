@@ -286,7 +286,7 @@ def _now() -> str:
 
 def occupied_slots(conn: sqlite3.Connection) -> set[datetime]:
     rows = conn.execute(
-        "SELECT publish_at, status, updated_at FROM slots WHERE status IN ('preparing', 'scheduled', 'sent')"
+        "SELECT publish_at, status, updated_at FROM slots WHERE status IN ('preparing', 'scheduled', 'queued', 'sent')"
     ).fetchall()
     taken: set[datetime] = set()
     now = datetime.now(MSK)
@@ -303,7 +303,7 @@ def try_lock_slot(conn: sqlite3.Connection, publish_at: datetime, run_id: str) -
     now = _now()
     conn.execute("BEGIN IMMEDIATE")
     row = conn.execute("SELECT status, updated_at, run_id FROM slots WHERE publish_at = ?", (key,)).fetchone()
-    if row and row["status"] in {"preparing", "scheduled", "sent"}:
+    if row and row["status"] in {"preparing", "scheduled", "queued", "sent"}:
         updated = datetime.fromisoformat(row["updated_at"])
         stale = row["status"] == "preparing" and datetime.now(MSK) - updated > STALE_LOCK
         same_run = row["run_id"] == run_id and row["status"] == "preparing"
@@ -348,6 +348,43 @@ def set_slot_status(
     conn.commit()
 
 
+def pending_slots(conn: sqlite3.Connection, now: datetime) -> list[dict]:
+    """Посты, которые уже стоят в отложке Telegram или в очереди бота и ещё не вышли."""
+    rows = conn.execute(
+        "SELECT publish_at, run_id, status, message_id FROM slots WHERE status IN ('scheduled', 'queued')"
+    ).fetchall()
+    pending = []
+    for row in rows:
+        moment = datetime.fromisoformat(row["publish_at"]).astimezone(MSK)
+        if moment > now:
+            pending.append({**dict(row), "publish_at": moment})
+    return sorted(pending, key=lambda row: row["publish_at"])
+
+
+def move_slot(conn: sqlite3.Connection, old: datetime, new: datetime) -> None:
+    old_key = old.astimezone(MSK).replace(microsecond=0).isoformat(timespec="seconds")
+    new_key = new.astimezone(MSK).replace(microsecond=0).isoformat(timespec="seconds")
+    if old_key == new_key:
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute("SELECT run_id, status, message_id FROM slots WHERE publish_at = ?", (old_key,)).fetchone()
+    if row:
+        conn.execute("DELETE FROM slots WHERE publish_at = ?", (old_key,))
+        conn.execute(
+            """
+            INSERT INTO slots (publish_at, run_id, status, message_id, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(publish_at) DO UPDATE SET
+                run_id = excluded.run_id,
+                status = excluded.status,
+                message_id = excluded.message_id,
+                updated_at = excluded.updated_at
+            """,
+            (new_key, row["run_id"], row["status"], row["message_id"], _now()),
+        )
+    conn.execute("COMMIT")
+
+
 def prune_history(conn: sqlite3.Connection, now: datetime | None = None) -> int:
     """Оставляет истории постов и слоты только за последние два дня."""
     moment = now or datetime.now(MSK)
@@ -367,7 +404,7 @@ def is_duplicate(conn: sqlite3.Connection, item: dict) -> tuple[bool, str]:
     norm = title_norm(item.get("title") or "")
     since = (datetime.now(MSK) - timedelta(days=MEMORY_DAYS)).isoformat(timespec="seconds")
     recent = conn.execute(
-        "SELECT url, title, title_norm, event_key, action FROM stories WHERE created_at >= ? AND status IN ('scheduled', 'sent')",
+        "SELECT url, title, title_norm, event_key, action FROM stories WHERE created_at >= ? AND status IN ('scheduled', 'queued', 'sent')",
         (since,),
     ).fetchall()
     clubs = item.get("clubs") or []
@@ -389,6 +426,14 @@ def is_duplicate(conn: sqlite3.Connection, item: dict) -> tuple[bool, str]:
         ):
             return True, "player"
     return False, ""
+
+
+def recent_titles(conn: sqlite3.Connection, limit: int = 12) -> list[str]:
+    rows = conn.execute(
+        "SELECT title FROM stories WHERE status IN ('scheduled', 'sent', 'queued') ORDER BY created_at DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [row["title"] for row in rows if row["title"]]
 
 
 def remember_story(conn: sqlite3.Connection, item: dict, status: str) -> None:
@@ -444,6 +489,15 @@ def reserve_story(conn: sqlite3.Connection, item: dict) -> bool:
     )
     conn.commit()
     return cursor.rowcount == 1
+
+
+def forget_story(conn: sqlite3.Connection, item: dict) -> None:
+    """Пост из очереди так и не вышел: история снова доступна для выпуска."""
+    conn.execute(
+        "DELETE FROM stories WHERE url = ? AND status IN ('reserved', 'queued', 'scheduled')",
+        (canonical_url(item["url"]),),
+    )
+    conn.commit()
 
 
 def release_story_reservation(conn: sqlite3.Connection, item: dict) -> None:

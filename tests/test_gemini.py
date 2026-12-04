@@ -26,6 +26,23 @@ def test_generate_json_reads_model_text(monkeypatch):
     assert model == "gemini-test"
 
 
+def test_geo_block_stops_at_once_and_is_remembered(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    calls = []
+
+    class Response:
+        status_code = 400
+        text = '{"error": {"message": "User location is not supported for the API use.", "status": "FAILED_PRECONDITION"}}'
+
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: calls.append(1) or Response())
+    for _ in range(3):
+        try:
+            gemini.generate_json("привет", {"type": "OBJECT"}, temperature=0.2)
+        except GeminiUnavailable:
+            pass
+    assert len(calls) == 1
+
+
 def test_missing_key_is_unavailable(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     try:

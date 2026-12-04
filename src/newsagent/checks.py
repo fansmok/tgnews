@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from newsagent.branding import infographic_side
 from newsagent.caption import contains_ad, longest_common_run, mostly_cyrillic, render_post
 from newsagent.copytext import repeats_quote, restates_title
 from newsagent.emoji_sync import ALLOWED_PACKS
@@ -143,6 +144,10 @@ def machine_check(run_dir: Path) -> dict:
         _ok(checks, "photo")
 
     design_path = run_dir / (design.get("file") or "")
+    expected = (600, 600)
+    if design.get("template") == "infographic":
+        side = infographic_side()
+        expected = (side, side)
     if design.get("status") != "ok" or not design_path.exists():
         _fail(checks, "design", "missing designed image")
     else:
@@ -152,10 +157,10 @@ def machine_check(run_dir: Path) -> dict:
         except Exception:
             _fail(checks, "design", "designed image cannot be opened")
         else:
-            if size != (600, 600):
-                _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected 600x600")
+            if size != expected:
+                _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
             else:
-                _ok(checks, "design", "600x600")
+                _ok(checks, "design", f"{size[0]}x{size[1]}")
     if photo_review.get("verdict") != "PASS":
         _fail(checks, "photo_review", "photo review is missing or not PASS")
     else:

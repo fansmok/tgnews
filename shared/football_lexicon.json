@@ -721,7 +721,156 @@
         "sampdoria",
         "сампдория"
       ]
+    },
+    {
+      "id": "zenit",
+      "tier": "ru-top",
+      "aliases": [
+        "zenit",
+        "зенит*"
+      ]
+    },
+    {
+      "id": "spartak",
+      "tier": "ru-top",
+      "aliases": [
+        "spartak moscow",
+        "спартак*"
+      ]
+    },
+    {
+      "id": "cska",
+      "tier": "ru-top",
+      "aliases": [
+        "cska moscow",
+        "цска"
+      ]
+    },
+    {
+      "id": "lokomotiv",
+      "tier": "ru-top",
+      "aliases": [
+        "lokomotiv moscow",
+        "локомотив*"
+      ]
+    },
+    {
+      "id": "krasnodar",
+      "tier": "ru-top",
+      "aliases": [
+        "fc krasnodar",
+        "краснодар*"
+      ]
+    },
+    {
+      "id": "dynamo-moscow",
+      "tier": "ru-top",
+      "aliases": [
+        "dynamo moscow",
+        "динамо москва",
+        "московское динамо",
+        "московского динамо",
+        "бело-голуб*"
+      ]
+    },
+    {
+      "id": "rostov",
+      "tier": "ru",
+      "aliases": [
+        "fc rostov",
+        "ростов*"
+      ]
+    },
+    {
+      "id": "rubin",
+      "tier": "ru",
+      "aliases": [
+        "rubin kazan",
+        "рубин*"
+      ]
+    },
+    {
+      "id": "akhmat",
+      "tier": "ru",
+      "aliases": [
+        "akhmat",
+        "ахмат*"
+      ]
+    },
+    {
+      "id": "krylia",
+      "tier": "ru",
+      "aliases": [
+        "крылья советов",
+        "крыльев советов"
+      ]
     }
+  ],
+  "stars": [
+    {"id": "messi", "aliases": ["messi", "месси"]},
+    {"id": "ronaldo", "aliases": ["cristiano ronaldo", "криштиану", "роналду"]},
+    {"id": "mbappe", "aliases": ["mbappe", "mbappé", "мбаппе"]},
+    {"id": "haaland", "aliases": ["haaland", "холанд*", "холланд*"]},
+    {"id": "yamal", "aliases": ["lamine yamal", "yamal", "ямаль", "ямаля", "ямалю", "ямалем"]},
+    {"id": "vinicius", "aliases": ["vinicius", "винисиус*"]},
+    {"id": "bellingham", "aliases": ["bellingham", "беллингем*"]},
+    {"id": "salah", "aliases": ["salah", "салах*"]},
+    {"id": "kane", "aliases": ["harry kane", "гарри кейн*"]},
+    {"id": "neymar", "aliases": ["neymar", "неймар*"]},
+    {"id": "lewandowski", "aliases": ["lewandowski", "левандовск*"]},
+    {"id": "de-bruyne", "aliases": ["de bruyne", "де брейне"]},
+    {"id": "guardiola", "aliases": ["guardiola", "гвардиол*"]},
+    {"id": "ancelotti", "aliases": ["ancelotti", "анчелотти"]},
+    {"id": "klopp", "aliases": ["klopp", "клопп*"]},
+    {"id": "mourinho", "aliases": ["mourinho", "моуринь*"]},
+    {"id": "xabi-alonso", "aliases": ["xabi alonso", "хаби алонсо"]},
+    {"id": "flick", "aliases": ["hansi flick", "флик*"]},
+    {"id": "arteta", "aliases": ["arteta", "артет*"]},
+    {"id": "simeone", "aliases": ["simeone", "симеоне"]},
+    {"id": "pedri", "aliases": ["pedri", "педри"]},
+    {"id": "rodri", "aliases": ["rodri", "родри"]},
+    {"id": "dembele", "aliases": ["dembele", "dembélé", "дембеле"]},
+    {"id": "olise", "aliases": ["olise", "олисе"]},
+    {"id": "kvaratskhelia", "aliases": ["kvaratskhelia", "кварацхели*"]},
+    {"id": "safonov", "aliases": ["safonov", "сафонов*"]},
+    {"id": "batrakov", "aliases": ["батраков*"]},
+    {"id": "golovin", "aliases": ["головин*"]},
+    {"id": "zakharyan", "aliases": ["захарян*"]},
+    {"id": "ballon-dor", "aliases": ["ballon d'or", "золотой мяч", "золотого мяча"]}
+  ],
+  "noise": [
+    "где смотреть",
+    "смотрим в",
+    "смотрите в",
+    "прямая трансляция",
+    "онлайн-трансляция",
+    "текстовая трансляция",
+    "онлайн матча",
+    "выпуск",
+    "подкаст",
+    "квиз",
+    "викторин",
+    "конкурс",
+    "розыгрыш",
+    "разыгрываем",
+    "голосуй",
+    "голосование",
+    "опрос",
+    "бонус",
+    "скидк",
+    "билеты на",
+    "лига молодых",
+    "юношеск",
+    "молодежн",
+    "u-19",
+    "u-21",
+    "женск",
+    "fantasy",
+    "фэнтези",
+    "лига pari",
+    "фнл",
+    "вторая лига",
+    "медиалиг"
   ],
   "competitions": [
     {
@@ -849,7 +998,19 @@
     "боксер",
     "регби",
     "крикет",
-    "гандбол"
+    "гандбол",
+    "кхл",
+    "вхл",
+    "единой лиги",
+    "единая лига",
+    "хоккей с мячом",
+    "плаван*",
+    "фигурист*",
+    "фигурн*",
+    "лыжн*",
+    "шахмат*",
+    "киберспорт*",
+    "бокс*"
   ],
   "football_words": [
     "football",

@@ -83,6 +83,8 @@ def _card_text(story: dict, copy: dict | None) -> str:
 
 
 def pick_template(story: dict, copy: dict | None) -> str:
+    if (story or {}).get("visual") == "infographic":
+        return "infographic"
     action = (story or {}).get("action") or ""
     title = ((story or {}).get("title") or "").lower()
     if action == "result" and any(word in title for word in ("трансляц", " live", "live ")) and not re.search(r"\d\s*[:\-–]\s*\d", title):
@@ -533,6 +535,88 @@ def compose(source: Image.Image, *, template: str, headline: str, footer: str, f
         "scale": chosen["scale"],
         "slots": {key: [int(v) for v in value] for key, value in slots.items() if key != "bar"},
         "headline": headline,
+    }
+    return canvas.convert("RGB"), meta
+
+
+def infographic_side() -> int:
+    for item in brand_spec()["sizes"]:
+        if item.get("id") == "telegram-infographic":
+            return int(item["width"])
+    return 1080
+
+
+def crop_watermark(source: Image.Image, edge: str, share: float) -> Image.Image:
+    """Срезает только узкую полосу чужой подписи у края. Широкую полосу не трогаем: там может быть смысл."""
+    if edge not in {"top", "bottom"} or not 0.03 <= share <= 0.12:
+        return source
+    cut = int(source.height * share)
+    if edge == "top":
+        return source.crop((0, cut, source.width, source.height))
+    return source.crop((0, 0, source.width, source.height - cut))
+
+
+def compose_infographic(source: Image.Image, *, label: str, footer: str = "GOL88.RU") -> tuple[Image.Image, dict]:
+    """Картинка-новость целиком в фирменной рамке: без кадрирования, без перерисовки, только масштаб."""
+    side = infographic_side()
+    margin = max(20, side // 34)
+    badge_h = max(38, side // 17)
+    logo_size = max(58, int(side * 0.085))
+    canvas = Image.new("RGBA", (side, side), PANEL)
+    fade = Image.new("L", (1, 256))
+    fade.putdata([int(90 * (1 - index / 255) ** 1.6) for index in range(256)])
+    glow = Image.new("RGBA", (side, side), GREEN)
+    glow.putalpha(fade.resize((side, side), Image.Resampling.BILINEAR))
+    canvas.alpha_composite(glow)
+
+    badge_w = min(int(side * 0.5), badge_width("news", label, badge_h))
+    badge = (margin, margin, badge_w, badge_h)
+    chip = draw_chip("ФУТБОЛ 24/7", max(28, badge_h * 3 // 4))
+    chip_box = (side - margin - chip.width, margin + (badge_h - chip.height) // 2, chip.width, chip.height)
+    logo = (margin, side - margin - logo_size, logo_size, logo_size)
+    footer_box = (logo[0] + logo_size + margin // 2, logo[1], side // 2, logo_size)
+
+    top = badge[1] + badge_h + margin // 2
+    bottom = logo[1] - margin // 2
+    area = (margin, top, side - margin * 2, bottom - top)
+    content = ImageOps.contain(source.convert("RGB"), (area[2] - 8, area[3] - 8), method=Image.Resampling.LANCZOS)
+    photo = (
+        area[0] + (area[2] - content.width) // 2,
+        area[1] + (area[3] - content.height) // 2,
+        content.width,
+        content.height,
+    )
+    mat = Image.new("RGBA", (photo[2] + 8, photo[3] + 8), (0, 0, 0, 0))
+    ImageDraw.Draw(mat).rounded_rectangle((0, 0, mat.width - 1, mat.height - 1), radius=10, fill=YELLOW)
+    canvas.alpha_composite(mat, (photo[0] - 4, photo[1] - 4))
+    canvas.paste(content, (photo[0], photo[1]))
+
+    canvas.alpha_composite(draw_badge("news", label, badge_w, badge_h), (badge[0], badge[1]))
+    canvas.alpha_composite(chip, (chip_box[0], chip_box[1]))
+    canvas.alpha_composite(draw_logo(logo_size), (logo[0], logo[1]))
+    text_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    text_draw = ImageDraw.Draw(text_layer)
+    glyph, lines, line_h = _fit(text_draw, footer, "bold", footer_box[2], footer_box[3], 1, max(18, logo_size // 2))
+    _draw_lines(text_draw, lines, glyph, (footer_box[0], footer_box[1] + (footer_box[3] - line_h) // 2), line_h, YELLOW)
+    canvas.alpha_composite(text_layer)
+    canvas.alpha_composite(draw_frame(side, side, max(12, side // 48), max(4, side // 180)))
+    meta = {
+        "template": "infographic",
+        "badge": "news",
+        "label": label,
+        "elements": ["frame", "logo", "badge", "chip-247", "footer", "infographic"],
+        "size_id": "telegram-infographic",
+        "width": side,
+        "height": side,
+        "scale": round(min(content.width / max(1, source.width), content.height / max(1, source.height)), 3),
+        "slots": {
+            "photo": list(photo),
+            "badge": list(badge),
+            "logo": list(logo),
+            "footer": list(footer_box),
+            "chip": list(chip_box),
+        },
+        "headline": "",
     }
     return canvas.convert("RGB"), meta
 

@@ -35,6 +35,10 @@ def review(run_dir: Path) -> dict:
     if "headline" in slots and "footer" in slots and boxes_overlap(slots["headline"], slots["footer"]):
         issues.append("footer overlaps the headline")
     photo = slots.get("photo")
+    if design.get("template") == "infographic":
+        photo = None
+        if not design.get("source_width") or not design.get("source_height"):
+            issues.append("infographic source size is unknown")
     if photo:
         cx = photo[0] + photo[2] // 2
         cy = photo[1] + int(photo[3] * 0.35)

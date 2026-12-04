@@ -25,9 +25,11 @@
     "fixture": {"badge": "news", "label": "МАТЧ"},
     "stats": {"badge": "news", "label": "СТАТИСТИКА"},
     "scandal": {"badge": "urgent", "label": "СРОЧНО"},
-    "meme": {"badge": "news", "label": "ФУТБОЛ"}
+    "meme": {"badge": "news", "label": "ФУТБОЛ"},
+    "infographic": {"badge": "news", "label": "ИНФОГРАФИКА"}
   },
   "sizes": [
-    {"id": "telegram-600", "width": 600, "height": 600, "kind": "square"}
+    {"id": "telegram-600", "width": 600, "height": 600, "kind": "square"},
+    {"id": "telegram-infographic", "width": 1080, "height": 1080, "kind": "square"}
   ]
 }

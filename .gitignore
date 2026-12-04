@@ -29,3 +29,9 @@ memory/last-push.json
 memory/ads-inbox.json
 memory/sportonkp-posts.jsonl
 memory/cron-gate.log
+memory/ads-state.json
+memory/outbox.json
+memory/outbox.lock
+memory/replan-log.json
+memory/editor-cache.json
+memory/gemini-down.json

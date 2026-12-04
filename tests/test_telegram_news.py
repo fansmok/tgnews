@@ -1,0 +1,109 @@
+from datetime import datetime, timedelta, timezone
+
+from newsagent.channels import normalize_messages, parse_public_html, parse_views
+from newsagent.feeds import apply_views, dedupe_batch
+from newsagent.lexicon import load_lexicon
+from newsagent.telegram_news import clean_post, post_to_item
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+SOURCE = {"id": "tg-sportsru", "kind": "telegram", "weight": 10, "lang": "ru"}
+
+HTML = """
+<div class="tgme_widget_message_wrap">
+  <div class="tgme_widget_message" data-post="sportsru/1234">
+    <div class="tgme_widget_message_reply"><div class="js-message_reply_text">Старый пост про Спартак</div></div>
+    <a class="tgme_widget_message_photo_wrap" style="width:800px;background-image:url('https://cdn.t.me/photo.jpg')"></a>
+    <div class="tgme_widget_message_text js-message_text">Ямаль травмировал бедро и пропустит Эль Класико<br/>Барселона сообщила о сроках.</div>
+    <span class="tgme_widget_message_views">24.4K</span>
+    <a class="tgme_widget_message_date"><time datetime="2026-12-04T11:00:00+00:00"></time></a>
+  </div>
+</div>
+"""
+
+
+def test_public_post_keeps_id_photo_views_and_drops_reply_text():
+    [post] = parse_public_html(HTML)
+    assert post["message_id"] == 1234
+    assert post["photos"] == ["https://cdn.t.me/photo.jpg"]
+    assert post["views"] == 24400
+    assert "Спартак" not in post["text"]
+    assert parse_views("1.2M") == 1_200_000
+
+
+def test_normalize_messages_keeps_message_id_for_the_watcher():
+    [row] = normalize_messages([{"text": "Реклама 11:00", "message_at": "2026-12-04T08:00:00+00:00", "message_id": 7}])
+    assert row["message_id"] == 7
+
+
+def _post(text, **extra):
+    return {
+        "text": text,
+        "message_at": NOW - timedelta(hours=1),
+        "url": "https://t.me/sportsru/1",
+        "photos": ["https://cdn.t.me/p.jpg"],
+        "views": 1000,
+        **extra,
+    }
+
+
+def test_telegram_post_becomes_a_candidate_without_channel_tails():
+    text = "Ямаль травмировал бедро и пропустит Эль Класико\nБарселона сообщила о сроках восстановления.\nПодписывайтесь @sportsru"
+    item = post_to_item(_post(text.replace("Подписывайтесь @sportsru", "@sportsru")), SOURCE, NOW, 8, load_lexicon())
+    assert item is not None
+    assert item["source_kind"] == "telegram"
+    assert item["title"].startswith("Ямаль травмировал")
+    assert "@sportsru" not in item["post_text"]
+    assert clean_post("Гол Мбаппе\nhttps://t.me/x") == "Гол Мбаппе"
+
+
+def test_ads_forwards_and_text_without_photo_are_skipped():
+    lexicon = load_lexicon()
+    base = "Ямаль травмировал бедро и пропустит Эль Класико, Барселона сообщила о сроках."
+    assert post_to_item(_post(base + " Промокод на ставку"), SOURCE, NOW, 8, lexicon) is None
+    assert post_to_item(_post(base, forwarded=True), SOURCE, NOW, 8, lexicon) is None
+    assert post_to_item(_post(base, photos=[]), SOURCE, NOW, 8, lexicon) is None
+    resigned = post_to_item(_post("Тренер Ромы подал в отставку после поражения от Интера в Серии А."), SOURCE, NOW, 8, lexicon)
+    assert resigned is not None
+
+
+def test_old_posts_are_outside_the_window():
+    item = post_to_item(
+        _post("Ямаль травмировал бедро и пропустит Эль Класико, Барселона сообщила о сроках.", message_at=NOW - timedelta(hours=10)),
+        SOURCE,
+        NOW,
+        8,
+        load_lexicon(),
+    )
+    assert item is None
+
+
+def test_same_story_from_several_sources_rises_with_coverage():
+    lexicon = load_lexicon()
+    text = "Ямаль травмировал бедро и пропустит Эль Класико, Барселона сообщила о сроках."
+    items = [
+        post_to_item(_post(text, url=f"https://t.me/{name}/1"), {**SOURCE, "id": f"tg-{name}"}, NOW, 8, lexicon)
+        for name in ("a", "b", "c")
+    ]
+    single = items[0]["score"]
+    [lead] = dedupe_batch(items)
+    assert lead["coverage"] == 3
+    assert lead["score"] > single
+    assert len(lead["also"]) == 2
+
+
+def test_post_gaining_views_faster_than_channel_median_is_hot():
+    lexicon = load_lexicon()
+    texts = [
+        "Ямаль травмировал бедро и пропустит Эль Класико, Барселона сообщила о сроках.",
+        "Холанд оформил хет-трик за Манчестер Сити в матче АПЛ против Челси.",
+        "Мбаппе забил два мяча за Реал Мадрид в матче Ла Лиги против Севильи.",
+        "Салах продлил контракт с Ливерпулем до 2028 года, сообщил клуб.",
+    ]
+    views = [90000, 1000, 1100, 900]
+    items = [
+        post_to_item(_post(text, views=count, url=f"https://t.me/sportsru/{index}"), SOURCE, NOW, 8, lexicon)
+        for index, (text, count) in enumerate(zip(texts, views))
+    ]
+    apply_views(items)
+    assert items[0]["hot"] > 0
+    assert items[0]["hot"] > items[1].get("hot", 0)

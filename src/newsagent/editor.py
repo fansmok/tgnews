@@ -1,0 +1,98 @@
+"""Редактор выпуска: Gemini выбирает из шортлиста самую яркую новость, как это сделал бы человек."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from newsagent.gemini import GeminiUnavailable, generate_json
+from newsagent.runtime import iso, now_msk, parse_iso, read_json, repo_root, write_json
+
+SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "r": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {"id": {"type": "INTEGER"}, "i": {"type": "INTEGER"}, "skip": {"type": "BOOLEAN"}},
+                "required": ["id", "i", "skip"],
+            },
+        }
+    },
+    "required": ["r"],
+}
+EDITOR_WEIGHT = 4
+CACHE_TTL = timedelta(hours=12)
+SUMMARY_CHARS = 150
+
+
+def _line(index: int, item: dict) -> str:
+    age = item.get("age_hours")
+    meta = f"{age:.0f}ч" if isinstance(age, (int, float)) else "?ч"
+    if (item.get("coverage") or 1) > 1:
+        meta += f", источников {item['coverage']}"
+    summary = (item.get("summary") or "").replace("\n", " ")[:SUMMARY_CHARS]
+    return f"[{index}] {item.get('title')} — {summary} ({meta})"
+
+
+def prompt(items: list[dict], recent_titles: list[str]) -> str:
+    lines = "\n".join(_line(index, item) for index, item in enumerate(items))
+    recent = "\n".join(f"- {title}" for title in recent_titles[:6]) or "- нет"
+    return f"""Ты выпускающий редактор массового русскоязычного футбольного Telegram-канала (топ-клубы Европы и РПЛ).
+Оцени важность i (0–10) каждой новости:
+9–10 громкий трансфер/отставка, травма звезды, скандал, рекорд, итог большого матча, «Золотой мяч», сенсация;
+6–8 важное у топ-клуба или звезды, сильная цитата, заметная статистика;
+3–5 рядовое; 0–2 мелкая лига, юноши, не футбол.
+skip=true — реклама, анонс эфира, опрос, не новость или повтор уже вышедшего:
+{recent}
+
+{lines}
+"""
+
+
+def rank(items: list[dict], recent_titles: list[str] | None = None) -> dict:
+    """Возвращает {"engine", "ratings": {index: {...}}}. Без Gemini — пустые оценки, порядок по score."""
+    if not items:
+        return {"engine": "none", "ratings": {}}
+    try:
+        data, model = generate_json(prompt(items, recent_titles or []), SCHEMA, temperature=0.1)
+    except GeminiUnavailable as exc:
+        return {"engine": "score", "detail": str(exc), "ratings": {}}
+    ratings: dict[int, dict] = {}
+    for row in data.get("r") or []:
+        try:
+            index = int(row.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= index < len(items):
+            ratings[index] = {"importance": max(0, min(10, int(row.get("i") or 0))), "skip": bool(row.get("skip"))}
+    return {"engine": model, "ratings": ratings}
+
+
+def cache_path():
+    return repo_root() / "memory" / "editor-cache.json"
+
+
+def cached_ratings(shortlist: list[dict], recent_titles: list[str]) -> tuple[dict[str, dict], str]:
+    """Оценка новости живёт 12 часов на все запуски: Gemini видит только новые URL."""
+    path = cache_path()
+    now = now_msk()
+    stored = read_json(path).get("by_url") if path.exists() else {}
+    known = {url: row for url, row in (stored or {}).items() if now - parse_iso(row["at"]) < CACHE_TTL}
+    missing = [item for item in shortlist if item["url"] not in known]
+    engine = "cache"
+    if missing:
+        result = rank(missing, recent_titles)
+        engine = result["engine"]
+        for index, rating in result["ratings"].items():
+            known[missing[index]["url"]] = {**rating, "at": iso(now)}
+        if result["ratings"] or len(known) != len(stored or {}):
+            write_json(path, {"by_url": known})
+    return known, engine
+
+
+def final_score(item: dict, rating: dict | None) -> float:
+    if not rating:
+        return float(item.get("score", 0))
+    if rating.get("skip"):
+        return -1000.0
+    return float(item.get("score", 0)) + EDITOR_WEIGHT * (rating["importance"] - 5)

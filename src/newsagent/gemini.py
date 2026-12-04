@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import time
@@ -7,8 +8,11 @@ from typing import Any
 
 import httpx
 
+from newsagent.runtime import repo_root
+
 ROOT = "https://generativelanguage.googleapis.com/v1beta"
 PREFERRED = (
+    "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3-flash",
@@ -17,8 +21,39 @@ PREFERRED = (
 )
 
 
+DOWN_TTL = 15 * 60
+
+
 class GeminiUnavailable(RuntimeError):
     pass
+
+
+def _down_path():
+    return repo_root() / "memory" / "gemini-down.json"
+
+
+def _check_down() -> None:
+    path = _down_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if time.time() - float(data.get("at") or 0) < DOWN_TTL:
+        raise GeminiUnavailable(f"cached: {data.get('reason')}")
+
+
+def _mark_down(reason: str) -> GeminiUnavailable:
+    """Гео-блок или неверный ключ не лечатся другой моделью: остальные этапы выпуска не тратят запросы."""
+    try:
+        _down_path().write_text(json.dumps({"at": time.time(), "reason": reason}), encoding="utf-8")
+    except OSError:
+        pass
+    return GeminiUnavailable(reason)
+
+
+def _fatal_400(response: httpx.Response) -> bool:
+    text = response.text[:2000].lower()
+    return "location is not supported" in text or "api key not valid" in text or "failed_precondition" in text
 
 
 def _key() -> str:
@@ -71,15 +106,27 @@ def _candidate_text(payload: dict[str, Any]) -> str:
     return "\n".join(texts)
 
 
-def generate_json(prompt: str, schema: dict[str, Any], *, temperature: float) -> tuple[dict[str, Any], str]:
+def image_part(payload: bytes, mime: str = "image/jpeg") -> dict[str, Any]:
+    return {"inline_data": {"mime_type": mime, "data": base64.b64encode(payload).decode("ascii")}}
+
+
+def generate_json(
+    prompt: str,
+    schema: dict[str, Any],
+    *,
+    temperature: float,
+    images: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], str]:
     body = {
-        "contents": [{"parts": [{"text": prompt}]}],
+        "contents": [{"parts": [*(images or []), {"text": prompt}]}],
         "generationConfig": {
             "temperature": temperature,
             "responseMimeType": "application/json",
             "responseSchema": schema,
         },
     }
+    _key()
+    _check_down()
     models = model_order()
     listed = False
     last = "no model"
@@ -93,7 +140,7 @@ def generate_json(prompt: str, schema: dict[str, Any], *, temperature: float) ->
                     f"{ROOT}/models/{model}:generateContent",
                     headers=_headers(),
                     json=body,
-                    timeout=45,
+                    timeout=90 if images else 45,
                 )
             except httpx.HTTPError as exc:
                 last = type(exc).__name__
@@ -104,7 +151,9 @@ def generate_json(prompt: str, schema: dict[str, Any], *, temperature: float) ->
                 time.sleep(0.4 * (attempt + 1))
                 continue
             if response.status_code in (401, 403):
-                raise GeminiUnavailable(f"auth {response.status_code}")
+                raise _mark_down(f"auth {response.status_code}")
+            if response.status_code == 400 and _fatal_400(response):
+                raise _mark_down(f"{model} 400 location/key")
             if response.status_code == 404 and not listed:
                 listed = True
                 for name in list_flash_models():

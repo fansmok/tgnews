@@ -2,14 +2,21 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.memory import connect, is_duplicate  # noqa: E402
+from newsagent.editor import cached_ratings, final_score  # noqa: E402
+from newsagent.memory import connect, is_duplicate, recent_titles  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
+
+
+def shortlist_size() -> int:
+    sources = json.loads((repo_root() / "shared" / "sources.json").read_text(encoding="utf-8"))
+    return int(sources.get("editor_shortlist", 8))
 
 
 def main() -> int:
@@ -27,7 +34,8 @@ def main() -> int:
         exclude = set(read_json(exclude_path).get("urls") or [])
     conn = connect(repo_root() / "memory" / "news.db")
     skipped = []
-    selected = None
+    shortlist: list[dict] = []
+    limit = shortlist_size()
     for item in sorted(payload.get("items") or [], key=lambda row: row.get("score", 0), reverse=True):
         if item["url"] in exclude:
             skipped.append({"url": item["url"], "reason": "excluded"})
@@ -36,21 +44,40 @@ def main() -> int:
         if duplicate:
             skipped.append({"url": item["url"], "reason": reason})
             continue
-        selected = item
-        break
-    if not selected:
+        shortlist.append(item)
+        if len(shortlist) >= limit:
+            break
+    if not shortlist:
         write_json(
             run_dir / "memory-decision.json",
             {"duplicate": False, "selected_url": None, "reason": "no_fresh_story", "skipped": skipped},
         )
         print("NO_NEWS")
         return 2
+    ratings, engine = cached_ratings(shortlist, recent_titles(conn))
+    ordered = sorted(shortlist, key=lambda item: final_score(item, ratings.get(item["url"])), reverse=True)
+    selected = ordered[0]
+    if final_score(selected, ratings.get(selected["url"])) <= -1000:
+        write_json(
+            run_dir / "memory-decision.json",
+            {"duplicate": False, "selected_url": None, "reason": "editor_skipped_all", "skipped": skipped},
+        )
+        print("NO_NEWS editor skipped every candidate")
+        return 2
+    rating = ratings.get(selected["url"]) or {}
+    selected = {**selected, "editor": {"engine": engine, **rating}}
     write_json(
         run_dir / "memory-decision.json",
-        {"duplicate": False, "selected_url": selected["url"], "reason": "new", "skipped": skipped},
+        {
+            "duplicate": False,
+            "selected_url": selected["url"],
+            "reason": "new",
+            "editor": engine,
+            "skipped": skipped,
+        },
     )
     write_json(run_dir / "story.json", selected)
-    print(f"selected={selected['url']}")
+    print(f"selected={selected['url']} editor={engine} importance={rating.get('importance', '-')}")
     return 0
 
 

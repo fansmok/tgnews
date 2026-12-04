@@ -13,9 +13,16 @@ from PIL import Image, ImageOps
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.branding import brand_spec, compose, pick_template, pillow_footer  # noqa: E402
-from newsagent.flux import FluxUnavailable, build_prompt, render_card  # noqa: E402
+from newsagent.branding import (  # noqa: E402
+    brand_spec,
+    compose_infographic,
+    crop_watermark,
+    pick_template,
+    pillow_footer,
+)
+from newsagent.flux import FluxUnavailable, build_prompt, render_card, translate_image  # noqa: E402
 from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.vision import numbers_of, same_numbers  # noqa: E402
 
 
 def _facts(story: dict, copy: dict) -> dict:
@@ -53,6 +60,82 @@ def _facts(story: dict, copy: dict) -> dict:
     }
 
 
+def translated_source(run_dir: Path, photo_file: str, kind: dict, force: bool) -> tuple[Path, dict]:
+    """Перевод надписей через Kie и сверка цифр Gemini. Любое сомнение — остаётся оригинал."""
+    original = run_dir / photo_file
+    info: dict = {"translation": "not_needed"}
+    if not kind.get("translate"):
+        return original, info
+    pairs = [item for item in kind.get("texts") or [] if item.get("src") and item.get("ru")]
+    target = run_dir / "photo-ru.jpg"
+    checked = run_dir / "photo-ru.json"
+    try:
+        if force or not target.exists():
+            checked.unlink(missing_ok=True)
+            plain = run_dir / "photo-src.jpg"
+            with Image.open(original) as image:
+                image.convert("RGB").save(plain, quality=95)
+            info.update(translate_image(plain, pairs, target))
+        if checked.exists():
+            after = read_json(checked)["numbers"]
+        else:
+            after = numbers_of(target)
+            write_json(checked, {"numbers": after})
+    except Exception as exc:  # noqa: BLE001
+        target.unlink(missing_ok=True)
+        checked.unlink(missing_ok=True)
+        return original, {"translation": "failed", "translation_error": str(exc)[:300]}
+    before = [str(item) for item in kind.get("numbers") or []]
+    if not same_numbers(before, after):
+        return original, {
+            **info,
+            "translation": "rejected",
+            "translation_error": "цифры на переводе не совпали с оригиналом",
+            "numbers_before": before[:40],
+            "numbers_after": after[:40],
+        }
+    return target, {**info, "translation": "ok", "pairs": len(pairs)}
+
+
+def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: bool) -> int:
+    kind = read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").exists() else {}
+    out = run_dir / "designed.jpg"
+    design_path = run_dir / "design.json"
+    fingerprint = hashlib.sha256((run_dir / photo["file"]).read_bytes())
+    fingerprint.update(json.dumps(kind, sort_keys=True, ensure_ascii=False).encode())
+    input_hash = fingerprint.hexdigest()
+    if design_path.exists() and out.exists() and not force:
+        previous = read_json(design_path)
+        if previous.get("status") == "ok" and previous.get("input_hash") == input_hash:
+            print(f"reused infographic {previous.get('width')}x{previous.get('height')}")
+            return 0
+    source_path, translation = translated_source(run_dir, photo["file"], kind, force)
+    with Image.open(source_path) as opened:
+        source = opened.convert("RGB")
+    source = crop_watermark(source, str(kind.get("watermark") or "none"), float(kind.get("watermark_share") or 0))
+    label = kind.get("label") or brand_spec()["templates"]["infographic"]["label"]
+    image, meta = compose_infographic(source, label=label, footer=pillow_footer(story))
+    image.save(out, quality=94, subsampling=0)
+    with Image.open(run_dir / photo["file"]) as original:
+        source_width, source_height = original.size
+    meta.update(
+        {
+            "status": "ok",
+            "engine": "infographic-frame",
+            "file": "designed.jpg",
+            "source_file": source_path.name,
+            "source_width": source_width,
+            "source_height": source_height,
+            "input_hash": input_hash,
+            "vision_engine": kind.get("engine"),
+            **translation,
+        }
+    )
+    write_json(design_path, meta)
+    print(f"designed infographic {meta['width']}x{meta['height']} translation={translation['translation']}")
+    return 0
+
+
 def main() -> int:
     load_dotenv()
     parser = argparse.ArgumentParser()
@@ -67,6 +150,8 @@ def main() -> int:
         print("ERROR copy.json is required before design")
         return 1
     copy = read_json(copy_path)
+    if story.get("visual") == "infographic":
+        return compose_infographic_card(run_dir, story, photo, args.force)
     source = Image.open(run_dir / photo["file"])
     source_width, source_height = source.size
     template = pick_template(story, copy)

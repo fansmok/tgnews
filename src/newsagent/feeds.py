@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import calendar
+import math
 import re
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 from email.utils import parsedate_to_datetime
+from statistics import median
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import feedparser
 
 from newsagent.lexicon import classify, event_key, load_lexicon
-from newsagent.memory import canonical_url, similar, title_norm
+from newsagent.memory import canonical_url, jaccard, person_skeletons, similar, title_norm
 from newsagent.runtime import iso
 
 
@@ -20,9 +22,14 @@ SKIP_URL = re.compile(
     re.IGNORECASE,
 )
 VIDEO_DIGEST = re.compile(r"\b(?:видео[\s-]?дайджест|video[\s-]+digest)\b", re.IGNORECASE)
-ACTION_BONUS = {"result": 6, "transfer": 6, "injury": 5, "sack": 5, "red-card": 3}
+ACTION_BONUS = {"result": 6, "transfer": 6, "injury": 5, "sack": 5, "red-card": 3, "contract": 3}
 FRESH_ACTIONS = {"result", "lineup"}
 FRESH_SECONDS = 10 * 60
+NOISE_PENALTY = 12
+STAR_BONUS = 4
+COVERAGE_BONUS = 5
+COVERAGE_CAP = 15
+HOT_CAP = 10
 MSK = ZoneInfo("Europe/Moscow")
 
 
@@ -74,86 +81,171 @@ def image_urls(entry: dict) -> list[str]:
     return found
 
 
+def recency_points(age: float | None) -> int:
+    """Свежая новость последних часов весит больше: 10 очков в первый час, ноль после ~7 часов."""
+    if age is None:
+        return 0
+    return max(0, min(10, int(round(10 - max(0.0, age) * 1.5))))
+
+
+def build_item(
+    source: dict,
+    *,
+    title: str,
+    summary: str,
+    link: str,
+    published: datetime | None,
+    images: list[str],
+    now: datetime,
+    max_age_hours: float,
+    lexicon: dict,
+    extra: dict | None = None,
+) -> dict | None:
+    """Одна карточка-кандидат для RSS и Telegram. None — новость не подходит."""
+    if not title or not link or SKIP_URL.search(link) or VIDEO_DIGEST.search(title) or VIDEO_DIGEST.search(summary):
+        return None
+    age = None
+    if published is not None:
+        age = (now.astimezone(timezone.utc) - published.astimezone(timezone.utc)).total_seconds() / 3600
+        if age < -1:
+            return None
+    verdict = classify(title, summary, lexicon, link)
+    if not verdict["keep"]:
+        return None
+    if verdict["action"] in FRESH_ACTIONS:
+        if age is None or age * 3600 > FRESH_SECONDS:
+            return None
+    elif age is not None and age > max_age_hours:
+        return None
+    day = (published or now).astimezone(MSK).date().isoformat()
+    feature_penalty = 8 if FEATURE.search(title) else 0
+    fresh_bonus = 40 if verdict["action"] in FRESH_ACTIONS else 0
+    noise_penalty = NOISE_PENALTY if verdict["noise"] else 0
+    star_bonus = min(2, len(verdict["stars"])) * STAR_BONUS
+    score = (
+        source.get("weight", 1)
+        + verdict["tier"] * 2
+        + star_bonus
+        + recency_points(age)
+        + ACTION_BONUS.get(verdict["action"], 0)
+        + fresh_bonus
+        - feature_penalty
+        - noise_penalty
+    )
+    item = {
+        "source_id": source["id"],
+        "source_kind": source.get("kind", "rss"),
+        "source_weight": source.get("weight", 1),
+        "lang": source.get("lang", ""),
+        "title": title,
+        "summary": summary[:2000],
+        "url": canonical_url(link),
+        "published_at": iso(published) if published else "",
+        "age_hours": None if age is None else round(age, 2),
+        "image_urls": images,
+        "clubs": verdict["clubs"],
+        "competitions": verdict["competitions"],
+        "stars": verdict["stars"],
+        "noise": verdict["noise"],
+        "action": verdict["action"],
+        "tier": verdict["tier"],
+        "event_key": event_key(day, verdict["action"], verdict["clubs"]),
+        "score": score,
+    }
+    if extra:
+        item.update(extra)
+    return item
+
+
 def parse_feed(payload: bytes | str, source: dict, now: datetime, max_age_hours: float, lexicon: dict | None = None) -> list[dict]:
     lexicon = lexicon or load_lexicon()
     parsed = feedparser.parse(payload)
     items: list[dict] = []
     for entry in parsed.entries:
-        title = (entry.get("title") or "").strip()
-        link = (entry.get("link") or "").strip()
-        summary = (entry.get("summary") or entry.get("description") or "").strip()
-        if (
-            not title
-            or not link
-            or SKIP_URL.search(link)
-            or VIDEO_DIGEST.search(title)
-            or VIDEO_DIGEST.search(summary)
-        ):
-            continue
-        published = _entry_dt(entry)
-        age = None
-        if published is not None:
-            age = (now.astimezone(timezone.utc) - published.astimezone(timezone.utc)).total_seconds() / 3600
-            if age < -1:
-                continue
-        verdict = classify(title, summary, lexicon, link)
-        if not verdict["keep"]:
-            continue
-        same_day = published is None or published.astimezone(MSK).date() == now.astimezone(MSK).date()
-        if verdict["action"] in FRESH_ACTIONS:
-            if age is None or age * 3600 > FRESH_SECONDS:
-                continue
-        elif not same_day and (age is not None and age > max(max_age_hours, 24)):
-            continue
-        day = (published or now).astimezone(MSK).date().isoformat()
-        recency = 0 if age is None else max(0, min(8, int(8 - age)))
-        feature_penalty = 8 if FEATURE.search(title) else 0
-        fresh_bonus = 40 if verdict["action"] in FRESH_ACTIONS else 0
-        score = (
-            source.get("weight", 1)
-            + verdict["tier"] * 2
-            + recency
-            + ACTION_BONUS.get(verdict["action"], 0)
-            + fresh_bonus
-            - feature_penalty
+        item = build_item(
+            source,
+            title=(entry.get("title") or "").strip(),
+            summary=(entry.get("summary") or entry.get("description") or "").strip(),
+            link=(entry.get("link") or "").strip(),
+            published=_entry_dt(entry),
+            images=image_urls(entry),
+            now=now,
+            max_age_hours=max_age_hours,
+            lexicon=lexicon,
         )
-        items.append(
-            {
-                "source_id": source["id"],
-                "source_weight": source.get("weight", 1),
-                "lang": source.get("lang", ""),
-                "title": title,
-                "summary": summary[:2000],
-                "url": canonical_url(link),
-                "published_at": iso(published) if published else "",
-                "age_hours": None if age is None else round(age, 2),
-                "image_urls": image_urls(entry),
-                "clubs": verdict["clubs"],
-                "competitions": verdict["competitions"],
-                "action": verdict["action"],
-                "tier": verdict["tier"],
-                "event_key": event_key(day, verdict["action"], verdict["clubs"]),
-                "score": score,
-            }
-        )
+        if item:
+            items.append(item)
     return items
 
 
+def apply_views(items: list[dict]) -> list[dict]:
+    """Просмотры Telegram относительно своего канала: пост, который набирает быстрее медианы, обсуждают."""
+    by_source: dict[str, list[float]] = {}
+    for item in items:
+        if item.get("views"):
+            by_source.setdefault(item["source_id"], []).append(_velocity(item))
+    for item in items:
+        pool = by_source.get(item["source_id"]) or []
+        if not item.get("views") or len(pool) < 3:
+            continue
+        base = median(pool) or 1.0
+        ratio = _velocity(item) / base
+        hot = max(-4, min(HOT_CAP, int(round(math.log2(max(ratio, 1e-3)) * 4))))
+        item["hot"] = hot
+        item["score"] += hot
+    return items
+
+
+def _velocity(item: dict) -> float:
+    age = item.get("age_hours")
+    hours = max(0.5, float(age)) if age is not None else 3.0
+    return float(item.get("views") or 0) / hours
+
+
+def same_story(left: dict, right: dict) -> bool:
+    if left["url"] == right["url"]:
+        return True
+    left_norm, right_norm = title_norm(left["title"]), title_norm(right["title"])
+    if similar(left_norm, right_norm) >= 0.62:
+        return True
+    if left.get("event_key") and left["event_key"] == right.get("event_key"):
+        if left.get("action") == "result" or jaccard(left_norm, right_norm) >= 0.3:
+            return True
+    shared_clubs = set(left.get("clubs") or []) & set(right.get("clubs") or [])
+    shared_stars = set(left.get("stars") or []) & set(right.get("stars") or [])
+    if (shared_clubs or shared_stars) and left.get("action") == right.get("action"):
+        if person_skeletons(left["title"]) & person_skeletons(right["title"]):
+            return True
+    return False
+
+
 def dedupe_batch(items: list[dict]) -> list[dict]:
-    kept: list[dict] = []
+    """Склеивает одну историю из разных источников. Чем больше источников, тем выше новость."""
+    clusters: list[dict] = []
     for item in sorted(items, key=lambda row: row["score"], reverse=True):
-        norm = title_norm(item["title"])
-        duplicate = False
-        for previous in kept:
-            if item["url"] == previous["url"]:
-                duplicate = True
-                break
-            if similar(norm, title_norm(previous["title"])) >= 0.84:
-                duplicate = True
-                break
-            if item["event_key"] and item["event_key"] == previous["event_key"] and item["action"] == "result":
-                duplicate = True
-                break
-        if not duplicate:
-            kept.append(item)
+        home = next((cluster for cluster in clusters if same_story(cluster["lead"], item)), None)
+        if home is None:
+            clusters.append({"lead": dict(item), "members": [item]})
+            continue
+        home["members"].append(item)
+    kept: list[dict] = []
+    for cluster in clusters:
+        lead = cluster["lead"]
+        sources = {member["source_id"] for member in cluster["members"]}
+        coverage = len(sources)
+        lead["coverage"] = coverage
+        if coverage > 1:
+            lead["score"] += min(COVERAGE_CAP, COVERAGE_BONUS * (coverage - 1))
+            lead["also"] = [
+                {"source_id": member["source_id"], "url": member["url"], "title": member["title"]}
+                for member in cluster["members"][1:6]
+            ]
+            images = list(lead.get("image_urls") or [])
+            for member in cluster["members"][1:]:
+                for url in member.get("image_urls") or []:
+                    if url not in images:
+                        images.append(url)
+            lead["image_urls"] = images
+        kept.append(lead)
+    kept.sort(key=lambda row: row["score"], reverse=True)
     return kept

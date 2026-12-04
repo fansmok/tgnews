@@ -23,18 +23,76 @@ def username_of(channel: str) -> str | None:
     return None
 
 
+_BG_URL = re.compile(r"background-image:\s*url\(['\"]?([^'\")]+)['\"]?\)")
+_VIEWS = re.compile(r"^([\d.,]+)\s*([KMkm]?)$")
+
+
+def parse_views(raw: str) -> int:
+    match = _VIEWS.match((raw or "").strip())
+    if not match:
+        return 0
+    number = float(match.group(1).replace(",", "."))
+    scale = {"k": 1_000, "m": 1_000_000}.get(match.group(2).lower(), 1)
+    return int(number * scale)
+
+
+def _post_text(node) -> str:
+    for text_node in node.select(".tgme_widget_message_text"):
+        classes = text_node.get("class") or []
+        if "js-message_reply_text" in classes:
+            continue
+        if text_node.find_parent(class_="tgme_widget_message_reply"):
+            continue
+        for br in text_node.find_all("br"):
+            br.replace_with("\n")
+        return text_node.get_text("", strip=False).strip()
+    return ""
+
+
+def _photos(node) -> list[str]:
+    found: list[str] = []
+    for photo in node.select(".tgme_widget_message_photo_wrap"):
+        if photo.find_parent(class_="tgme_widget_message_reply"):
+            continue
+        match = _BG_URL.search(photo.get("style") or "")
+        if match:
+            url = match.group(1)
+            if url.startswith("//"):
+                url = "https:" + url
+            if url not in found:
+                found.append(url)
+    return found
+
+
 def parse_public_html(html: str) -> list[dict]:
+    """Посты из t.me/s/<канал>: новые первыми. Текст ответа (reply) в пост не попадает."""
     soup = BeautifulSoup(html, "lxml")
     messages: list[dict] = []
     for node in soup.select(".tgme_widget_message_wrap"):
-        text_node = node.select_one(".tgme_widget_message_text")
-        time_node = node.select_one("time")
-        if not text_node or not time_node or not time_node.get("datetime"):
+        message = node.select_one(".tgme_widget_message") or node
+        time_node = node.select_one(".tgme_widget_message_date time") or node.select_one("time")
+        if not time_node or not time_node.get("datetime"):
             continue
+        text = _post_text(node)
+        photos = _photos(node)
+        if not text and not photos:
+            continue
+        post = message.get("data-post") or ""
+        message_id = None
+        if "/" in post and post.rsplit("/", 1)[1].isdigit():
+            message_id = int(post.rsplit("/", 1)[1])
+        views_node = node.select_one(".tgme_widget_message_views")
         messages.append(
             {
-                "text": text_node.get_text("\n", strip=True),
+                "text": text,
                 "message_at": datetime.fromisoformat(time_node["datetime"]),
+                "message_id": message_id,
+                "url": f"https://t.me/{post}" if post else "",
+                "photos": photos,
+                "views": parse_views(views_node.get_text(strip=True)) if views_node else 0,
+                "has_video": bool(node.select(".tgme_widget_message_video_player, .tgme_widget_message_roundvideo_player")),
+                "forwarded": bool(node.select_one(".tgme_widget_message_forwarded_from")),
+                "edited": "edited" in (node.select_one(".tgme_widget_message_meta") or node).get_text(" ", strip=True).lower(),
             }
         )
     messages.reverse()
@@ -49,9 +107,21 @@ def inspect_public(username: str) -> tuple[list[dict], bool]:
         follow_redirects=True,
     )
     response.raise_for_status()
-    messages = parse_public_html(response.text)
+    messages = [item for item in parse_public_html(response.text) if item["text"]]
     hidden = not messages and "/s/" not in str(response.url)
     return messages, hidden
+
+
+def fetch_public_posts(username: str, timeout: float = 20) -> list[dict]:
+    """Все посты канала с фото и просмотрами — для сборщика новостей."""
+    response = httpx.get(
+        f"https://t.me/s/{username}",
+        headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ru-RU,ru;q=0.9"},
+        timeout=timeout,
+        follow_redirects=True,
+    )
+    response.raise_for_status()
+    return parse_public_html(response.text)
 
 
 def fetch_public(username: str) -> list[dict]:
@@ -71,13 +141,15 @@ def messages_from_updates(payload: dict, channel: str) -> tuple[list[dict], int 
     rows = []
     offset = None
     for update in payload.get("result") or []:
-        offset = max(offset or 0, int(update["update_id"]) + 1)
-        post = update.get("channel_post") or {}
+        if "update_id" in update:
+            offset = max(offset or 0, int(update["update_id"]) + 1)
+        post = update.get("channel_post") or update.get("edited_channel_post") or {}
         chat = post.get("chat") or {}
         text = post.get("text") or post.get("caption") or ""
         if not text or not same_channel(chat, channel) or "date" not in post:
             continue
-        moment = datetime.fromtimestamp(int(post["date"]), tz=timezone.utc)
+        stamp = post.get("edit_date") or post["date"]
+        moment = datetime.fromtimestamp(int(stamp), tz=timezone.utc)
         rows.append({"text": text, "message_at": moment, "message_id": post.get("message_id")})
     return rows, offset
 
@@ -104,7 +176,22 @@ def save_inbox(messages: list[dict]) -> None:
                 "message_id": message.get("message_id"),
             }
         )
+    stored.sort(key=lambda row: row["message_at"])
     write_json(inbox_path(), {"messages": stored[-80:]})
+
+
+def remember_updates(fresh: list[dict]) -> None:
+    """Пуш из вебхука или getUpdates: правка поста заменяет старый текст с тем же message_id."""
+    if not fresh:
+        return
+    known = {item.get("message_id") or item["text"]: item for item in read_inbox()}
+    for item in fresh:
+        known[item.get("message_id") or item["text"]] = {
+            "text": item["text"],
+            "message_at": iso(item["message_at"]) if not isinstance(item["message_at"], str) else item["message_at"],
+            "message_id": item.get("message_id"),
+        }
+    save_inbox(list(known.values()))
 
 
 def pull_bot_updates(channel: str) -> list[dict]:
@@ -113,20 +200,16 @@ def pull_bot_updates(channel: str) -> list[dict]:
         return []
     response = httpx.get(
         f"https://api.telegram.org/bot{token}/getUpdates",
-        params={"limit": 100, "timeout": 0, "allowed_updates": '["channel_post"]'},
+        params={"limit": 100, "timeout": 0, "allowed_updates": '["channel_post","edited_channel_post"]'},
         timeout=20,
     )
+    if response.status_code == 409:
+        # Включён вебхук: апдейты приходят в webhook_ads.py и уже лежат в inbox.
+        return normalize_messages(read_inbox())
     response.raise_for_status()
     fresh, offset = messages_from_updates(response.json(), channel)
-    known = {item.get("message_id"): item for item in read_inbox()}
-    for item in fresh:
-        known[item.get("message_id")] = {
-            "text": item["text"],
-            "message_at": iso(item["message_at"]),
-            "message_id": item.get("message_id"),
-        }
-    merged = list(known.values())
-    save_inbox(merged)
+    remember_updates(fresh)
+    merged = read_inbox()
     if offset:
         httpx.get(
             f"https://api.telegram.org/bot{token}/getUpdates",
@@ -143,13 +226,43 @@ def fetch_telethon(channel: str) -> list[dict]:
     api_id = int(os.environ["TELEGRAM_API_ID"])
     api_hash = os.environ["TELEGRAM_API_HASH"]
     session = os.environ["TELEGRAM_STRING_SESSION"]
+    target = int(channel) if channel.strip().lstrip("-").isdigit() else channel
     with TelegramClient(StringSession(session), api_id, api_hash) as client:
         rows = []
-        for message in client.iter_messages(channel, limit=40):
+        for message in client.iter_messages(target, limit=40):
             if not getattr(message, "message", None):
                 continue
-            rows.append({"text": message.message, "message_at": message.date})
+            rows.append(
+                {
+                    "text": message.message,
+                    "message_at": getattr(message, "edit_date", None) or message.date,
+                    "message_id": message.id,
+                }
+            )
         return rows
+
+
+def _merge_inbox(messages: list[dict]) -> list[dict]:
+    """Посты, которые пришли пушем (вебхук), добавляются к прочитанным: так правка видна сразу."""
+    inbox = read_inbox()
+    if not inbox:
+        return messages
+    by_id = {item.get("message_id"): item for item in messages if item.get("message_id")}
+    texts = {item["text"] for item in messages}
+    merged = list(messages)
+    for item in inbox:
+        moment = parse_iso(item["message_at"]) if isinstance(item["message_at"], str) else item["message_at"]
+        known = by_id.get(item.get("message_id")) if item.get("message_id") else None
+        if known is not None:
+            known_at = known["message_at"] if not isinstance(known["message_at"], str) else parse_iso(known["message_at"])
+            if moment > known_at:
+                known.update({"text": item["text"], "message_at": moment})
+            continue
+        if item["text"] in texts:
+            continue
+        merged.append({"text": item["text"], "message_at": moment, "message_id": item.get("message_id")})
+    merged.sort(key=lambda row: row["message_at"] if not isinstance(row["message_at"], str) else parse_iso(row["message_at"]), reverse=True)
+    return merged
 
 
 def load_messages(channel: str) -> tuple[list[dict], str]:
@@ -160,20 +273,20 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
     if username:
         public, hidden = inspect_public(username)
     if public:
-        return public, "web"
+        return _merge_inbox(public), "web"
     if session and os.environ.get("TELEGRAM_API_ID") and os.environ.get("TELEGRAM_API_HASH"):
-        return fetch_telethon(channel), "telethon"
+        return _merge_inbox(fetch_telethon(channel)), "telethon"
     if os.environ.get("TELEGRAM_BOT_TOKEN", "").strip():
         bot_messages = pull_bot_updates(channel)
         if bot_messages:
-            return bot_messages, "bot"
+            return sorted(bot_messages, key=lambda row: row["message_at"], reverse=True), "bot"
         if hidden:
             raise RuntimeError(
                 "Канал рекламы скрывает историю. Бот в канале есть, но старые посты Telegram не отдаёт. "
                 "Опубликуйте расписание ещё раз после добавления бота."
             )
     if username and not hidden:
-        return [], "web"
+        return _merge_inbox([]), "web"
     raise RuntimeError("ADS_CHANNEL is private and TELEGRAM_STRING_SESSION is not configured")
 
 
@@ -183,5 +296,5 @@ def normalize_messages(messages: list[dict]) -> list[dict]:
         moment = message["message_at"]
         if isinstance(moment, str):
             moment = parse_iso(moment)
-        normalized.append({"text": message["text"], "message_at": moment})
+        normalized.append({**message, "message_at": moment})
     return normalized

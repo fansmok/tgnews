@@ -65,6 +65,29 @@ def article_text(url: str, cached_path: Path | None = None) -> str:
     return node.get_text("\n", strip=True)[:6000]
 
 
+def image_block(story: dict) -> str:
+    facts = story.get("image_facts") or {}
+    if story.get("visual") != "infographic":
+        return ""
+    lines = [f"- {item}" for item in facts.get("facts") or [] if item]
+    return (
+        "Содержание картинки поста (распознано, картинка публикуется целиком):\n"
+        f"{facts.get('summary_ru') or ''}\n" + "\n".join(lines)
+    ).strip()
+
+
+def infographic_note(story: dict) -> str:
+    if story.get("visual") != "infographic":
+        return ""
+    return (
+        "Это новость-картинка: суть новости в самой картинке (таблица, статистика, рейтинг, претенденты), "
+        "и картинка выйдет в посте целиком. Заголовок передаёт, что показывает картинка "
+        "(например «Самые результативные игроки сезона в топ-5 лигах»). Абзац — 0–2 главных факта с картинки: "
+        "лидер, рекордная цифра, неожиданное место. Не перечисляй всю таблицу и не добавляй цифр, которых нет "
+        "в содержании картинки или в подписи.\n\n"
+    )
+
+
 def prompt(story: dict, source: str, policy: str, *, page_is_menu: bool = False) -> str:
     menu_note = ""
     if page_is_menu:
@@ -72,6 +95,7 @@ def prompt(story: dict, source: str, policy: str, *, page_is_menu: bool = False)
             "Текст страницы похож на меню сайта и в источник не входит. "
             "Не добавляй факты вне заголовка и summary карточки.\n\n"
         )
+    menu_note = infographic_note(story) + menu_note
     return f"""Ты готовишь подпись футбольной новости для Telegram.
 Язык ответа: русский.
 
@@ -136,11 +160,18 @@ def main() -> int:
     run_dir = Path(args.run_dir)
     story = read_json(run_dir / "story.json")
     policy = (ROOT / "shared" / "editorial-policy.md").read_text(encoding="utf-8")
+    if story.get("source_kind") == "telegram":
+        page = ""
+    else:
+        page = article_text(str(story.get("url") or ""), run_dir / "source-page.html")
     source, page_is_menu = source_for_copy(
         str(story.get("title") or ""),
         str(story.get("summary") or ""),
-        article_text(str(story.get("url") or ""), run_dir / "source-page.html"),
+        page,
     )
+    pictured = image_block(story)
+    if pictured:
+        source = f"{source}\n{pictured}"
     request = prompt(story, source, policy, page_is_menu=page_is_menu)
     rework_path = run_dir / "rework.json"
     if rework_path.exists():
