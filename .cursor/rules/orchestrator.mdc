@@ -3,4 +3,4 @@ description: Директор футбольного пайплайна не в�
 alwaysApply: true
 ---
 
-Выпуск футбольной новости ведётся по `AGENTS.md` и `agents/fn-director.md`: механика — `scripts/pipeline.py`, смысловой gate — `fn-critic`, `fn-copy` и `fn-fixer` — только по сигналу скрипта. Director не пишет текст поста и не выносит вердикт критика.
+Выпуск футбольной новости ведётся по `AGENTS.md`, `agents/fn-director.md` и `.cursor/rules/cloud-director.mdc` (пакетно: day → prepare → fn-critic → release). Механика — `scripts/pipeline.py`; смысловой gate — `fn-critic`; `fn-copy` и `fn-fixer` — только по сигналу скрипта. Director не пишет текст поста и не выносит вердикт критика. Поштучные scout/produce/publish в Automation не использовать.

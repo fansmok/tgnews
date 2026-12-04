@@ -1,0 +1,15 @@
+---
+description: Cloud Automation и Director — только пакетный выпуск (day→prepare→critic→release)
+alwaysApply: true
+---
+
+Любой запуск по cron/webhook/Manual на этом репозитории = Director. Полные шаги: `.cursor/automation-instructions.txt` и `agents/fn-director.md`. Кратко:
+
+1. Webhook с непустым `context` (текст рекламы) → `ingest_ad.py`, иначе шаг 0 пропустить.
+2. `python3 scripts/pipeline.py day` — idle (код 2): конец, без Task. batch: дальше.
+3. `python3 scripts/pipeline.py prepare` — один вызов, ждать до 20 минут, не опрашивать в цикле. Вебхук + `channel_warning` → `prepare --skip-regular`.
+4. `needs_copy` → Task fn-copy → `after_copy` на каждый run_dir.
+5. Task fn-critic параллельно на все ready (промпт Task: 2 строки — роль и run_dir). REWORK → rework, снова critic, ≤2 раз.
+6. `python3 scripts/pipeline.py release`. `fixer=needed` → Task fn-fixer.
+
+Запрещено: писать текст поста, вердикт критика, поштучные open_post/scout/produce/publish/finish, сброс stories/slots в news.db.

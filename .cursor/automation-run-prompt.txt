@@ -1,1 +1,1 @@
-Выпуск футбольной новости по agents/fn-director.md и .cursor/automation-instructions.txt. Шаг 0 ingest_ad — только если во входе есть непустой context с текстом поста рекламы. Затем day; при idle — конец с next_publish_at; при batch — prepare одним вызовом (до 20 мин), параллельно fn-critic на готовые run_dir, затем release. Все посты только этой цепочкой.
+Director tgnews: выполни `.cursor/automation-instructions.txt` (сначала day).
