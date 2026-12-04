@@ -9,9 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.ads import select_ad_entries, select_ads  # noqa: E402
-from newsagent.ads_watch import sync  # noqa: E402
-from newsagent.channels import load_messages, normalize_messages  # noqa: E402
+from newsagent.ads import combine_ad_messages, select_ad_entries, select_ads  # noqa: E402
+from newsagent.channels import load_messages, normalize_messages, read_inbox  # noqa: E402
 from newsagent.runtime import iso, load_dotenv, now_msk, repo_root, write_json  # noqa: E402
 
 
@@ -31,16 +30,22 @@ def main() -> int:
     try:
         messages, reader = load_messages(channel)
         messages = normalize_messages(messages)
+        inbox = normalize_messages(
+            [
+                {"text": item.get("text") or "", "message_at": item["message_at"]}
+                for item in read_inbox()
+                if item.get("text") and item.get("message_at")
+            ]
+        )
+        if inbox:
+            reader = f"{reader}+inbox"
+        messages = combine_ad_messages(messages, inbox)
     except Exception as exc:  # noqa: BLE001
         write_json(run_dir / "ads.json", {"status": "error", "detail": str(exc), "slots": []})
         print(f"ERROR {exc}")
         return 1
     slots = select_ads(messages)
     items = select_ad_entries(messages)
-    try:
-        replan = sync(items, reader=reader)
-    except Exception as exc:  # noqa: BLE001
-        replan = {"changed": None, "moves": [], "error": str(exc)[:300]}
     write_json(
         run_dir / "ads.json",
         {
@@ -50,12 +55,9 @@ def main() -> int:
             "slots": slots,
             "items": items,
             "posts_seen": len(messages),
-            "changed": replan.get("changed"),
-            "moves": replan.get("moves") or [],
         },
     )
-    moved = sum(1 for item in replan.get("moves") or [] if item.get("status") == "moved")
-    print(f"ads={len(slots)} reader={reader} changed={replan.get('changed')} moved={moved}")
+    print(f"ads={len(slots)} reader={reader}")
     return 0
 
 

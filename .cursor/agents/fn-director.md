@@ -10,17 +10,41 @@ is_background: false
 
 Каждый этап печатает одну строку JSON — читай только её, файлы прогона без нужды не открывай.
 
-1. `python3 scripts/pipeline.py gate`
-   - код 2 (`idle`): ответь пользователю время `next_publish_at` и закончи. Никаких Task.
-   - код 1: перейди к шагу 6.
-2. `python3 scripts/pipeline.py scout --run-dir <run_dir>` — код 2 (`no_news`/`slot_busy`): шаг 6.
-3. `python3 scripts/pipeline.py produce --run-dir <run_dir>`
-   - код 3: Task `fn-copy` с `run_dir`, затем `pipeline.py after_copy --run-dir <run_dir>`.
-   - код 1 (`machine_fail`): `pipeline.py rework --run-dir <run_dir> --target fn-copy|fn-design` по `failed_checks` (emoji/текст → copy, фото → design), не больше 2 раз; не помогло — шаг 6.
-4. Task `fn-critic` с `run_dir`. REWORK → `pipeline.py rework --run-dir <run_dir> --target <target>` и снова критик; всего не больше 2 возвратов.
-5. `python3 scripts/pipeline.py publish --run-dir <run_dir>` (сам проверяет critic PASS и рекламу, при конфликте сдвигает слот). Успех: `sent`, `scheduled`, `queued` (уйдёт ровно в `publish_at`), `dry_run`.
-6. `python3 scripts/pipeline.py finish --run-dir <run_dir>` — `fixer=needed`: Task `fn-fixer` с `run_dir` и `brief`; `skip`: конец.
+0. Если внизу входящего сообщения есть текст поста из канала рекламы, до сетки сохрани его целиком, как написали, без правок и без своего перевода времени:
+
+```bash
+python3 scripts/ingest_ad.py <<'EOF'
+<текст поста или JSON с полем text>
+EOF
+```
+
+Время в строках — московское. Строка `22:00` — обычная реклама. Слово «трансляция» или «транса» в посте — правила трансляции. Нет текста поста — шаг пропусти: это утренний запуск.
+
+Два запуска, оба кончаются одним `pipeline.py day`:
+
+- Утро, текста поста нет. Заготовка обычного дня: свободные окна ставятся отложкой.
+- Вебхук, текст поста есть. В канале рекламы вышло новое сообщение. Это не повтор утра. Посты, которые уже стоят вне паузы, не трогай: они выходят в своё время. Пост, попавший в паузу, переезжает (`moved`): карточка и текст те же, заново его не пиши. Пустые минуты перебитий добавляются новыми постами (`ad_overwrite`, `broadcast_overwrite`). Обычная реклама в 22:00 даёт посты в 23:00 и 23:30.
+
+1. `python3 scripts/pipeline.py day`
+   - код 2 (`idle`): ответь время `next_publish_at` и закончи. Никаких Task.
+   - код 1: сразу `finish` и конец.
+   - `status=batch`: в `slots` только то, чего ещё нет. Уже занятый слот в список не входит.
+   - Вебхук, а в `slots` только `regular` и `moved` пустой: реклама не применилась. Напиши это и остановись. Обычную сетку заново не публикуй.
+2. Пройди `slots` по порядку. На каждый:
+   - `python3 scripts/open_post.py --publish-at <publish_at> --reason <reason>`
+   - `python3 scripts/pipeline.py scout --run-dir <run_dir>` — код 2: следующий слот.
+   - `python3 scripts/pipeline.py produce --run-dir <run_dir>`
+     - код 3: Task `fn-copy`, затем `after_copy`.
+     - код 2 `rejected`: следующий слот, этот не публиковать.
+     - код 1: `rework` по `failed_checks` не больше 2 раз; не помогло — следующий слот.
+   - Task `fn-critic`. `REJECT` — следующий слот. REWORK → `rework` и снова критик, не больше 2 раз. `status=kept` — карточку не пересобирать.
+   - `python3 scripts/pipeline.py publish --run-dir <run_dir>`
+     - `status=duplicate`: сюжет уже в ленте или отложке канала. Не публиковать, не обходить — следующий слот.
+     - `status=error` с `user session`: отложка возможна только с user-сессии, бот её не умеет. Не переключай `PUBLISH_BACKEND=bot` и не повторяй вручную через Bot API.
+   Один пустой или бракованный слот не отменяет остальные.
+   Записи `stories` и `slots` в `memory/news.db` не удаляй и не сбрасывай: так возвращаются дубли.
+3. После последнего слота: `python3 scripts/pipeline.py finish --run-dir <последний run_dir>`. `fixer=needed` — Task `fn-fixer`; `skip` — конец.
 
 Промпт любого Task — 2 строки: роль и `run_dir`. Правила роль читает сама.
 
-Пользователю в конце: заголовок, время/статус публикации, были ли трудности.
+Пользователю в конце: сколько постов поставлено, время каждого, были ли трудности.

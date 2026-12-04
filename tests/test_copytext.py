@@ -1,7 +1,15 @@
 import importlib.util
 from pathlib import Path
 
-from newsagent.copytext import BOLD_SPAN_RULE, clause_outside_title, detach_quote, keep_summary_fact, repeats_quote
+from newsagent.copytext import (
+    BOLD_SPAN_RULE,
+    clause_outside_title,
+    detach_quote,
+    engagement_line,
+    keep_summary_fact,
+    list_teaser_without_names,
+    repeats_quote,
+)
 
 
 def _write_copy():
@@ -76,6 +84,27 @@ def test_same_summary_does_not_become_a_second_title():
     assert keep_summary_fact(title, [], title) == []
 
 
+def test_engagement_teaser_not_in_body():
+    title = "Дизайн третьего комплекта формы «Барселоны» на следующий сезон"
+    assert engagement_line("Как вам?")
+    assert keep_summary_fact(title, [], "Как вам?") == []
+    _, paragraphs, _ = detach_quote(title, ["Как вам?"], "")
+    assert paragraphs == []
+    copy = _write_copy().normalize(
+        {
+            "title": title,
+            "paragraphs": ["Как вам?"],
+            "bold_spans": [],
+            "quote_text": "",
+            "quote_author": "",
+        },
+        "source",
+        summary="Как вам?",
+    )
+    assert copy["paragraphs"] == []
+    assert copy["bold_spans"] == []
+
+
 def test_prompt_asks_for_the_key_name_when_there_is_no_number():
     assert "ключевое имя" in BOLD_SPAN_RULE
     text = _write_copy().prompt(
@@ -85,3 +114,29 @@ def test_prompt_asks_for_the_key_name_when_there_is_no_number():
     )
     assert "ключевое имя человека" in text
     assert "Имя не выдумывай" in text
+
+
+def test_telegram_source_asks_for_a_light_rewrite_instead_of_keeping_the_post():
+    module = _write_copy()
+    story = {"title": "КАРРИК ОСТАЁТСЯ!", "summary": "Рассматривают Нагельсманна", "url": "https://t.me/goaltime2026/1"}
+    site = module.prompt(story, "Кэррик остаётся", "policy")
+    telegram = module.prompt({**story, "source_kind": "telegram"}, "Кэррик остаётся", "policy")
+    assert "лёгкий рерайт" in telegram and "без капса" in telegram
+    assert "почти оставь" not in telegram
+    assert "почти оставь" in site and "лёгкий рерайт" not in site
+
+
+def test_list_teaser_without_names_catches_la_liga_infographic():
+    assert list_teaser_without_names(
+        "Самые дорогие трансферы в истории клубов Ла Лиги",
+        ["При подсчёте учитывается только 1 игрок от каждого клуба."],
+        "Самые дорогие трансферы в истории клубов, которые играли в Ла Лиге.\n(В учет идёт только 1 игрок от каждого клуба)",
+    )
+
+
+def test_list_teaser_allows_injury_list_with_surnames():
+    assert not list_teaser_without_names(
+        "Список травмированных игроков «Баварии» перед матчем с «Атлетико»:",
+        ["В список вошли Гнабри, Мусиала, Нойер и Олисе."],
+        "",
+    )

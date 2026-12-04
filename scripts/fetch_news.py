@@ -5,7 +5,6 @@ import json
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -13,32 +12,21 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.channels import fetch_public_posts  # noqa: E402
-from newsagent.feeds import apply_views, dedupe_batch, parse_feed  # noqa: E402
+from newsagent.feeds import dedupe_batch, parse_feed  # noqa: E402
 from newsagent.lexicon import load_lexicon  # noqa: E402
 from newsagent.runtime import load_dotenv, now_msk, repo_root, write_json  # noqa: E402
-from newsagent.telegram_news import channel_items  # noqa: E402
+from newsagent.tg_sources import collect_channels  # noqa: E402
 
 CACHE_TTL = 10 * 60
-TG_CACHE_TTL = 5 * 60
-
-
-def enabled(rows: list[dict]) -> list[dict]:
-    return [row for row in rows if row.get("enabled", True)]
-
-
-def _cache_dir() -> Path:
-    path = repo_root() / "memory" / "feed-cache"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 def fetch_payloads(sources: dict) -> tuple[dict[str, bytes], list[str]]:
-    cache_dir = _cache_dir()
+    cache_dir = repo_root() / "memory" / "feed-cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
     payloads: dict[str, bytes] = {}
     errors: list[str] = []
     stale: list[dict] = []
-    for source in enabled(sources["feeds"]):
+    for source in sources["feeds"]:
         cache_path = cache_dir / f"{source['id']}.xml"
         if cache_path.exists() and time.time() - cache_path.stat().st_mtime < CACHE_TTL:
             payloads[source["id"]] = cache_path.read_bytes()
@@ -55,7 +43,7 @@ def fetch_payloads(sources: dict) -> tuple[dict[str, bytes], list[str]]:
         response.raise_for_status()
         return source, response.content
 
-    with ThreadPoolExecutor(max_workers=min(8, len(stale) or 1)) as pool:
+    with ThreadPoolExecutor(max_workers=min(7, len(stale) or 1)) as pool:
         futures = {pool.submit(fetch, source): source for source in stale}
         for future in as_completed(futures):
             source = futures[future]
@@ -69,57 +57,14 @@ def fetch_payloads(sources: dict) -> tuple[dict[str, bytes], list[str]]:
     return payloads, errors
 
 
-def _encode_posts(posts: list[dict]) -> list[dict]:
-    return [{**post, "message_at": post["message_at"].isoformat()} for post in posts]
-
-
-def _decode_posts(rows: list[dict]) -> list[dict]:
-    return [{**row, "message_at": datetime.fromisoformat(row["message_at"])} for row in rows]
-
-
-def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
-    cache_dir = _cache_dir()
-    posts: dict[str, list[dict]] = {}
-    errors: list[str] = []
-    stale: list[dict] = []
-    for channel in enabled(sources.get("telegram_channels") or []):
-        cache_path = cache_dir / f"{channel['id']}.json"
-        if cache_path.exists() and time.time() - cache_path.stat().st_mtime < TG_CACHE_TTL:
-            try:
-                posts[channel["id"]] = _decode_posts(json.loads(cache_path.read_text(encoding="utf-8")))
-                continue
-            except (ValueError, KeyError):
-                pass
-        stale.append(channel)
-    with ThreadPoolExecutor(max_workers=min(8, len(stale) or 1)) as pool:
-        futures = {pool.submit(fetch_public_posts, channel["username"]): channel for channel in stale}
-        for future in as_completed(futures):
-            channel = futures[future]
-            try:
-                rows = future.result()
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"{channel['id']}: {exc.__class__.__name__}")
-                continue
-            posts[channel["id"]] = rows
-            (cache_dir / f"{channel['id']}.json").write_text(
-                json.dumps(_encode_posts(rows), ensure_ascii=False), encoding="utf-8"
-            )
-    return posts, errors
-
-
-def collect(sources: dict, payloads: dict[str, bytes], posts: dict[str, list[dict]], now, max_age: float) -> list[dict]:
+def collect(sources: dict, payloads: dict[str, bytes], now, max_age: float) -> list[dict]:
     items: list[dict] = []
     lexicon = load_lexicon()
-    for source in enabled(sources["feeds"]):
+    for source in sources["feeds"]:
         payload = payloads.get(source["id"])
         if payload:
-            items.extend(parse_feed(payload, {**source, "kind": "rss"}, now, max_age, lexicon=lexicon))
-    for channel in enabled(sources.get("telegram_channels") or []):
-        rows = posts.get(channel["id"])
-        if rows:
-            source = {**channel, "kind": "telegram", "lang": "ru"}
-            items.extend(channel_items(rows, source, now, max_age, lexicon))
-    return apply_views(items)
+            items.extend(parse_feed(payload, source, now, max_age, lexicon=lexicon))
+    return items
 
 
 def main() -> int:
@@ -132,22 +77,23 @@ def main() -> int:
         run_dir = repo_root() / run_dir
     sources = json.loads((repo_root() / "shared" / "sources.json").read_text(encoding="utf-8"))
     now = now_msk()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        rss_future = pool.submit(fetch_payloads, sources)
-        tg_future = pool.submit(fetch_channels, sources)
-        payloads, rss_errors = rss_future.result()
-        posts, tg_errors = tg_future.result()
-    errors = rss_errors + tg_errors
-    window = float(sources["max_age_hours"])
-    items = dedupe_batch(collect(sources, payloads, posts, now, window))
-    if len(items) < int(sources.get("min_candidates", 1)):
-        window = float(sources["expand_age_hours"])
-        items = dedupe_batch(collect(sources, payloads, posts, now, window))
-    items = items[: int(sources.get("max_candidates", 30))]
-    total = len(enabled(sources["feeds"])) + len(enabled(sources.get("telegram_channels") or []))
-    write_json(run_dir / "candidates.json", {"items": items, "errors": errors, "window_hours": window})
-    telegram = sum(1 for item in items if item.get("source_kind") == "telegram")
-    print(f"candidates={len(items)} telegram={telegram} window={window:g}h feed_errors={len(errors)}")
+    channels = sources.get("telegram_channels") or []
+    items: list[dict] = []
+    errors: list[str] = []
+    skipped: dict = {}
+    if channels:
+        items, errors, skipped = collect_channels(channels, now, float(sources.get("telegram_max_age_hours", 24)))
+    rss = not items and sources.get("rss_fallback", not channels)
+    if rss:
+        payloads, feed_errors = fetch_payloads(sources)
+        errors += feed_errors
+        items = collect(sources, payloads, now, float(sources["max_age_hours"]))
+        if not items:
+            items = collect(sources, payloads, now, float(sources["expand_age_hours"]))
+    items = dedupe_batch(items)[:30]
+    write_json(run_dir / "candidates.json", {"items": items, "errors": errors, "skipped": skipped})
+    print(f"candidates={len(items)} feed_errors={len(errors)} skipped={sum(skipped.values())}")
+    total = len(channels) + (len(sources["feeds"]) if rss else 0)
     if not items and errors and len(errors) >= total:
         return 1
     return 0

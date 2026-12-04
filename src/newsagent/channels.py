@@ -220,16 +220,12 @@ def pull_bot_updates(channel: str) -> list[dict]:
 
 
 def fetch_telethon(channel: str) -> list[dict]:
-    from telethon.sessions import StringSession
-    from telethon.sync import TelegramClient
+    from newsagent.telegram_user import connect_user, resolve_chat
 
-    api_id = int(os.environ["TELEGRAM_API_ID"])
-    api_hash = os.environ["TELEGRAM_API_HASH"]
-    session = os.environ["TELEGRAM_STRING_SESSION"]
-    target = int(channel) if channel.strip().lstrip("-").isdigit() else channel
-    with TelegramClient(StringSession(session), api_id, api_hash) as client:
+    client = connect_user()
+    try:
         rows = []
-        for message in client.iter_messages(target, limit=40):
+        for message in client.iter_messages(resolve_chat(client, channel), limit=40):
             if not getattr(message, "message", None):
                 continue
             rows.append(
@@ -240,6 +236,8 @@ def fetch_telethon(channel: str) -> list[dict]:
                 }
             )
         return rows
+    finally:
+        client.disconnect()
 
 
 def _merge_inbox(messages: list[dict]) -> list[dict]:
@@ -288,6 +286,20 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
     if username and not hidden:
         return _merge_inbox([]), "web"
     raise RuntimeError("ADS_CHANNEL is private and TELEGRAM_STRING_SESSION is not configured")
+
+
+def delete_scheduled(chat: str, message_id: str) -> bool:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token or not chat or not message_id:
+        return False
+    response = httpx.post(
+        f"https://api.telegram.org/bot{token}/deleteMessage",
+        data={"chat_id": chat, "message_id": message_id},
+        timeout=20,
+    )
+    if response.status_code != 200:
+        return False
+    return bool(response.json().get("ok"))
 
 
 def normalize_messages(messages: list[dict]) -> list[dict]:

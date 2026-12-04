@@ -7,9 +7,15 @@ from PIL import Image
 
 from newsagent.branding import infographic_side
 from newsagent.caption import contains_ad, longest_common_run, mostly_cyrillic, render_post
-from newsagent.copytext import repeats_quote, restates_title
+from newsagent.copytext import (
+    list_teaser_without_names,
+    reaction_missing_words,
+    repeats_quote,
+    restates_title,
+    statement_missing_content,
+)
 from newsagent.emoji_sync import ALLOWED_PACKS
-from newsagent.reactions import has_foreign_emoji
+from newsagent.reactions import has_foreign_emoji, mismatched_reaction
 from newsagent.lexicon import load_lexicon
 from newsagent.runtime import read_json
 
@@ -92,6 +98,8 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "paragraphs", "too many or a paragraph is longer than 320")
     elif any(restates_title(title, part) for part in paragraphs):
         _fail(checks, "paragraphs", "paragraph repeats the title")
+    elif list_teaser_without_names(title, paragraphs, copy.get("source_text") or ""):
+        _fail(checks, "subject", "list or ranking without player or coach names in text")
     else:
         _ok(checks, "paragraphs", str(len(paragraphs)))
 
@@ -113,6 +121,8 @@ def machine_check(run_dir: Path) -> dict:
     comment = (voice.get("comment") or "").strip()
     if comment and has_foreign_emoji(comment):
         _fail(checks, "comment", "emoji outside the reaction list")
+    elif comment and mismatched_reaction(comment):
+        _fail(checks, "comment", f"смеющийся знак под согласием: {mismatched_reaction(comment)}")
     elif comment and len(comment) > 220:
         _fail(checks, "comment", "longer than 220")
     else:
@@ -126,6 +136,13 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "repeat", "paragraph repeats the title")
     else:
         _ok(checks, "repeat")
+    missing_speaker = reaction_missing_words(title, paragraphs, quote if isinstance(quote, dict) else None)
+    if missing_speaker:
+        _fail(checks, "reaction", f"нет слов {missing_speaker}")
+    elif statement_missing_content(title, paragraphs, quote if isinstance(quote, dict) else None):
+        _fail(checks, "reaction", "заявление без содержания: не сказано, что заявлено")
+    else:
+        _ok(checks, "reaction")
     if quote:
         text = quote_text.strip()
         if not text or text[0] in "\"“”":
@@ -175,6 +192,10 @@ def machine_check(run_dir: Path) -> dict:
         all_title_tags |= tags
         set_name = title_emoji.get("set_name") or ""
         check_name = "emoji" if len(title_emojis) == 1 else f"emoji_{idx}"
+        if set_name == "unicode_fallback" and not emoji_id:
+            _ok(checks, check_name)
+            all_title_tags |= tags
+            continue
         if set_name not in ALLOWED_PACKS:
             _fail(checks, check_name, "emoji pack is not allowed")
         elif not emoji_id.isdigit():
@@ -199,7 +220,7 @@ def machine_check(run_dir: Path) -> dict:
     available = set()
     for item in catalog.get("items") or []:
         available |= set(item.get("tags") or []) & club_ids
-    needed = set(story.get("clubs") or []) & available
+    needed = {club for club in (story.get("clubs") or []) if club in available}
     if needed and not (all_title_tags & needed):
         _fail(checks, "emoji_club_needed", "catalog has a club emoji that was not used")
     elif len(title_emojis) > 1 and needed:

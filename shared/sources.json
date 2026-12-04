@@ -1,84 +1,55 @@
 {
-  "max_age_hours": 8,
-  "expand_age_hours": 20,
-  "min_candidates": 6,
-  "max_candidates": 30,
-  "editor_shortlist": 8,
+  "max_age_hours": 18,
+  "expand_age_hours": 36,
   "feeds": [
-    {
-      "id": "championat",
-      "url": "https://www.championat.com/rss/news/football/",
-      "lang": "ru",
-      "weight": 9
-    },
-    {
-      "id": "sportexpress",
-      "url": "https://www.sport-express.ru/services/materials/news/football/se/",
-      "lang": "ru",
-      "weight": 8
-    },
-    {
-      "id": "sportsru",
-      "url": "https://www.sports.ru/rss/all_news.xml",
-      "lang": "ru",
-      "weight": 9
-    },
-    {
-      "id": "soccerru",
-      "url": "https://www.soccer.ru/rss.xml",
-      "lang": "ru",
-      "weight": 6
-    },
-    {
-      "id": "eurofootball",
-      "url": "https://euro-football.ru/rss",
-      "lang": "ru",
-      "weight": 6
-    },
-    {
-      "id": "transfermarkt",
-      "url": "https://www.transfermarkt.ru/rss/news",
-      "lang": "ru",
-      "weight": 5
-    },
-    {
-      "id": "lenta",
-      "url": "https://lenta.ru/rss/news/sport",
-      "lang": "ru",
-      "weight": 4
-    },
-    {
-      "id": "rsport",
-      "url": "https://rsport.ria.ru/export/rss2/index.xml",
-      "lang": "ru",
-      "weight": 5
-    },
     {
       "id": "bbc",
       "url": "https://feeds.bbci.co.uk/sport/football/rss.xml",
       "lang": "en",
-      "weight": 10,
-      "enabled": false
+      "weight": 10
     },
     {
       "id": "guardian",
       "url": "https://www.theguardian.com/football/rss",
       "lang": "en",
-      "weight": 8,
-      "enabled": false
+      "weight": 8
+    },
+    {
+      "id": "marca",
+      "url": "https://www.marca.com/rss/en/football.xml",
+      "lang": "en",
+      "weight": 8
+    },
+    {
+      "id": "espn",
+      "url": "https://www.espn.com/espn/rss/soccer/news",
+      "lang": "en",
+      "weight": 7
+    },
+    {
+      "id": "sportsru",
+      "url": "https://www.sports.ru/rss/rubric.xml?s=208",
+      "lang": "ru",
+      "weight": 9
+    },
+    {
+      "id": "championat",
+      "url": "https://www.championat.com/rss/news/football/",
+      "lang": "ru",
+      "weight": 7
+    },
+    {
+      "id": "sky",
+      "url": "https://www.skysports.com/rss/12040",
+      "lang": "en",
+      "weight": 5
     }
   ],
+  "telegram_max_age_hours": 24,
+  "rss_fallback": false,
   "telegram_channels": [
-    {"id": "tg-sportsru", "username": "sportsru", "weight": 10},
-    {"id": "tg-championat", "username": "championat", "weight": 9},
-    {"id": "tg-sportsrufootball", "username": "sportsrufootball", "weight": 9},
-    {"id": "tg-match-tv", "username": "match_tv", "weight": 8},
-    {"id": "tg-okkosport", "username": "okkosport", "weight": 8},
-    {"id": "tg-matchpremier", "username": "matchpremier", "weight": 7},
-    {"id": "tg-sportexpress", "username": "sportexpress", "weight": 7},
-    {"id": "tg-transfermarkt", "username": "transfermarktru", "weight": 7},
-    {"id": "tg-sovsport", "username": "sovsport", "weight": 6},
-    {"id": "tg-premierliga", "username": "premierliga", "weight": 6},
-    {"id": "tg-tass-sport", "username": "tass_sport", "weight": 4}
+    {"username": "goaltime2026", "weight": 8, "strip_lines": ["GOALTIME"]},
+    {"username": "nakorotke1", "weight": 8},
+    {"username": "tutoffside", "weight": 8}
   ]
 }

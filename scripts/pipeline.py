@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -25,15 +26,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.design_review import extreme_design_issues  # noqa: E402
 from newsagent.difficulties import collect_difficulties, report_difficulty  # noqa: E402
-from newsagent.outbox import load as outbox_items  # noqa: E402
-from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
+from newsagent.memory import connect, list_scheduled, occupied_slots, remember_story  # noqa: E402
+from newsagent.runtime import iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
+from newsagent.schedule import batch_slots, next_publish, relocation_plan  # noqa: E402
 
 HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
-
-
-def queued_count() -> int:
-    return sum(1 for item in outbox_items() if item.get("status") == "queued")
 
 
 def run(script: str, *args: str) -> tuple[int, str]:
@@ -79,44 +78,88 @@ def resolve(value: str) -> Path:
     return path if path.is_absolute() else repo_root() / path
 
 
-def stage_gate(_args) -> int:
+def _load_ads(run_dir: Path) -> list:
+    payload = read_json(run_dir / "ads.json") if (run_dir / "ads.json").exists() else {}
+    return payload.get("items") or payload.get("slots") or []
+
+
+def _move_blocked(ads: list) -> list[dict]:
+    """Переносит уже готовый пост с паузы на свободную минуту. Текст и карточка те же."""
+    conn = connect(repo_root() / "memory" / "news.db")
+    moved = []
+    for item in relocation_plan(now_msk(), ads, list_scheduled(conn)):
+        if item["status"] != "move":
+            moved.append({"from": iso(item["from"]), "status": item["status"]})
+            continue
+        code, out = run(
+            "move_slot.py",
+            "--run-id",
+            item["run_id"],
+            "--from",
+            iso(item["from"]),
+            "--to",
+            iso(item["to"]),
+            "--message-id",
+            item.get("message_id") or "",
+        )
+        moved.append(
+            {
+                "from": iso(item["from"]),
+                "to": iso(item["to"]),
+                "status": "moved" if code == 0 else "move_failed",
+                "detail": out if code else "",
+            }
+        )
+    return moved
+
+
+def stage_day(args) -> int:
+    """Один список всех постов, которые ещё надо поставить сегодня."""
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "doctor.py")], cwd=str(ROOT), capture_output=True, text=True
     )
-    bad = [line for line in proc.stdout.splitlines() if line.startswith(("ERROR", "WARN"))]
     if proc.returncode != 0:
-        return emit({"stage": "gate", "status": "doctor_error", "issues": bad}, 1)
-    code, out = run("start_run.py")
+        bad = [line for line in proc.stdout.splitlines() if line.startswith(("ERROR", "WARN"))]
+        return emit({"stage": args.stage, "status": "doctor_error", "issues": bad}, 1)
+    code, out = run("start_run.py", "--run-id", f"dayplan-{now_msk().strftime('%Y%m%d')}")
     run_dir_rel = out.split("=", 1)[1] if out.startswith("run_dir=") else ""
     if code != 0 or not run_dir_rel:
-        return emit({"stage": "gate", "status": "start_error", "detail": out}, 1)
+        return emit({"stage": args.stage, "status": "start_error", "detail": out}, 1)
     run_dir = resolve(run_dir_rel)
     code, out = run("fetch_ads.py", "--run-dir", run_dir_rel)
     if code != 0:
-        report(run_dir, "fn-scout", [f"реклама не прочитана: {out}"], fix="проверить ADS_CHANNEL и reader")
-        return emit({"stage": "gate", "status": "ads_error", "run_dir": run_dir_rel, "detail": out}, 1)
-    ads = read_json(run_dir / "ads.json")
-    moves = ads.get("moves") or []
-    if moves:
-        note("ADS REPLAN", [f"{item['status']}: {item['from']} -> {item.get('to')} ({item['why']}) {item.get('detail') or ''}".strip() for item in moves])
-    if queued_count():
-        run("outbox.py")
-    code, out = run("plan_slot.py", "--run-dir", run_dir_rel)
-    plan = read_json(run_dir / "slot-plan.json") if (run_dir / "slot-plan.json").exists() else {}
-    if code == 1:
-        report(run_dir, "fn-scout", [f"слот не построен: {out}"])
-        return emit({"stage": "gate", "status": "plan_error", "run_dir": run_dir_rel, "detail": out}, 1)
-    if not plan.get("prepare"):
-        shutil.rmtree(run_dir, ignore_errors=True)
+        return emit({"stage": args.stage, "status": "ads_error", "detail": out}, 1)
+    ads_payload = read_json(run_dir / "ads.json")
+    write_json(repo_root() / "memory" / "day-ads.json", ads_payload)
+    ads = _load_ads(run_dir)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    conn = connect(repo_root() / "memory" / "news.db")
+    cancelled = _move_blocked(ads)
+    now = now_msk()
+    slots = [
+        {"publish_at": iso(item["publish_at"]), "reason": item["reason"]}
+        for item in batch_slots(now, ads, occupied_slots(conn))
+    ]
+    if not slots:
+        plan = next_publish(now, ads, occupied_slots(conn)) or {}
         return emit(
-            {"stage": "gate", "status": "idle", "next_publish_at": plan.get("publish_at"), "reason": plan.get("reason")},
+            {
+                "stage": args.stage,
+                "status": "idle",
+                "next_publish_at": iso(plan["publish_at"]) if plan.get("publish_at") else None,
+                "reason": plan.get("reason"),
+                "moved": cancelled,
+            },
             2,
         )
-    note("GATE", [f"publish_at: {plan['publish_at']}", f"reason: {plan['reason']}", f"warnings: {len(bad)}"])
     return emit(
-        {"stage": "gate", "status": "ready", "run_dir": run_dir_rel, "publish_at": plan["publish_at"], "reason": plan["reason"]},
+        {"stage": args.stage, "status": "batch", "slots": slots, "moved": cancelled, "count": len(slots)},
         0,
     )
+
+
+def stage_gate(args) -> int:
+    return stage_day(args)
 
 
 def stage_scout(args) -> int:
@@ -147,17 +190,8 @@ def stage_scout(args) -> int:
     )
 
 
-PHOTO_WAIT = 150
-
-
-def copy_chain(
-    run_dir_rel: str,
-    copy_ready: threading.Event | None = None,
-    photo_ready: threading.Event | None = None,
-) -> dict:
+def copy_chain(run_dir_rel: str, copy_ready: threading.Event | None = None) -> dict:
     result: dict = {"problems": []}
-    if photo_ready is not None:
-        photo_ready.wait(PHOTO_WAIT)
     code, out = run("write_copy.py", "--run-dir", run_dir_rel)
     if copy_ready is not None:
         copy_ready.set()
@@ -181,30 +215,14 @@ def copy_chain(
     return result
 
 
-def design_chain(
-    run_dir_rel: str,
-    force: bool = False,
-    copy_ready: threading.Event | None = None,
-    photo_ready: threading.Event | None = None,
-) -> dict:
+def design_chain(run_dir_rel: str, force: bool = False, copy_ready: threading.Event | None = None) -> dict:
     result: dict = {"problems": [], "notes": []}
     run_dir = resolve(run_dir_rel)
     if not force:
         code, out = run("fetch_photo.py", "--run-dir", run_dir_rel)
         if code != 0:
-            if photo_ready is not None:
-                photo_ready.set()
             result["problems"].append(f"фото не найдено: {out}")
             return result
-        code, out = run("inspect_photo.py", "--run-dir", run_dir_rel)
-        if photo_ready is not None:
-            photo_ready.set()
-        if code != 0:
-            result["notes"].append(f"распознавание фото: {out}")
-        elif "visual=infographic" in out:
-            result["notes"].append("новость-картинка: оригинал в фирменной рамке")
-        if "engine=heuristic translate" in out:
-            result["notes"].append("Gemini Vision недоступен, тип картинки определён эвристикой")
     if copy_ready is not None:
         copy_ready.wait()
     if not (run_dir / "copy.json").exists():
@@ -224,8 +242,6 @@ def design_chain(
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
     if design.get("flux_error"):
         result["notes"].append("Kie не ответил за 4 попытки, взято обычное фото")
-    if design.get("translation") in {"failed", "rejected"}:
-        result["notes"].append(f"перевод инфографики не принят ({design.get('translation_error', '')}), опубликуется оригинал")
     result["engine"] = design.get("engine")
     result["review"] = out.split("=", 1)[-1] if out else ""
     return result
@@ -252,13 +268,26 @@ def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
     return payload
 
 
+def reject_empty_reaction(run_dir: Path, payload: dict) -> bool:
+    if "reaction" not in (payload.get("failed_checks") or {}):
+        return False
+    story_path = run_dir / "story.json"
+    if story_path.exists():
+        story = read_json(story_path)
+        if story.get("url"):
+            remember_story(connect(repo_root() / "memory" / "news.db"), story, "rejected")
+    payload["status"] = "rejected"
+    detail = str(payload["failed_checks"]["reaction"])
+    payload["reason"] = "statement_without_content" if detail.startswith("заявление") else "reaction_without_words"
+    return True
+
+
 def stage_produce(args) -> int:
     run_dir = resolve(args.run_dir)
     copy_ready = threading.Event()
-    photo_ready = threading.Event()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        copy_future = pool.submit(copy_chain, args.run_dir, copy_ready, photo_ready)
-        design_future = pool.submit(design_chain, args.run_dir, False, copy_ready, photo_ready)
+        copy_future = pool.submit(copy_chain, args.run_dir, copy_ready)
+        design_future = pool.submit(design_chain, args.run_dir, False, copy_ready)
         copy, design = copy_future.result(), design_future.result()
     report(run_dir, "fn-copy", copy["problems"], recovered="см. produce", files="scripts/write_copy.py")
     report(run_dir, "fn-design", design["problems"], recovered="; ".join(design["notes"]), files="scripts/compose_photo.py")
@@ -266,6 +295,9 @@ def stage_produce(args) -> int:
     if copy.get("needs_llm_copy"):
         payload["status"] = "needs_llm_copy"
         return emit(payload, 3)
+    if reject_empty_reaction(run_dir, payload):
+        note("PRODUCE", ["rejected: нет слов первой стороны"])
+        return emit(payload, 2)
     payload["status"] = "ok" if payload["machine"] == "PASS" else "machine_fail"
     note("PRODUCE", [f"copy: {payload.get('copy')}", f"design: {payload.get('design_engine')}", f"machine: {payload['machine']}"])
     return emit(payload, 0 if payload["machine"] == "PASS" else 1)
@@ -303,8 +335,20 @@ def stage_rework(args) -> int:
             payload["status"] = "needs_llm_copy"
             return emit(payload, 3)
     else:
+        extreme = extreme_design_issues(issues)
+        if not extreme:
+            write_json(run_dir / "critic.json", {"verdict": "PASS", "target": "", "issues": []})
+            return emit(
+                {"stage": "rework", "status": "kept", "target": "fn-design", "reason": "card_usable"},
+                0,
+            )
         result = design_chain(args.run_dir, force=True)
-        report(run_dir, "fn-design", ["REWORK критика: " + "; ".join(issues)] + result["problems"], recovered="карточка пересобрана")
+        report(
+            run_dir,
+            "fn-design",
+            ["REWORK критика: " + "; ".join(extreme)] + result["problems"],
+            recovered="карточка пересобрана",
+        )
         payload = summary(run_dir, None, result)
     payload["stage"] = "rework"
     (run_dir / "critic.json").unlink(missing_ok=True)
@@ -320,7 +364,7 @@ def stage_publish(args) -> int:
     code, out = run("publish.py", "--run-dir", args.run_dir)
     result = read_json(run_dir / "publish-result.json") if (run_dir / "publish-result.json").exists() else {}
     status = result.get("status") or out
-    ok = code == 0 and status in {"send", "schedule", "sent", "scheduled", "queued", "dry_run"}
+    ok = code == 0 and status in {"send", "schedule", "sent", "scheduled", "dry_run"}
     report(run_dir, "fn-publish", [] if ok else [f"публикация: {status} {result.get('detail', '')}".strip()])
     note("FN-PUBLISH", [f"status: {status}", f"message_id: {result.get('message_id', '')}"])
     return emit(
@@ -359,14 +403,15 @@ def stage_finish(args) -> int:
 def main() -> int:
     load_dotenv()
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=["gate", "scout", "produce", "after_copy", "rework", "publish", "finish"])
+    parser.add_argument("stage", choices=["gate", "day", "scout", "produce", "after_copy", "rework", "publish", "finish"])
     parser.add_argument("--run-dir")
     parser.add_argument("--target", choices=["fn-copy", "fn-design"], default="fn-copy")
     args = parser.parse_args()
-    if args.stage != "gate" and not args.run_dir:
+    if args.stage not in {"gate", "day"} and not args.run_dir:
         parser.error("--run-dir required")
     handlers = {
         "gate": stage_gate,
+        "day": stage_day,
         "scout": stage_scout,
         "produce": stage_produce,
         "after_copy": stage_after_copy,
