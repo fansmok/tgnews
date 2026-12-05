@@ -35,8 +35,7 @@ def test_baseline_day_without_ads_has_four_windows():
         assert regular_slot_window(DAY, moment) is not None
         assert moment.hour <= 22 or (moment.hour == 22 and moment.minute <= 30)
     first = moments[0]
-    assert (first.hour, first.minute) >= (9, 30)
-    assert (first.hour, first.minute) <= (10, 30)
+    assert (first.hour, first.minute) == (10, 0)
     assert (moments[1].hour, moments[1].minute) >= (13, 30)
     assert (moments[1].hour, moments[1].minute) <= (14, 30)
     assert (moments[2].hour, moments[2].minute) >= (16, 30)
@@ -78,10 +77,9 @@ def test_broadcast_ad_timing():
     assert reasons["23:10"] == "broadcast_overwrite"
 
 
-def test_first_post_does_not_start_before_0930():
+def test_first_post_is_at_10_and_prepares_from_0930():
     target = baseline_slots(DAY)[0]
-    assert (target.hour, target.minute) >= (9, 30)
-    assert (target.hour, target.minute) <= (10, 30)
+    assert (target.hour, target.minute) == (10, 0)
     too_early = datetime(DAY.year, DAY.month, DAY.day, 9, 0, tzinfo=MSK)
     early = next_publish(too_early, [], set())
     assert early is not None
@@ -124,7 +122,7 @@ def test_morning_batch_lists_all_four_future_slots():
     slots = batch_slots(morning, [])
     assert len(slots) == 4
     assert [item["reason"] for item in slots] == ["regular"] * 4
-    assert slots[0]["publish_at"].hour < 11
+    assert slots[0]["publish_at"] == datetime(DAY.year, DAY.month, DAY.day, 10, 0, tzinfo=MSK)
     assert slots[-1]["publish_at"].hour >= 19
 
 
@@ -176,6 +174,33 @@ def test_blocked_post_moves_to_the_next_free_minute():
 
 def test_future_regular_post_is_scheduled():
     assert delivery_mode(at(8, 30)["time"], at(9, 40)["time"], "regular", []) == "schedule"
+
+
+def test_ad_on_10_moves_the_opening_post_earlier():
+    slots = day_slots(DAY, [at(10, 0)])
+    daytime = [(moment, reason) for moment, reason in slots if (moment.hour, moment.minute) >= (8, 0)]
+    assert daytime[0] == (datetime(DAY.year, DAY.month, DAY.day, 9, 15, tzinfo=MSK), "regular")
+    reasons = {moment.strftime("%H:%M"): reason for moment, reason in slots}
+    assert reasons["11:00"] == "ad_overwrite"
+    assert reasons["11:30"] == "ad_overwrite"
+
+
+def test_ads_at_any_later_hour_leave_the_news_at_10():
+    ten = (datetime(DAY.year, DAY.month, DAY.day, 10, 0, tzinfo=MSK), "regular")
+    for hour, minute in ((11, 0), (12, 10), (15, 40), (18, 5), (21, 20)):
+        assert day_slots(DAY, [at(hour, minute)])[0] == ten
+    close = day_slots(DAY, [at(10, 20)])
+    assert close[0][1] == "regular"
+    assert close[0][0] == datetime(DAY.year, DAY.month, DAY.day, 9, 35, tzinfo=MSK)
+    assert close[0][0] < at(10, 20)["time"]
+
+
+def test_early_morning_ad_still_opens_the_day_with_a_regular_post():
+    slots = day_slots(DAY, [at(9, 0)])
+    first_at, first_reason = slots[0]
+    assert first_reason == "regular"
+    assert first_at == datetime(DAY.year, DAY.month, DAY.day, 8, 15, tzinfo=MSK)
+    assert first_at < at(9, 0)["time"]
 
 
 def test_two_morning_ads_keep_the_evening_windows():

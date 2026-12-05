@@ -1,1 +1,1 @@
-Director tgnews: выполни `.cursor/automation-instructions.txt` (сначала day).
+Director tgnews: выполни `.cursor/automation-instructions.txt` (сначала day). День открывает обычная новость, обычно в 10:00 МСК; время слотов не переписывай.

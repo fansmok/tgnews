@@ -10,7 +10,8 @@ MSK = ZoneInfo("Europe/Moscow")
 SLOT = timedelta(minutes=30)
 AD_HOLD = timedelta(hours=1)
 BROADCAST_HOLD = timedelta(minutes=15)
-WINDOW_START = time(9, 30)
+OPENING_AT = time(10, 0)
+OPENING_FLOOR = time(8, 0)
 REGULAR_LEAD = timedelta(minutes=45)
 OVERWRITE_LEAD = timedelta(minutes=70)
 BROADCAST_LEAD = timedelta(minutes=25)
@@ -21,7 +22,8 @@ MIN_GAP = timedelta(minutes=45)
 OVERWRITE_MERGE = timedelta(minutes=15)
 REGULAR_STEP = timedelta(minutes=5)
 DAILY_REGULAR_POSTS = 4
-# Четыре окна. Минута внутри окна стабильна на дату. Утро готовит все сразу и ставит отложку.
+# Первый пост — ровно в 10:00. Остальные три окна: минута внутри окна стабильна на дату.
+# Утро готовит все сразу и ставит отложку.
 POST_BANDS: tuple[tuple[int, int, int, int], ...] = (
     (9, 30, 10, 30),
     (13, 30, 14, 30),
@@ -46,10 +48,15 @@ def _band_bounds(day: date, band: tuple[int, int, int, int]) -> tuple[datetime, 
     return start, end
 
 
+def _at(day: date, clock: time) -> datetime:
+    return datetime.combine(day, clock, tzinfo=MSK)
+
+
 def baseline_slots(day: date) -> list[datetime]:
+    """Обычный день без рекламы: первый пост в 10:00, остальные три — стабильная минута своего окна."""
     rng = _day_rng(day)
-    moments: list[datetime] = []
-    for band in POST_BANDS:
+    moments: list[datetime] = [_at(day, OPENING_AT)]
+    for band in POST_BANDS[1:]:
         start, end = _band_bounds(day, band)
         span_minutes = max(0, int((end - start).total_seconds() // 60))
         if span_minutes <= 0:
@@ -64,7 +71,9 @@ def regular_slot_window(day: date, moment: datetime) -> tuple[datetime, datetime
     for band in POST_BANDS:
         start, end = _band_bounds(day, band)
         if start <= moment <= end:
-            # Первое окно само и есть время выхода: пост не уходит раньше 9:30.
+            # Окно само и есть время выхода. Обычный день открывается в 10:00;
+            # раньше 9:30 первый пост уезжает, только если реклама в любой час
+            # иначе вышла бы раньше новости.
             return start, end + LATE_GRACE
     return None
 
@@ -190,13 +199,46 @@ def _regular_minute(day: date, band: tuple[int, int, int, int], base: datetime, 
     return next((moment for moment in candidates if not regular_conflict(moment, ads_norm, others)), None)
 
 
+def _opening_regular(day: date, ads_norm: list[dict], others: list[datetime]) -> datetime | None:
+    """Первый пост дня — обычная новость в 10:00.
+
+    Реклама после неё может стоять в любой час. Если реклама в любой момент накрывает
+    10:00, стоит ближе 45 минут или ставит дневное перебитие раньше новости, пост шагает
+    раньше по 5 минут, не раньше 8:00, и остаётся первым в дне.
+    """
+    anchor = _at(day, OPENING_AT)
+    floor = _at(day, OPENING_FLOOR)
+    daytime = []
+    for moment in others:
+        local = moment.astimezone(MSK)
+        if local.date() == day and (local.hour, local.minute) >= (OPENING_FLOOR.hour, OPENING_FLOOR.minute):
+            daytime.append(local.replace(second=0, microsecond=0))
+    moment = anchor
+    while moment >= floor:
+        leads = all(moment < block for block in daytime)
+        if leads and not regular_conflict(moment, ads_norm, others):
+            return moment
+        moment -= REGULAR_STEP
+    return None
+
+
 def day_slots(day: date, ads: list) -> list[tuple[datetime, str]]:
-    """Перебития рекламы этого дня + обычные окна. Обычное окно выпадает, только если в нём не нашлось минуты."""
+    """Перебития рекламы этого дня + обычные окна.
+
+    Первый пост — обычная новость в 10:00. Реклама дальше может быть в любой час;
+    если она иначе открыла бы день, новость сдвигается раньше (до 8:00). Окна 13:30,
+    16:30 и 19:30 выпадают, только если в них не нашлось минуты.
+    """
     norm_ads = _normalize_ads(ads)
     ads_today = [ad for ad in norm_ads if ad["time"].date() == day]
     overwrites = _overwrites(norm_ads, ads_today)
     planned: list[tuple[datetime, str]] = sorted(overwrites.items())
-    for band, base in zip(POST_BANDS, baseline_slots(day)):
+    opening = _opening_regular(day, norm_ads, list(overwrites))
+    bands = POST_BANDS[1:] if opening is not None else POST_BANDS
+    bases = baseline_slots(day)[1:] if opening is not None else baseline_slots(day)
+    if opening is not None:
+        planned.append((opening, "regular"))
+    for band, base in zip(bands, bases):
         moment = _regular_minute(day, band, base, norm_ads, list(overwrites))
         if moment is not None:
             planned.append((moment, "regular"))
