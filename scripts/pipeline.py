@@ -317,8 +317,12 @@ def write_critic_brief(run_dir: Path) -> Path:
     caption = read_json(run_dir / "caption.json") if (run_dir / "caption.json").exists() else {}
     emoji = read_json(run_dir / "emoji.json") if (run_dir / "emoji.json").exists() else {}
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
+    raw_title_emoji = emoji.get("title_emoji") or {}
+    title_emojis = raw_title_emoji if isinstance(raw_title_emoji, list) else [raw_title_emoji]
     crests = [
-        ",".join(item.get("tags") or []) or item.get("fallback") or "?" for item in emoji.get("title_emoji") or []
+        ",".join(item.get("tags") or []) or item.get("fallback") or "?"
+        for item in title_emojis
+        if isinstance(item, dict)
     ]
     source = str(copy.get("source_text") or "")[:3000]
     summary_text = str(story.get("summary") or "")
