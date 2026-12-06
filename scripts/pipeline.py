@@ -8,6 +8,8 @@
   rework   повтор после REWORK критика: --target fn-copy | fn-design.
   publish  validate --require-critic + publish.
   prepare  все слоты из day одним вызовом: open_post + scout + produce + авто-rework машинного FAIL.
+           Негодный сюжет (видео, нет фото, пустая реакция) меняется на следующий, слот не пустеет.
+  replace  после REJECT критика: тот же слот, следующая новость, снова готов к критику.
   release  publish всех слотов с PASS критика + общий finish на пачку.
   finish   сводка трудностей, аудит, prune; решает, нужен ли LLM-фиксер.
 
@@ -45,6 +47,7 @@ DAY_PLAN = ROOT / "memory" / "day-plan.json"
 FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject"}
 DESIGN_CHECKS = {"design", "photo_review"}
 MAX_AUTO_REWORK = 2
+REPLACEABLE = {"machine_fail", "rejected"}
 
 
 def run(script: str, *args: str) -> tuple[int, str]:
@@ -203,6 +206,11 @@ def scout_run(run_dir_rel: str) -> tuple[dict, int]:
     code, out = run("fetch_news.py", "--run-dir", run_dir_rel)
     problems = [] if code == 0 else [f"ленты недоступны: {out}"]
     code, out = run("pick_story.py", "--run-dir", run_dir_rel)
+    if code != 0 and not _widened(run_dir):
+        wide_code, wide_out = run("fetch_news.py", "--run-dir", run_dir_rel, "--widen")
+        if wide_code != 0:
+            problems.append(f"расширенная лента недоступна: {wide_out}")
+        code, out = run("pick_story.py", "--run-dir", run_dir_rel)
     if code != 0:
         run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
         report(
@@ -317,8 +325,12 @@ def write_critic_brief(run_dir: Path) -> Path:
     caption = read_json(run_dir / "caption.json") if (run_dir / "caption.json").exists() else {}
     emoji = read_json(run_dir / "emoji.json") if (run_dir / "emoji.json").exists() else {}
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
+    raw_title = emoji.get("title_emoji") or []
+    title_emojis = raw_title if isinstance(raw_title, list) else [raw_title]
     crests = [
-        ",".join(item.get("tags") or []) or item.get("fallback") or "?" for item in emoji.get("title_emoji") or []
+        ",".join(item.get("tags") or []) or item.get("fallback") or "?"
+        for item in title_emojis
+        if isinstance(item, dict)
     ]
     source = str(copy.get("source_text") or "")[:3000]
     summary_text = str(story.get("summary") or "")
@@ -606,6 +618,62 @@ def _auto_rework(run_dir_rel: str, payload: dict, code: int) -> tuple[dict, int]
     return payload, code
 
 
+def _wipe_attempt(run_dir: Path) -> None:
+    """Снимает текст и карточку неудачного сюжета. Кандидаты, слот и отчёты ролей остаются."""
+    keep = {"context.json", "slot-plan.json", "ads.json", "candidates.json", "exclude.json"}
+    for path in list(run_dir.iterdir()):
+        if path.name in keep or not path.is_file():
+            continue
+        path.unlink()
+
+
+def _widened(run_dir: Path) -> bool:
+    path = run_dir / "candidates.json"
+    return path.exists() and bool(read_json(path).get("widened"))
+
+
+def _needs_swap(item: dict) -> bool:
+    return item.get("status") in REPLACEABLE and bool(item.get("run_dir"))
+
+
+def _produce_many(items: list[dict], workers: int) -> None:
+    if not items:
+        return
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        list(pool.map(_produce_one, items))
+
+
+def _swap_failed(items: list[dict], workers: int) -> int:
+    """Слот с негодным сюжетом берёт следующую новость. Уже выбранный URL в памяти и в пачке больше не берётся."""
+    failed = [item for item in items if _needs_swap(item)]
+    if not failed:
+        return 0
+    retry = []
+    for item in failed:
+        run_dir = resolve(item["run_dir"])
+        _wipe_attempt(run_dir)
+        scout, code = scout_run(item["run_dir"])
+        item["replacements"] = int(item.get("replacements") or 0) + 1
+        item.pop("failed_checks", None)
+        if code != 0:
+            item["status"] = scout["status"]
+            item.pop("title", None)
+            continue
+        item["title"] = scout.get("title")
+        item.pop("status", None)
+        retry.append(item)
+    _produce_many(retry, workers)
+    return len(failed)
+
+
+def _settle_slots(items: list[dict], workers: int) -> None:
+    _produce_many([item for item in items if item.get("title") and "status" not in item], workers)
+    while True:
+        _keep_rhythm(items)
+        if not _swap_failed(items, workers):
+            break
+
+
 def _prepare_one(slot: dict) -> dict:
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "open_post.py"), "--publish-at", slot["publish_at"], "--reason", slot["reason"]],
@@ -672,10 +740,7 @@ def stage_prepare(args) -> int:
     if not slots:
         return emit({"stage": "prepare", "status": "no_plan", "detail": "нет слотов: сначала pipeline.py day"}, 1)
     items = [_prepare_one(slot) for slot in slots]
-    opened = [item for item in items if item.get("title")]
-    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        list(pool.map(_produce_one, opened))
-    _keep_rhythm(opened)
+    _settle_slots(items, args.workers)
     plan["prepared"] = [item["run_dir"] for item in items if item.get("run_dir")]
     write_json(DAY_PLAN, plan)
     ready = [item["run_dir"] for item in items if item.get("status") == "ready"]
@@ -690,8 +755,50 @@ def stage_prepare(args) -> int:
         payload["needs_copy"] = needs_copy
     if skipped:
         payload["skipped"] = skipped
-    note("PREPARE", [f"ready: {len(ready)}", f"needs_copy: {len(needs_copy)}", f"skipped: {len(skipped)}"])
+    replaced = [
+        {"publish_at": item.get("publish_at"), "title": item.get("title"), "replacements": item["replacements"], "status": item.get("status")}
+        for item in items
+        if item.get("replacements")
+    ]
+    if replaced:
+        payload["replaced"] = replaced
+    note(
+        "PREPARE",
+        [f"ready: {len(ready)}", f"needs_copy: {len(needs_copy)}", f"skipped: {len(skipped)}", f"replaced: {len(replaced)}"],
+    )
     return emit(payload, 0 if ready or needs_copy else 2)
+
+
+def stage_replace(args) -> int:
+    """REJECT критика: тот же слот, следующая новость. Готовый пост снова ждёт критика."""
+    run_dir = resolve(args.run_dir)
+    if not (run_dir / "slot-plan.json").exists():
+        return emit({"stage": "replace", "status": "no_run"}, 1)
+    plan = read_json(run_dir / "slot-plan.json")
+    story = read_json(run_dir / "story.json") if (run_dir / "story.json").exists() else {}
+    item = {
+        "publish_at": plan.get("publish_at"),
+        "reason": plan.get("reason") or "regular",
+        "run_dir": args.run_dir,
+        "status": "rejected",
+        "title": story.get("title"),
+    }
+    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "slot_busy", "open_error"}:
+        if not _swap_failed([item], 1):
+            break
+    payload = {
+        "stage": "replace",
+        "status": item.get("status") or "no_news",
+        "run_dir": args.run_dir,
+        "publish_at": item.get("publish_at"),
+        "title": item.get("title"),
+        "replacements": int(item.get("replacements") or 0),
+    }
+    if item.get("failed_checks"):
+        payload["failed_checks"] = item["failed_checks"]
+    ok = item.get("status") in {"ready", "needs_llm_copy"}
+    note("REPLACE", [f"status: {payload['status']}", f"title: {payload.get('title') or ''}", f"replacements: {payload['replacements']}"])
+    return emit(payload, 0 if ok else 2)
 
 
 def stage_release(args) -> int:
@@ -733,7 +840,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "stage",
-        choices=["gate", "day", "prepare", "scout", "produce", "after_copy", "rework", "publish", "release", "finish"],
+        choices=["gate", "day", "prepare", "replace", "scout", "produce", "after_copy", "rework", "publish", "release", "finish"],
     )
     parser.add_argument("--run-dir")
     parser.add_argument("--target", choices=["fn-copy", "fn-design"], default="fn-copy")
@@ -746,6 +853,7 @@ def main() -> int:
         "gate": stage_gate,
         "day": stage_day,
         "prepare": stage_prepare,
+        "replace": stage_replace,
         "release": stage_release,
         "scout": stage_scout,
         "produce": stage_produce,
