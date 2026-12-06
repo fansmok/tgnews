@@ -36,9 +36,10 @@ EOF
 2. `python3 scripts/pipeline.py prepare` — все слоты разом: новость, текст, карточка, машинная проверка и её авто-исправление. Идёт до 20 минут: запускай с ожиданием 20 минут одним вызовом и не опрашивай вывод по кругу — каждый опрос стоит токенов.
    - `ready` — run_dir, готовые к критику.
    - `needs_copy` — Gemini упал: на каждый Task `fn-copy`, затем `pipeline.py after_copy --run-dir <run_dir>`; код 0 — он тоже готов к критику.
-   - `skipped` — нет новости, дубль, брак: слот уже освобождён, ничего не делай.
+   - `replaced` — негодный сюжет сменился на следующий, слот тот же. Этот run_dir уже в `ready`.
+   - `skipped` — кандидатов больше нет (или слот занят): слот уже освобождён, ничего не делай.
    - код 2 (`empty`): сразу шаг 4.
-3. Task `fn-critic` на каждый готовый run_dir — все в одном сообщении, параллельно. REWORK → `pipeline.py rework --run-dir <run_dir> --target <target>` и снова критик этого run_dir, не больше 2 раз. `status=kept` — карточку не пересобирать. REJECT — ничего не делай.
+3. Task `fn-critic` на каждый готовый run_dir — все в одном сообщении, параллельно. REWORK → `pipeline.py rework --run-dir <run_dir> --target <target>` и снова критик этого run_dir, не больше 2 раз. `status=kept` — карточку не пересобирать. REJECT → `pipeline.py replace --run-dir <run_dir>`: та же минута, следующая новость. Код 0 и `ready` — снова критик этого run_dir. `needs_llm_copy` — как после prepare: fn-copy, затем `after_copy`, затем критик. Код 2 — новостей больше нет, слот пропускается. Не больше 4 замен на слот.
 4. `python3 scripts/pipeline.py release` — публикует все посты с PASS и подводит итог выпуска. В `posts`:
    - `moved` или `refit`: пока пост готовился, пришла реклама, и пост уже переставлен. Только учти в итоге.
    - `slot_in_pause`, `abort_too_late`, `duplicate`, `critic_reject`: пост не вышел, и это штатно. Не обходи.

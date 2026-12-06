@@ -12,18 +12,34 @@ NOW = datetime(2026, 11, 3, 15, 0, tzinfo=timezone.utc)
 EMOJI = '<tg-emoji emoji-id="1"><i class="emoji" style="background-image:url(\'//x/e.png\')"><b>{}</b></i></tg-emoji>'
 
 
-def message(channel: str, post_id: int, body: str, *, hours_ago: float = 1, photo: bool = True, forwarded: bool = False) -> str:
+def message(
+    channel: str,
+    post_id: int,
+    body: str,
+    *,
+    hours_ago: float = 1,
+    photo: bool = True,
+    forwarded: bool = False,
+    video: bool = False,
+) -> str:
     moment = (NOW - timedelta(hours=hours_ago)).isoformat()
     photo_html = (
         f'<a class="tgme_widget_message_photo_wrap" style="width:800px;background-image:url(\'https://cdn4.telesco.pe/file/{post_id}.jpg\')"></a>'
         if photo
         else ""
     )
+    video_html = (
+        '<a class="tgme_widget_message_video_player">'
+        '<i class="tgme_widget_message_video_thumb" style="background-image:url(\'https://cdn4.telesco.pe/file/v.jpg\')"></i>'
+        "</a>"
+        if video
+        else ""
+    )
     forwarded_html = '<div class="tgme_widget_message_forwarded_from">Forwarded</div>' if forwarded else ""
     return f"""
     <div class="tgme_widget_message_wrap">
       <div class="tgme_widget_message" data-post="{channel}/{post_id}">
-        {forwarded_html}{photo_html}
+        {forwarded_html}{photo_html}{video_html}
         <div class="tgme_widget_message_text">{body}</div>
         <a class="tgme_widget_message_date"><time datetime="{moment}"></time></a>
       </div>
@@ -180,6 +196,38 @@ def test_slots_get_the_latest_post_of_each_channel_first():
         "nakorotke1",
     ]
     assert [row["age_hours"] for row in order] == [1, 2, 6, 3, 9]
+
+
+def test_video_only_post_drops_out_and_the_next_photo_story_stays():
+    video = "«Реал Мадрид» продлил контракт с Вальверде до 2030 года<br/>Уругваец подписал соглашение в понедельник"
+    photo = "«Ливерпуль» интересуется Гвиоль из «Манчестер Сити»<br/>Хорват оценивается в 80 млн евро"
+    items, errors, skipped = collect_channels(
+        [{"username": "tutoffside", "weight": 8}],  # pragma: allowlist secret
+        NOW,
+        24,
+        loader=lambda username, since: parse_preview(  # pragma: allowlist secret
+            page(
+                message(username, 9, video, hours_ago=1, photo=False, video=True),  # pragma: allowlist secret
+                message(username, 8, photo, hours_ago=2),  # pragma: allowlist secret
+            )
+        ),
+    )
+    assert errors == []
+    assert skipped.get("video") == 1
+    assert [item["url"] for item in items] == ["https://t.me/tutoffside/8"]
+    assert items[0]["image_urls"] == ["https://cdn4.telesco.pe/file/8.jpg"]
+
+
+def test_photo_next_to_a_video_keeps_the_photo_and_not_the_thumb():
+    body = "«Барселона» ищет замену Левандовски летом<br/>Клуб рассматривает трёх нападающих"
+    items, _errors, skipped = collect_channels(
+        [{"username": "tutoffside", "weight": 8}],  # pragma: allowlist secret
+        NOW,
+        24,
+        loader=lambda username, since: parse_preview(page(message(username, 7, body, video=True))),  # pragma: allowlist secret
+    )
+    assert skipped.get("video", 0) == 0
+    assert items[0]["image_urls"] == ["https://cdn4.telesco.pe/file/7.jpg"]
 
 
 def test_fetch_channel_pages_back_until_the_window_is_covered():
