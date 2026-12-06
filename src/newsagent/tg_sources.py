@@ -76,8 +76,9 @@ def _text_of(node) -> str:
 
 
 def _image_urls(node) -> list[str]:
+    """Только фото-посты: превью видео (video_thumb) слишком мало для fetch_photo."""
     found: list[str] = []
-    for item in node.select(".tgme_widget_message_photo_wrap, .tgme_widget_message_video_thumb"):
+    for item in node.select(".tgme_widget_message_photo_wrap"):
         match = re.search(r"url\(['\"]?([^'\")]+)", item.get("style") or "")
         if not match:
             continue
@@ -98,6 +99,10 @@ def parse_preview(html: str) -> list[dict]:
         if node is None or moment is None or not moment.get("datetime") or not node.get("data-post"):
             continue
         text_node = node.select_one(".tgme_widget_message_text")
+        has_photo = bool(node.select_one(".tgme_widget_message_photo_wrap"))
+        has_video = bool(
+            node.select_one(".tgme_widget_message_video_player, .tgme_widget_message_roundvideo_player")
+        )
         messages.append(
             {
                 "post": node["data-post"],
@@ -105,6 +110,8 @@ def parse_preview(html: str) -> list[dict]:
                 "date": moment["datetime"],
                 "text": _text_of(text_node) if text_node else "",
                 "image_urls": _image_urls(node),
+                "has_photo": has_photo,
+                "has_video": has_video,
                 "forwarded": node.select_one(".tgme_widget_message_forwarded_from") is not None,
             }
         )
@@ -183,6 +190,8 @@ def cached_channel(username: str, since: datetime) -> list[dict]:
 def story_from_message(message: dict, channel: dict, now: datetime, lexicon: dict) -> tuple[dict | None, str]:
     if message.get("forwarded"):
         return None, "forwarded"
+    if message.get("has_video") and not message.get("has_photo"):  # pragma: allowlist secret
+        return None, "video"
     if not message.get("image_urls"):
         return None, "no_image"
     text, reason = clean_post(message.get("text") or "", channel.get("strip_lines"))
