@@ -84,6 +84,13 @@ def test_critic_brief_names_crests_by_club_not_by_flag(tmp_path: Path):
     assert "liverpool, barcelona" in text
     assert "5454244244103372474" not in text
     assert text.count("47 млн фунтов") == 1
+    write_json(
+        run / "emoji.json",
+        {"title_emoji": {"custom_emoji_id": "5454244244103372474", "fallback": "🏴", "tags": ["liverpool"]}},
+    )
+    single = pipeline.write_critic_brief(run).read_text(encoding="utf-8")
+    assert "liverpool" in single
+    assert "5454244244103372474" not in single
 
 
 def _machine(run: Path, failed: dict) -> None:
@@ -131,6 +138,86 @@ def test_parallel_slots_keep_one_comment_in_a_row(tmp_path: Path, monkeypatch):
     assert dropped == [items[1]["publish_at"]]
     comments = [read_json(Path(item["run_dir"]) / "voice.json")["comment"] for item in items]
     assert [bool(comment) for comment in comments] == [True, False, True]
+
+
+def test_prepare_replaces_a_failed_story_with_the_next(tmp_path: Path, monkeypatch):
+    from argparse import Namespace
+
+    run = tmp_path / "run"
+    run.mkdir()
+    write_json(run / "candidates.json", {"items": []})
+    write_json(run / "story.json", {"title": "только видео", "url": "https://t.me/x/1"})
+    write_json(run / "photo.json", {"status": "fail"})
+    plan = tmp_path / "day-plan.json"
+    slot = {"publish_at": "2026-12-06T20:25:00+03:00", "reason": "regular"}
+    write_json(plan, {"date": pipeline.now_msk().date().isoformat(), "slots": [slot], "prepared": []})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "note", lambda *args: None)
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(pipeline, "_prepare_one", lambda item: {**item, "run_dir": str(run), "title": "только видео"})
+    monkeypatch.setattr(pipeline, "_keep_rhythm", lambda items: [])
+    calls = {"produce": 0, "scout": 0}
+
+    def produce(item):
+        calls["produce"] += 1
+        if calls["produce"] == 1:
+            item["status"] = "machine_fail"
+            item["failed_checks"] = ["photo"]
+        else:
+            item["status"] = "ready"
+            item["title"] = "следующая новость"
+        return item
+
+    def scout(run_dir):
+        calls["scout"] += 1
+        assert not (run / "story.json").exists()
+        assert (run / "candidates.json").exists()
+        return {"status": "ok", "title": "следующая новость"}, 0
+
+    monkeypatch.setattr(pipeline, "_produce_one", produce)
+    monkeypatch.setattr(pipeline, "scout_run", scout)
+    assert pipeline.stage_prepare(Namespace(skip_regular=False, workers=2)) == 0
+    assert calls == {"produce": 2, "scout": 1}
+    assert read_json(plan)["prepared"] == [str(run)]
+
+
+def test_prepare_does_not_replace_a_story_waiting_for_copy(tmp_path: Path, monkeypatch):
+    from argparse import Namespace
+
+    plan = tmp_path / "day-plan.json"
+    slot = {"publish_at": "2026-12-06T10:00:00+03:00", "reason": "regular"}
+    write_json(plan, {"date": pipeline.now_msk().date().isoformat(), "slots": [slot], "prepared": []})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "note", lambda *args: None)
+    monkeypatch.setattr(pipeline, "_prepare_one", lambda item: {**item, "run_dir": "memory/runs/R", "title": "новость"})
+    monkeypatch.setattr(pipeline, "_keep_rhythm", lambda items: [])
+    monkeypatch.setattr(pipeline, "_produce_one", lambda item: item.update(status="needs_llm_copy") or item)
+    monkeypatch.setattr(pipeline, "scout_run", lambda run_dir: (_ for _ in ()).throw(AssertionError("scout")))
+    assert pipeline.stage_prepare(Namespace(skip_regular=False, workers=1)) == 0
+
+
+def test_replace_after_reject_wipes_the_post_and_picks_the_next(tmp_path: Path, monkeypatch):
+    from argparse import Namespace
+
+    run = tmp_path / "run"
+    run.mkdir()
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-06T20:25:00+03:00", "reason": "regular"})
+    write_json(run / "story.json", {"title": "только видео", "url": "https://t.me/x/1"})
+    write_json(run / "candidates.json", {"items": []})
+    write_json(run / "critic.json", {"verdict": "REJECT", "issues": ["видео"]})
+    monkeypatch.setattr(pipeline, "resolve", lambda value: run)
+    monkeypatch.setattr(pipeline, "note", lambda *args: None)
+
+    def scout(run_dir):
+        assert not (run / "critic.json").exists()
+        assert not (run / "story.json").exists()
+        assert (run / "candidates.json").exists()
+        assert (run / "slot-plan.json").exists()
+        return {"status": "ok", "title": "следующая новость"}, 0
+
+    monkeypatch.setattr(pipeline, "scout_run", scout)
+    monkeypatch.setattr(pipeline, "_produce_one", lambda item: item.update(status="ready", title="следующая новость") or item)
+    assert pipeline.stage_replace(Namespace(run_dir=str(run))) == 0
 
 
 def test_prepare_can_skip_regular_slots(tmp_path: Path, monkeypatch):

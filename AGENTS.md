@@ -7,8 +7,10 @@
 ```text
 pipeline.py day       → idle: выход сразу, агентов не запускать
 pipeline.py prepare   → все слоты: новость + текст Gemini + emoji + голос ‖ фото + карточка + авто-rework машинного FAIL
+   негодный сюжет (видео, нет фото, пустая реакция) → следующая новость на ту же минуту, пока слот не готов
    needs_copy → Task fn-copy (Gemini недоступен) → pipeline.py after_copy
 Task fn-critic        → на каждый ready, параллельно: PASS | REWORK (до 2 раз: pipeline.py rework --target …) | REJECT
+   REJECT → pipeline.py replace --run-dir … и снова критик, не больше 4 замен на слот
 pipeline.py release   → publish всех PASS + общий finish → fixer=needed: Task fn-fixer; skip: конец
 ```
 
@@ -18,6 +20,7 @@ pipeline.py release   → publish всех PASS + общий finish → fixer=ne
 
 - Director сам написал текст поста или сам вынес вердикт критика.
 - Публикация без `critic.json` PASS и машинного PASS (`publish` проверяет сам).
+- Запланированный слот остался пустым, хотя в ленте была другая новость.
 - Сообщение ушло во время рекламной паузы или перебитие не на точную минуту `publish_at`.
 - Опубликована новость, которая уже есть в `memory/news.db`.
 - `release`/`finish` сказал `fixer=needed`, а `fn-fixer` не запущен. Штатные ситуации (нет новости, дубль, REWORK, Gemini/ленты недоступны) идут с `--category expected` и фиксера не будят, пока не повторятся 3 дня за неделю.
