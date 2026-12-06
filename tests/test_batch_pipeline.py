@@ -220,6 +220,70 @@ def test_replace_after_reject_wipes_the_post_and_picks_the_next(tmp_path: Path, 
     assert pipeline.stage_replace(Namespace(run_dir=str(run))) == 0
 
 
+def test_prepare_walks_the_whole_pool_until_four_can_be_filled(tmp_path: Path, monkeypatch):
+    from argparse import Namespace
+
+    run = tmp_path / "run"
+    run.mkdir()
+    write_json(run / "candidates.json", {"items": []})
+    plan = tmp_path / "day-plan.json"
+    slot = {"publish_at": "2026-12-06T20:25:00+03:00", "reason": "regular"}
+    write_json(plan, {"date": pipeline.now_msk().date().isoformat(), "slots": [slot], "prepared": []})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "note", lambda *args: None)
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(pipeline, "_prepare_one", lambda item: {**item, "run_dir": str(run), "title": "первый"})
+    monkeypatch.setattr(pipeline, "_keep_rhythm", lambda items: [])
+    calls = {"produce": 0, "scout": 0}
+
+    def produce(item):
+        calls["produce"] += 1
+        if calls["produce"] < 6:
+            item["status"] = "machine_fail"
+            item["failed_checks"] = ["photo"]
+        else:
+            item["status"] = "ready"
+            item["title"] = "шестая новость"
+        return item
+
+    def scout(run_dir):
+        calls["scout"] += 1
+        return {"status": "ok", "title": f"новость {calls['scout']}"}, 0
+
+    monkeypatch.setattr(pipeline, "_produce_one", produce)
+    monkeypatch.setattr(pipeline, "scout_run", scout)
+    assert pipeline.stage_prepare(Namespace(skip_regular=False, workers=1)) == 0
+    assert calls == {"produce": 6, "scout": 5}
+
+
+def test_scout_widens_the_pool_when_the_fresh_list_is_used_up(tmp_path: Path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    write_json(run / "candidates.json", {"items": [], "widened": False})
+    monkeypatch.setattr(pipeline, "resolve", lambda value: run)
+    monkeypatch.setattr(pipeline, "report", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pipeline, "note", lambda *args: None)
+    calls = []
+
+    def fake_run(script, *args):
+        calls.append((script, args))
+        if script == "pick_story.py" and sum(item[0] == "pick_story.py" for item in calls) == 1:
+            return 2, "NO_NEWS"
+        if script == "fetch_news.py" and "--widen" in args:
+            write_json(run / "candidates.json", {"items": [{"url": "https://t.me/a/2"}], "widened": True})
+            return 0, "candidates=20"
+        if script == "pick_story.py":
+            write_json(run / "story.json", {"title": "более старая", "url": "https://t.me/a/2", "clubs": [], "action": "news"})
+            return 0, "selected"
+        return 0, "ok"
+
+    monkeypatch.setattr(pipeline, "run", fake_run)
+    payload, code = pipeline.scout_run(str(run))
+    assert code == 0
+    assert payload["title"] == "более старая"
+    assert ("fetch_news.py", ("--run-dir", str(run), "--widen")) in calls
+
+
 def test_prepare_can_skip_regular_slots(tmp_path: Path, monkeypatch):
     from argparse import Namespace
 

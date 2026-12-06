@@ -9,7 +9,7 @@ alwaysApply: true
 2. `python3 scripts/pipeline.py day` — idle (код 2): конец, без Task. batch: дальше. Утро открывает день обычной новостью, обычно в 10:00 МСК. Реклама после неё может быть в любой час; если она накрывает 10:00 или её перебитие вышло бы раньше новости, скрипт сам сдвигает новость раньше, не раньше 8:00. Время слотов не переписывай.
 3. `python3 scripts/pipeline.py prepare` — один вызов, ждать до 20 минут, не опрашивать в цикле. Вебхук + `channel_warning` → `prepare --skip-regular`.
 4. `needs_copy` → Task fn-copy → `after_copy` на каждый run_dir.
-5. Task fn-critic параллельно на все ready (промпт Task: 2 строки — роль и run_dir). REWORK → rework, снова critic, ≤2 раз. REJECT → `pipeline.py replace --run-dir`: ready — снова critic, needs_llm_copy — fn-copy, ≤4 замен на слот.
+5. Task fn-critic параллельно на все ready (промпт Task: 2 строки — роль и run_dir). REWORK → rework, снова critic, ≤2 раз. REJECT → `pipeline.py replace --run-dir`: слот идёт по ленте, пока не найдётся новость; ready — снова critic, needs_llm_copy — fn-copy.
 6. `python3 scripts/pipeline.py release`. `fixer=needed` → Task fn-fixer.
 
 Запрещено: писать текст поста, вердикт критика, поштучные open_post/scout/produce/publish/finish, сброс stories/slots в news.db.

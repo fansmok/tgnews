@@ -47,7 +47,6 @@ DAY_PLAN = ROOT / "memory" / "day-plan.json"
 FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject"}
 DESIGN_CHECKS = {"design", "photo_review"}
 MAX_AUTO_REWORK = 2
-MAX_STORY_SWAPS = 4
 REPLACEABLE = {"machine_fail", "rejected"}
 
 
@@ -207,6 +206,11 @@ def scout_run(run_dir_rel: str) -> tuple[dict, int]:
     code, out = run("fetch_news.py", "--run-dir", run_dir_rel)
     problems = [] if code == 0 else [f"ленты недоступны: {out}"]
     code, out = run("pick_story.py", "--run-dir", run_dir_rel)
+    if code != 0 and not _widened(run_dir):
+        wide_code, wide_out = run("fetch_news.py", "--run-dir", run_dir_rel, "--widen")
+        if wide_code != 0:
+            problems.append(f"расширенная лента недоступна: {wide_out}")
+        code, out = run("pick_story.py", "--run-dir", run_dir_rel)
     if code != 0:
         run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
         report(
@@ -623,12 +627,13 @@ def _wipe_attempt(run_dir: Path) -> None:
         path.unlink()
 
 
+def _widened(run_dir: Path) -> bool:
+    path = run_dir / "candidates.json"
+    return path.exists() and bool(read_json(path).get("widened"))
+
+
 def _needs_swap(item: dict) -> bool:
-    return (
-        item.get("status") in REPLACEABLE
-        and bool(item.get("run_dir"))
-        and int(item.get("replacements") or 0) < MAX_STORY_SWAPS
-    )
+    return item.get("status") in REPLACEABLE and bool(item.get("run_dir"))
 
 
 def _produce_many(items: list[dict], workers: int) -> None:
@@ -778,10 +783,8 @@ def stage_replace(args) -> int:
         "status": "rejected",
         "title": story.get("title"),
     }
-    for _ in range(MAX_STORY_SWAPS):
+    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "slot_busy", "open_error"}:
         if not _swap_failed([item], 1):
-            break
-        if item.get("status") in {"ready", "needs_llm_copy", "no_news", "slot_busy"}:
             break
     payload = {
         "stage": "replace",
