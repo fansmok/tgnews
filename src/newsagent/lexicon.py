@@ -73,19 +73,21 @@ def merge_story_clubs(clubs: list[str], *texts: str, lexicon: dict | None = None
     entries = (lexicon or load_lexicon())["clubs"]
     merged: list[str] = []
     for club in clubs:
-        if club not in merged:
+        if club and club not in merged:
             merged.append(club)
+    if len(merged) >= 2:
+        return merged[:2]
     for text in texts:
         if not (text or "").strip():
             continue
         found = find_ids(text, entries)
         if len(found) > 2:
             continue
-        if len(found) == 2:
-            return found[:2]
         for club in found:
             if club not in merged:
                 merged.append(club)
+            if len(merged) >= 2:
+                return merged[:2]
     return merged
 
 

@@ -25,7 +25,10 @@
 Шаг 2b — needs_copy: на каждый run_dir Task fn-copy, затем python3 scripts/pipeline.py after_copy --run-dir <run_dir>.
 
 Шаг 3 — Task fn-critic на каждый run_dir со статусом ready после prepare/after_copy. Все критики в одном ходе, параллельно. Промпт Task — ровно 2 строки: fn-critic и run_dir.
-  REWORK → pipeline.py rework --run-dir … --target … и снова fn-critic того же run_dir, не больше 2 раз. REJECT — слот не публикуем.
+  REWORK → pipeline.py rework --run-dir … --target … и снова fn-critic того же run_dir, не больше 2 раз. Если rework вернул machine не PASS, критика этого прогона больше не звать.
+  Слот всё ещё не PASS (лимит переделок, REJECT или машинный FAIL после rework) → один раз python3 scripts/pipeline.py replace --run-dir <run_dir>.
+  replace ready → один fn-critic нового run_dir (REWORK ещё один раз, не больше). needs_copy → fn-copy, after_copy, один критик.
+  no_news / already_replaced / skipped → минута пустая. Второй replace не вызывать.
 
 Шаг 4 — python3 scripts/pipeline.py release
   fixer=needed — Task fn-fixer (промпт: fn-fixer и run_dir из brief). fixer=skip — конец.

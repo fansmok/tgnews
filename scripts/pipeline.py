@@ -9,6 +9,7 @@
   publish  validate --require-critic + publish.
   prepare  все слоты из day одним вызовом: open_post + scout + produce + авто-rework машинного FAIL.
   release  publish всех слотов с PASS критика + общий finish на пачку.
+  replace  сюжет не прошёл критика: он больше не берётся, на ту же минуту готовится другой.
   finish   сводка трудностей, аудит, prune; решает, нужен ли LLM-фиксер.
 
 Каждый этап печатает одну строку JSON. Коды: 0 дальше, 2 штатная остановка, 1 ошибка.
@@ -317,8 +318,15 @@ def write_critic_brief(run_dir: Path) -> Path:
     caption = read_json(run_dir / "caption.json") if (run_dir / "caption.json").exists() else {}
     emoji = read_json(run_dir / "emoji.json") if (run_dir / "emoji.json").exists() else {}
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
+    raw_title_emoji = emoji.get("title_emoji") or []
+    if isinstance(raw_title_emoji, dict):
+        title_emojis = [raw_title_emoji]
+    elif isinstance(raw_title_emoji, list):
+        title_emojis = [item for item in raw_title_emoji if isinstance(item, dict)]
+    else:
+        title_emojis = []
     crests = [
-        ",".join(item.get("tags") or []) or item.get("fallback") or "?" for item in emoji.get("title_emoji") or []
+        ",".join(item.get("tags") or []) or item.get("fallback") or "?" for item in title_emojis
     ]
     source = str(copy.get("source_text") or "")[:3000]
     summary_text = str(story.get("summary") or "")
@@ -694,6 +702,56 @@ def stage_prepare(args) -> int:
     return emit(payload, 0 if ready or needs_copy else 2)
 
 
+def stage_replace(args) -> int:
+    """Слот не сдал критик: этот сюжет отклоняем и готовим другую новость на ту же минуту. Один раз."""
+    run_dir = resolve(args.run_dir)
+    if (run_dir / "replaced.json").exists():
+        return emit({"stage": "replace", "status": "already_replaced", "run_dir": args.run_dir}, 2)
+    if not (run_dir / "story.json").exists() or not (run_dir / "slot-plan.json").exists():
+        return emit({"stage": "replace", "status": "no_story", "run_dir": args.run_dir}, 2)
+    story = read_json(run_dir / "story.json")
+    plan = read_json(run_dir / "slot-plan.json")
+    if story.get("url"):
+        remember_story(connect(repo_root() / "memory" / "news.db"), story, "rejected")
+    slot = {"publish_at": plan["publish_at"], "reason": plan.get("reason") or "regular"}
+    previous = {"title": story.get("title") or "", "url": story.get("url") or ""}
+    item = _prepare_one(slot)
+    new_rel = item.get("run_dir") or ""
+    if new_rel:
+        write_json(resolve(new_rel) / "replaced.json", previous)
+    if not item.get("title"):
+        return emit(
+            {
+                "stage": "replace",
+                "status": item.get("status") or "no_news",
+                "run_dir": new_rel,
+                "publish_at": slot["publish_at"],
+                "replaced": previous["title"],
+            },
+            2,
+        )
+    item = _produce_one(item)
+    if DAY_PLAN.exists() and new_rel:
+        day = read_json(DAY_PLAN)
+        prepared = list(day.get("prepared") or [])
+        if new_rel not in prepared:
+            prepared.append(new_rel)
+            day["prepared"] = prepared
+            write_json(DAY_PLAN, day)
+    status = item.get("status") or "machine_fail"
+    payload = {
+        "stage": "replace",
+        "status": status,
+        "run_dir": new_rel,
+        "publish_at": slot["publish_at"],
+        "title": item.get("title") or "",
+        "replaced": previous["title"],
+    }
+    if item.get("failed_checks"):
+        payload["failed_checks"] = item["failed_checks"]
+    return emit(payload, 0 if status in {"ready", "needs_llm_copy"} else 2)
+
+
 def stage_release(args) -> int:
     """Публикует все слоты пачки с PASS критика и закрывает выпуск одной сводкой."""
     prepared = _read_plan().get("prepared") or []
@@ -733,7 +791,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "stage",
-        choices=["gate", "day", "prepare", "scout", "produce", "after_copy", "rework", "publish", "release", "finish"],
+        choices=["gate", "day", "prepare", "scout", "produce", "after_copy", "rework", "publish", "release", "replace", "finish"],
     )
     parser.add_argument("--run-dir")
     parser.add_argument("--target", choices=["fn-copy", "fn-design"], default="fn-copy")
@@ -747,6 +805,7 @@ def main() -> int:
         "day": stage_day,
         "prepare": stage_prepare,
         "release": stage_release,
+        "replace": stage_replace,
         "scout": stage_scout,
         "produce": stage_produce,
         "after_copy": stage_after_copy,

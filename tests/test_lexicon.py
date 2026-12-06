@@ -91,6 +91,17 @@ def test_merge_story_clubs_adds_second_club_from_copy():
     assert merged == ["man-utd", "portsmouth"]
 
 
+def test_merge_story_clubs_keeps_the_two_clubs_already_chosen():
+    from newsagent.lexicon import merge_story_clubs
+
+    merged = merge_story_clubs(
+        ["man-utd", "man-city"],
+        "Дерби Манчестера",
+        "«Сити» сравнивают с «Кристал Пэлас» в соседнем абзаце источника.",
+    )
+    assert merged == ["man-utd", "man-city"]
+
+
 def test_merge_story_clubs_ignores_a_table_of_clubs():
     from newsagent.lexicon import merge_story_clubs
 

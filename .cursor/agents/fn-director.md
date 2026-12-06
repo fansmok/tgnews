@@ -38,7 +38,11 @@ EOF
    - `needs_copy` — Gemini упал: на каждый Task `fn-copy`, затем `pipeline.py after_copy --run-dir <run_dir>`; код 0 — он тоже готов к критику.
    - `skipped` — нет новости, дубль, брак: слот уже освобождён, ничего не делай.
    - код 2 (`empty`): сразу шаг 4.
-3. Task `fn-critic` на каждый готовый run_dir — все в одном сообщении, параллельно. REWORK → `pipeline.py rework --run-dir <run_dir> --target <target>` и снова критик этого run_dir, не больше 2 раз. `status=kept` — карточку не пересобирать. REJECT — ничего не делай.
+3. Task `fn-critic` на каждый готовый run_dir — все в одном сообщении, параллельно. REWORK → `pipeline.py rework --run-dir <run_dir> --target <target>` и снова критик этого run_dir, не больше 2 раз. `status=kept` — карточку не пересобирать. Если rework вернул `machine` не PASS, критика на этот прогон больше не зови.
+   Слот всё ещё не PASS (лимит переделок, REJECT или машинный FAIL после rework) → один раз `pipeline.py replace --run-dir <run_dir>`. Скрипт отклоняет этот сюжет и готовит другую новость на ту же минуту.
+   - `ready` — один критик нового run_dir. REWORK этого нового прогона — ещё один раз, не больше.
+   - `needs_copy` — Task `fn-copy`, затем `after_copy`, затем один критик.
+   - `no_news`, `already_replaced`, `skipped` — минута остаётся пустой. Второй replace не вызывай.
 4. `python3 scripts/pipeline.py release` — публикует все посты с PASS и подводит итог выпуска. В `posts`:
    - `moved` или `refit`: пока пост готовился, пришла реклама, и пост уже переставлен. Только учти в итоге.
    - `slot_in_pause`, `abort_too_late`, `duplicate`, `critic_reject`: пост не вышел, и это штатно. Не обходи.

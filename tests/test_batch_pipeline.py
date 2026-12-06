@@ -151,6 +151,47 @@ def test_prepare_can_skip_regular_slots(tmp_path: Path, monkeypatch):
     assert seen == ["ad_overwrite"]
 
 
+def test_critic_brief_reads_a_single_title_emoji_object(tmp_path: Path):
+    run = tmp_path / "R-emoji"
+    run.mkdir()
+    write_json(run / "story.json", {"title": "Дерби", "summary": "", "clubs": ["man-utd", "man-city"]})
+    write_json(run / "copy.json", {"title": "Дерби", "source_text": "Матч"})
+    write_json(run / "emoji.json", {"title_emoji": {"tags": ["man-utd"], "fallback": "🔴"}})
+    write_json(run / "design.json", {"file": "designed.jpg", "engine": "photo"})
+    (run / "caption.html").write_text("пост", encoding="utf-8")
+    brief = pipeline.write_critic_brief(run).read_text(encoding="utf-8")
+    assert "man-utd" in brief
+    assert "Клубы сюжета: man-utd, man-city" in brief
+
+
+def test_replace_prepares_another_story_once(tmp_path: Path, monkeypatch):
+    run = tmp_path / "R-old"
+    run.mkdir()
+    write_json(run / "story.json", {"title": "Старый сюжет", "url": "https://t.me/x/1"})
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-07T00:00:00+03:00", "reason": "ad_overwrite"})
+    rejected = []
+    monkeypatch.setattr(pipeline, "remember_story", lambda conn, story, status: rejected.append((story["url"], status)))
+    monkeypatch.setattr(pipeline, "connect", lambda path: None)
+
+    def prepare(slot):
+        assert slot["publish_at"] == "2026-12-07T00:00:00+03:00"
+        new = tmp_path / "R-new"
+        new.mkdir()
+        return {"publish_at": slot["publish_at"], "reason": slot["reason"], "run_dir": str(new), "title": "Новый сюжет"}
+
+    produced = []
+    monkeypatch.setattr(pipeline, "_prepare_one", prepare)
+    monkeypatch.setattr(pipeline, "_produce_one", lambda item: produced.append(item["title"]) or {**item, "status": "ready"})
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    code = pipeline.stage_replace(type("Args", (), {"run_dir": str(run)})())
+    assert code == 0
+    assert rejected == [("https://t.me/x/1", "rejected")]
+    assert produced == ["Новый сюжет"]
+    assert read_json(tmp_path / "R-new" / "replaced.json")["title"] == "Старый сюжет"
+    again = pipeline.stage_replace(type("Args", (), {"run_dir": str(tmp_path / "R-new")})())
+    assert again == 2
+
+
 def test_release_publishes_only_pass_and_frees_rejected_slots(tmp_path: Path, monkeypatch):
     today = pipeline.now_msk().date().isoformat()
     runs = []

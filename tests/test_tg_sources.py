@@ -63,6 +63,21 @@ def test_poll_signature_and_betting_tail_are_cut_but_the_quote_stays():
         assert leftover not in cleaned
 
 
+def test_betting_poll_about_vinicius_is_not_a_story():
+    body = (
+        "Диктатор выходит! Винисиус в бешенстве!\n"
+        "Затащит сейчас Реал?\n"
+        "— Да, щас забьет!\n"
+        "— Нет, не поможет...\n"
+        "Прямой эфир матча на 1WIN\n"
+        "Поставить на матч онлайн\n"
+        "Ссылка: https://vlk.by/3NX28g"
+    )
+    cleaned, reason = clean_post(body)
+    assert cleaned == ""
+    assert reason in {"ad", "poll"}
+
+
 def test_betting_and_giveaway_posts_are_dropped_whole():
     for body in (
         "ЭКСПРЕСС НА 4 МАТЧА — КЭФФ 20.24\nАтлетико Мадрид - Бавария\nЗАБРАТЬ ЭТОТ ЭКСПРЕСС",

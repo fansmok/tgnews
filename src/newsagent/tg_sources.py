@@ -28,11 +28,13 @@ ACTION_BONUS = {"transfer": 6, "injury": 5, "sack": 5, "contract": 4, "red-card"
 AD_LINE = re.compile(
     r"(?<!\w)(?:кф|кэфф?|экспресс\w*|ставк\w*|став(?:ь|ьте|им|лю)|букмекер\w*|фрибет\w*|промокод\w*"
     r"|казино|депозит\w*|разда(?:м|ю|ём|ем)|vip|вип|erid|реклама|в лс|пиши(?:те)? мне|переходи(?:те)?"
-    r"|жми(?:те)?|вас упомянул\w*|забрать\s+(?:деньги|этот|экспресс|бонус|приз)\w*)(?!\w)",
+    r"|жми(?:те)?|вас упомянул\w*|забрать\s+(?:деньги|этот|экспресс|бонус|приз)\w*"
+    r"|1\s*win|1вин|поставить\s+на)(?!\w)",
     re.IGNORECASE,
 )
 SIGNATURE_LINE = re.compile(r"^[\s|]*(?:наши каналы|мы в max|подпис\w*|ссылка:?\s*$)", re.IGNORECASE)
 URL_LINE = re.compile(r"^\s*(?:https?://|t\.me/)\S+\s*$", re.IGNORECASE)
+URL_ANY = re.compile(r"https?://|t\.me/", re.IGNORECASE)
 DASH_LINE = re.compile(r"^\s*[—–-]\s*\S")
 SCORE = re.compile(r"(?<![\d:.,])(\d{1,2})\s?:\s?(\d{1,2})(?![\d:])")
 RESULT = re.compile(
@@ -119,13 +121,18 @@ def clean_post(text: str, strip_lines: list[str] | None = None) -> tuple[str, st
     lines = [
         line
         for line in lines
-        if line.lower() not in blocked and not SIGNATURE_LINE.search(line) and not URL_LINE.match(line)
+        if line.lower() not in blocked
+        and not SIGNATURE_LINE.search(line)
+        and not URL_LINE.match(line)
+        and not URL_ANY.search(line)
     ]
+    cut_ad = False
     for index, line in enumerate(lines):
         if AD_LINE.search(line):
             if len(" ".join(lines[:index])) < 60:
                 return "", "ad"
             lines = lines[:index]
+            cut_ad = True
             break
     options = 0
     while lines and DASH_LINE.match(lines[-1]):
@@ -133,6 +140,8 @@ def clean_post(text: str, strip_lines: list[str] | None = None) -> tuple[str, st
         options += 1
     if options and lines and lines[-1].endswith("?"):
         lines.pop()
+    if options and cut_ad and len(lines) <= 1:
+        return "", "poll"
     cleaned = "\n".join(lines).strip()
     if len(cleaned) < MIN_TEXT:
         return "", "short"

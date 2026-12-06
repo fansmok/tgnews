@@ -22,6 +22,11 @@ AD_PATTERNS = [
     r"читай(?:те)? также",
     r"наш канал",
     r"ставки на спорт",
+    r"1\s*win",
+    r"1вин",
+    r"поставить\s+на",
+    r"https?://",
+    r"t\.me/",
 ]
 AD_RE = re.compile("|".join(AD_PATTERNS), re.IGNORECASE)
 
