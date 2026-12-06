@@ -1440,3 +1440,30 @@ category: other
 ### Fixer resolution
 - fixed
 - `engagement_line` отсекает «Как вам?» и похожие строки в keep_summary_fact и detach_quote. Пост из одного заголовка проходит bold_spans.
+
+## INC-20261206-0911-fn-design-other
+status: fixed
+run_date: 2026-12-06
+role: fn-design
+run_id: R-20261206-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- фото не найдено: NO_PHOTO
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Пост tutoffside/6524 был видео: веб-превью отдавало только video_thumb 320×176 (<15 КБ), fetch_photo отбрасывал. Скаут больше не берёт image_urls с video_thumb и пропускает видео без photo_wrap.

@@ -12,18 +12,33 @@ NOW = datetime(2026, 11, 3, 15, 0, tzinfo=timezone.utc)
 EMOJI = '<tg-emoji emoji-id="1"><i class="emoji" style="background-image:url(\'//x/e.png\')"><b>{}</b></i></tg-emoji>'
 
 
-def message(channel: str, post_id: int, body: str, *, hours_ago: float = 1, photo: bool = True, forwarded: bool = False) -> str:
+def message(
+    channel: str,
+    post_id: int,
+    body: str,
+    *,
+    hours_ago: float = 1,
+    photo: bool = True,
+    video: bool = False,
+    forwarded: bool = False,
+) -> str:
     moment = (NOW - timedelta(hours=hours_ago)).isoformat()
     photo_html = (
         f'<a class="tgme_widget_message_photo_wrap" style="width:800px;background-image:url(\'https://cdn4.telesco.pe/file/{post_id}.jpg\')"></a>'
         if photo
         else ""
     )
+    video_html = (
+        '<div class="tgme_widget_message_video_player"></div>'
+        '<a class="tgme_widget_message_video_thumb" style="background-image:url(\'https://cdn4.telesco.pe/file/video-thumb.jpg\')"></a>'
+        if video and not photo
+        else ""
+    )
     forwarded_html = '<div class="tgme_widget_message_forwarded_from">Forwarded</div>' if forwarded else ""
     return f"""
     <div class="tgme_widget_message_wrap">
       <div class="tgme_widget_message" data-post="{channel}/{post_id}">
-        {forwarded_html}{photo_html}
+        {forwarded_html}{photo_html}{video_html}
         <div class="tgme_widget_message_text">{body}</div>
         <a class="tgme_widget_message_date"><time datetime="{moment}"></time></a>
       </div>
@@ -43,6 +58,25 @@ TEN_HAG = (
     + EMOJI.format("😍") + "<b> Переходи и ставь на матчи ЛЧ</b><br/><b>Ссылка: </b>"
     '<a href="https://lkeh.pro/x"><b>https://lkeh.pro/x</b></a>'
 )
+
+
+def test_video_only_posts_do_not_get_video_thumb_as_image():
+    parsed = parse_preview(page(message("tutoffside", 9001, "Реформа МЛС с июля 2027", photo=False, video=True)))
+    assert parsed[0]["image_urls"] == []
+    assert parsed[0]["has_video"] is True
+    assert parsed[0]["has_photo"] is False
+
+
+def test_scout_skips_telegram_video_without_photo():
+    body = "ЛИГА MLS МЕНЯЕТ ПРАВИЛА С ИЮЛЯ 2027\n5 дивизионов по 6 команд."
+    items, _errors, skipped = collect_channels(
+        [{"username": "tutoffside", "weight": 8}],  # pragma: allowlist secret  # pragma: allowlist secret
+        NOW,
+        24,
+        loader=lambda username, since: parse_preview(page(message(username, 9002, body, photo=False, video=True))),  # pragma: allowlist secret
+    )
+    assert items == []
+    assert skipped.get("video") == 1
 
 
 def test_preview_text_drops_source_emoji_and_keeps_inline_phrases():
