@@ -192,6 +192,38 @@ def test_replace_prepares_another_story_once(tmp_path: Path, monkeypatch):
     assert again == 2
 
 
+def test_release_returns_a_replacement_story_for_the_critic(tmp_path: Path, monkeypatch, capsys):
+    today = pipeline.now_msk().date().isoformat()
+    run = tmp_path / "R-reject"
+    run.mkdir()
+    write_json(run / "machine.json", {"status": "PASS"})
+    write_json(run / "story.json", {"title": "Опрос"})
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-07T00:30:00+03:00"})
+    write_json(run / "critic.json", {"verdict": "REJECT"})
+    plan = tmp_path / "day-plan.json"
+    write_json(plan, {"date": today, "slots": [], "prepared": [str(run)]})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(pipeline, "publish_run", lambda rel: (_ for _ in ()).throw(AssertionError("rejected post published")))
+    monkeypatch.setattr(pipeline, "finish_runs", lambda rels: {"stage": "finish", "fixer": "needed"})
+    monkeypatch.setattr(
+        pipeline,
+        "_replace_failed",
+        lambda rel: {
+            "status": "ready",
+            "run_dir": str(tmp_path / "R-next"),
+            "publish_at": "2026-12-07T00:30:00+03:00",
+            "title": "Другая новость",
+            "replaced": "Опрос",
+        },
+    )
+    assert pipeline.stage_release(None) == 0
+    payload = __import__("json").loads(capsys.readouterr().out)
+    assert payload["status"] == "needs_critic"
+    assert payload["replacements"][0]["title"] == "Другая новость"
+    assert "fixer" in payload and payload["fixer"] == "skip"
+
+
 def test_release_publishes_only_pass_and_frees_rejected_slots(tmp_path: Path, monkeypatch):
     today = pipeline.now_msk().date().isoformat()
     runs = []
@@ -215,6 +247,11 @@ def test_release_publishes_only_pass_and_frees_rejected_slots(tmp_path: Path, mo
         lambda rel: published.append(rel) or ({"status": "scheduled", "publish_at": "2026-12-04T10:00:00+03:00"}, 0),
     )
     monkeypatch.setattr(pipeline, "finish_runs", lambda rels: {"stage": "finish", "difficulties": 0, "fixer": "skip"})
+    monkeypatch.setattr(
+        pipeline,
+        "_replace_failed",
+        lambda rel: {"status": "no_news", "run_dir": rel, "publish_at": "", "title": "", "replaced": ""},
+    )
     assert pipeline.stage_release(None) == 0
     assert published == [runs[0]]
     assert ("lock_slot.py", ("--run-dir", runs[1], "--status", "skipped")) in freed

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from newsagent.difficulties import SecretInReport, collect_difficulties, report_difficulty
-from newsagent.gitfix import commit_and_push, safe_remote
+from newsagent.gitfix import commit_and_push, push_refspec, safe_remote
 
 
 def test_clean_role_does_not_open_an_incident(tmp_path: Path):
@@ -55,6 +55,11 @@ def test_secret_never_lands_in_the_report(tmp_path: Path):
         )
     assert "bot_token" not in queue.read_text(encoding="utf-8")
     assert not (tmp_path / "difficulties").exists()
+
+
+def test_fix_on_a_work_branch_pushes_to_main():
+    assert push_refspec("cursor/example") == "HEAD:main"
+    assert push_refspec("main") == "HEAD"
 
 
 def test_remote_token_is_stripped_from_the_push_report():

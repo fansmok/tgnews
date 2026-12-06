@@ -1,4 +1,12 @@
-from newsagent.caption import contains_ad, longest_common_run, mostly_cyrillic, render_post, strip_ads, utf16_len
+from newsagent.caption import (
+    contains_ad,
+    looks_like_audience_poll,
+    longest_common_run,
+    mostly_cyrillic,
+    render_post,
+    strip_ads,
+    utf16_len,
+)
 
 
 def test_caption_uses_bold_custom_emoji_and_instagram_quote():
@@ -65,6 +73,17 @@ def test_standard_emoji_is_plain_text():
     assert rendered["html"].startswith("✍️ ")
     assert "💰" in rendered["html"]
     assert not any(item["type"] == "custom_emoji" for item in rendered["entities"])
+
+
+def test_audience_poll_is_not_a_news_text():
+    assert looks_like_audience_poll(
+        "Затащит сейчас Реал?",
+        ["— Да, щас забьет!", "— Нет, не поможет..."],
+    )
+    assert not looks_like_audience_poll(
+        "«Реал» продлил контракт с Винисиусом",
+        ["Новое соглашение подписано в понедельник."],
+    )
 
 
 def test_betting_link_and_1win_count_as_ads():

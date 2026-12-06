@@ -702,13 +702,13 @@ def stage_prepare(args) -> int:
     return emit(payload, 0 if ready or needs_copy else 2)
 
 
-def stage_replace(args) -> int:
-    """Слот не сдал критик: этот сюжет отклоняем и готовим другую новость на ту же минуту. Один раз."""
-    run_dir = resolve(args.run_dir)
+def _replace_failed(run_dir_rel: str) -> dict:
+    """Критик не пропустил сюжет: отклоняем его и готовим другую новость на ту же минуту. Один раз."""
+    run_dir = resolve(run_dir_rel)
     if (run_dir / "replaced.json").exists():
-        return emit({"stage": "replace", "status": "already_replaced", "run_dir": args.run_dir}, 2)
+        return {"status": "already_replaced", "run_dir": run_dir_rel}
     if not (run_dir / "story.json").exists() or not (run_dir / "slot-plan.json").exists():
-        return emit({"stage": "replace", "status": "no_story", "run_dir": args.run_dir}, 2)
+        return {"status": "no_story", "run_dir": run_dir_rel}
     story = read_json(run_dir / "story.json")
     plan = read_json(run_dir / "slot-plan.json")
     if story.get("url"):
@@ -719,17 +719,15 @@ def stage_replace(args) -> int:
     new_rel = item.get("run_dir") or ""
     if new_rel:
         write_json(resolve(new_rel) / "replaced.json", previous)
+    payload = {
+        "status": item.get("status") or "no_news",
+        "run_dir": new_rel,
+        "publish_at": slot["publish_at"],
+        "title": item.get("title") or "",
+        "replaced": previous["title"],
+    }
     if not item.get("title"):
-        return emit(
-            {
-                "stage": "replace",
-                "status": item.get("status") or "no_news",
-                "run_dir": new_rel,
-                "publish_at": slot["publish_at"],
-                "replaced": previous["title"],
-            },
-            2,
-        )
+        return payload
     item = _produce_one(item)
     if DAY_PLAN.exists() and new_rel:
         day = read_json(DAY_PLAN)
@@ -738,18 +736,17 @@ def stage_replace(args) -> int:
             prepared.append(new_rel)
             day["prepared"] = prepared
             write_json(DAY_PLAN, day)
-    status = item.get("status") or "machine_fail"
-    payload = {
-        "stage": "replace",
-        "status": status,
-        "run_dir": new_rel,
-        "publish_at": slot["publish_at"],
-        "title": item.get("title") or "",
-        "replaced": previous["title"],
-    }
+    payload["status"] = item.get("status") or "machine_fail"
+    payload["title"] = item.get("title") or ""
     if item.get("failed_checks"):
         payload["failed_checks"] = item["failed_checks"]
-    return emit(payload, 0 if status in {"ready", "needs_llm_copy"} else 2)
+    return payload
+
+
+def stage_replace(args) -> int:
+    payload = _replace_failed(args.run_dir)
+    payload["stage"] = "replace"
+    return emit(payload, 0 if payload["status"] in {"ready", "needs_llm_copy"} else 2)
 
 
 def stage_release(args) -> int:
@@ -758,6 +755,7 @@ def stage_release(args) -> int:
     if not prepared:
         return emit({"stage": "release", "status": "no_plan", "detail": "сначала pipeline.py prepare"}, 1)
     posts = []
+    replacements: list[dict] = []
     published = 0
     for run_dir_rel in prepared:
         run_dir = resolve(run_dir_rel)
@@ -772,6 +770,19 @@ def stage_release(args) -> int:
         critic = read_json(run_dir / "critic.json") if (run_dir / "critic.json").exists() else {}
         verdict = critic.get("verdict") or "missing"
         if verdict != "PASS":
+            if verdict in {"REWORK", "REJECT"} and not (run_dir / "replaced.json").exists():
+                replaced = _replace_failed(run_dir_rel)
+                if replaced.get("status") in {"ready", "needs_llm_copy"}:
+                    replacements.append(replaced)
+                    posts.append(
+                        {
+                            "publish_at": plan.get("publish_at"),
+                            "status": "replaced",
+                            "title": replaced.get("title") or "",
+                            "run_dir": replaced.get("run_dir") or "",
+                        }
+                    )
+                    continue
             if read_json(run_dir / "machine.json").get("status") == "PASS":
                 run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
                 posts.append({"publish_at": plan.get("publish_at"), "status": f"critic_{verdict.lower()}"})
@@ -781,6 +792,18 @@ def stage_release(args) -> int:
         post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
         post["title"] = read_json(run_dir / "story.json").get("title")
         posts.append(post)
+    if replacements:
+        return emit(
+            {
+                "stage": "release",
+                "status": "needs_critic",
+                "published": published,
+                "posts": posts,
+                "replacements": replacements,
+                "fixer": "skip",
+            },
+            0,
+        )
     finish = finish_runs(prepared)
     payload = {"stage": "release", "published": published, "posts": posts, **{k: v for k, v in finish.items() if k != "stage"}}
     return emit(payload, 0)

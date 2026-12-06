@@ -55,6 +55,16 @@ def contains_ad(text: str) -> bool:
     return bool(AD_RE.search(text))
 
 
+POLL_OPTION = re.compile(r"^\s*[—–-]\s*\S")
+
+
+def looks_like_audience_poll(title: str, paragraphs: list[str]) -> bool:
+    """Вопрос к зрителю с вариантами — не новость, даже если рядом есть кричащий заголовок."""
+    lines = [title.strip(), *[part.strip() for part in paragraphs if part and part.strip()]]
+    options = [line for line in lines if POLL_OPTION.match(line)]
+    return len(options) >= 2
+
+
 def mostly_cyrillic(text: str) -> bool:
     letters = re.findall(r"[A-Za-zА-Яа-яЁё]", text)
     if len(letters) < 8:

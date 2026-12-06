@@ -6,7 +6,7 @@ from pathlib import Path
 from PIL import Image
 
 from newsagent.branding import infographic_side
-from newsagent.caption import contains_ad, longest_common_run, mostly_cyrillic, render_post
+from newsagent.caption import contains_ad, looks_like_audience_poll, longest_common_run, mostly_cyrillic, render_post
 from newsagent.copytext import (
     list_teaser_without_names,
     reaction_missing_words,
@@ -109,6 +109,8 @@ def machine_check(run_dir: Path) -> dict:
     rewritten = " ".join([title, *paragraphs, (copy.get("quote") or {}).get("text") or ""])
     if contains_ad(rewritten) or contains_ad(voice.get("comment") or ""):
         _fail(checks, "ads_in_text", "promo or ad wording")
+    elif looks_like_audience_poll(title, paragraphs):
+        _fail(checks, "ads_in_text", "audience poll is not a news post")
     else:
         _ok(checks, "ads_in_text")
     run = longest_common_run(source_text, rewritten)

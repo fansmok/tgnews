@@ -63,6 +63,32 @@ def test_poll_signature_and_betting_tail_are_cut_but_the_quote_stays():
         assert leftover not in cleaned
 
 
+def test_audience_poll_without_betting_is_not_a_story():
+    body = (
+        "Диктатор выходит! Винисиус в бешенстве!\n"
+        "Затащит сейчас Реал?\n"
+        "— Да, щас забьет!\n"
+        "— Нет, не поможет..."
+    )
+    assert clean_post(body) == ("", "poll")
+
+
+def test_news_with_a_trailing_poll_keeps_the_facts():
+    body = (
+        "«Реал» продлил контракт с Винисиусом до 2030 года\n"
+        "Новое соглашение подписано в понедельник\n"
+        "Кто доволен?\n"
+        "— Да\n"
+        "— Нет"
+    )
+    cleaned, reason = clean_post(body)
+    assert reason == ""
+    assert cleaned.splitlines() == [
+        "«Реал» продлил контракт с Винисиусом до 2030 года",
+        "Новое соглашение подписано в понедельник",
+    ]
+
+
 def test_betting_poll_about_vinicius_is_not_a_story():
     body = (
         "Диктатор выходит! Винисиус в бешенстве!\n"
