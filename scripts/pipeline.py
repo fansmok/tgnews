@@ -46,6 +46,7 @@ DAY_PLAN = ROOT / "memory" / "day-plan.json"
 FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject"}
 DESIGN_CHECKS = {"design", "photo_review"}
 MAX_AUTO_REWORK = 2
+PHOTO_WAIT = 150
 
 
 def run(script: str, *args: str) -> tuple[int, str]:
@@ -222,8 +223,14 @@ def scout_run(run_dir_rel: str) -> tuple[dict, int]:
     }, 0
 
 
-def copy_chain(run_dir_rel: str, copy_ready: threading.Event | None = None) -> dict:
+def copy_chain(
+    run_dir_rel: str,
+    copy_ready: threading.Event | None = None,
+    photo_ready: threading.Event | None = None,
+) -> dict:
     result: dict = {"problems": []}
+    if photo_ready is not None:
+        photo_ready.wait(PHOTO_WAIT)
     code, out = run("write_copy.py", "--run-dir", run_dir_rel)
     if copy_ready is not None:
         copy_ready.set()
@@ -247,14 +254,30 @@ def copy_chain(run_dir_rel: str, copy_ready: threading.Event | None = None) -> d
     return result
 
 
-def design_chain(run_dir_rel: str, force: bool = False, copy_ready: threading.Event | None = None) -> dict:
+def design_chain(
+    run_dir_rel: str,
+    force: bool = False,
+    copy_ready: threading.Event | None = None,
+    photo_ready: threading.Event | None = None,
+) -> dict:
     result: dict = {"problems": [], "notes": []}
     run_dir = resolve(run_dir_rel)
     if not force:
         code, out = run("fetch_photo.py", "--run-dir", run_dir_rel)
         if code != 0:
+            if photo_ready is not None:
+                photo_ready.set()
             result["problems"].append(f"фото не найдено: {out}")
             return result
+        code, out = run("inspect_photo.py", "--run-dir", run_dir_rel)
+        if photo_ready is not None:
+            photo_ready.set()
+        if code != 0:
+            result["notes"].append(f"распознавание фото: {out}")
+        elif "visual=infographic" in out:
+            result["notes"].append("новость-картинка: оригинал в фирменной рамке")
+        if "engine=heuristic translate" in out:
+            result["notes"].append("Gemini Vision недоступен, тип картинки определён эвристикой")
     if copy_ready is not None:
         copy_ready.wait()
     if not (run_dir / "copy.json").exists():
@@ -375,9 +398,10 @@ def reject_empty_reaction(run_dir: Path, payload: dict) -> bool:
 def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     run_dir = resolve(run_dir_rel)
     copy_ready = threading.Event()
+    photo_ready = threading.Event()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        copy_future = pool.submit(copy_chain, run_dir_rel, copy_ready)
-        design_future = pool.submit(design_chain, run_dir_rel, False, copy_ready)
+        copy_future = pool.submit(copy_chain, run_dir_rel, copy_ready, photo_ready)
+        design_future = pool.submit(design_chain, run_dir_rel, False, copy_ready, photo_ready)
         copy, design = copy_future.result(), design_future.result()
     if copy.get("needs_llm_copy"):
         design["problems"] = [item for item in design["problems"] if "нет copy.json" not in item]
