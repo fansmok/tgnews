@@ -1,9 +1,16 @@
+import importlib.util
+import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from newsagent.channels import normalize_messages, parse_public_html, parse_views
 from newsagent.feeds import apply_views, dedupe_batch
 from newsagent.lexicon import load_lexicon
 from newsagent.telegram_news import clean_post, post_to_item
+
+_spec = importlib.util.spec_from_file_location("fetch_news", Path(__file__).resolve().parents[1] / "scripts" / "fetch_news.py")
+fetch_news = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fetch_news)
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 SOURCE = {"id": "tg-sportsru", "kind": "telegram", "weight": 10, "lang": "ru"}
@@ -107,3 +114,26 @@ def test_post_gaining_views_faster_than_channel_median_is_hot():
     apply_views(items)
     assert items[0]["hot"] > 0
     assert items[0]["hot"] > items[1].get("hot", 0)
+
+
+def test_rss_is_off_and_collect_keeps_only_telegram():
+    root = Path(__file__).resolve().parents[1]
+    sources = json.loads((root / "shared" / "sources.json").read_text(encoding="utf-8"))
+    assert sources["rss_enabled"] is False
+    assert fetch_news.active_feeds(sources) == []
+    assert sources["telegram_channels"]
+    rss = b"""<rss version="2.0"><channel><item>
+      <title>Como beat Man Utd 4-0</title>
+      <link>https://example.com/rss-only</link>
+      <description>Result from the wire</description>
+      <pubDate>Thu, 04 Dec 2026 11:00:00 GMT</pubDate>
+    </item></channel></rss>"""
+    items = fetch_news.collect(
+        sources,
+        {"championat": rss},
+        {"tg-sportsru": [_post("Ямаль травмировал бедро и пропустит Эль Класико, Барселона сообщила о сроках.")]},
+        NOW,
+        8,
+    )
+    assert items
+    assert {item["source_kind"] for item in items} == {"telegram"}

@@ -551,7 +551,7 @@ def publish_run(run_dir_rel: str) -> tuple[dict, int]:
         problems += [f"перенос {move.get('from')}: {move.get('detail')}" for move in moved if move.get("status") != "moved"]
         if run_dir.joinpath("publish-result.json").exists():
             result = read_json(run_dir / "publish-result.json")
-    guarded = status in {"duplicate", "abort_too_late"} and len(problems) == 1
+    guarded = status in {"duplicate", "abort_too_late", "abort_too_close"} and len(problems) == 1
     report(run_dir, "fn-publish", problems, kind=status if guarded else "")
     note("FN-PUBLISH", [f"status: {status}", f"message_id: {result.get('message_id', '')}"])
     payload = {

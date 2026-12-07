@@ -74,7 +74,8 @@ def test_late_ad_and_after_midnight_overwrites_are_planned():
         DAY.replace(hour=2, minute=30),
     ]
     yesterday_ad = [{"time": (DAY - timedelta(hours=1)).isoformat(), "kind": "regular"}]
-    assert [slot["publish_at"] for slot in batch_slots(DAY.replace(minute=5), yesterday_ad, set())] == [DAY, DAY.replace(minute=30)]
+    # 00:00 уже прошла к 00:05 — эту минуту заново не заполняем, остаётся только 00:30.
+    assert [slot["publish_at"] for slot in batch_slots(DAY.replace(minute=5), yesterday_ad, set())] == [DAY.replace(minute=30)]
 
 
 def test_stale_webhook_text_missing_from_the_channel_is_dropped(tmp_path, monkeypatch):

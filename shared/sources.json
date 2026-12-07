@@ -4,54 +4,63 @@
   "min_candidates": 6,
   "max_candidates": 30,
   "editor_shortlist": 8,
+  "rss_enabled": false,
   "feeds": [
     {
       "id": "championat",
       "url": "https://www.championat.com/rss/news/football/",
       "lang": "ru",
-      "weight": 9
+      "weight": 9,
+      "enabled": false
     },
     {
       "id": "sportexpress",
       "url": "https://www.sport-express.ru/services/materials/news/football/se/",
       "lang": "ru",
-      "weight": 8
+      "weight": 8,
+      "enabled": false
     },
     {
       "id": "sportsru",
       "url": "https://www.sports.ru/rss/all_news.xml",
       "lang": "ru",
-      "weight": 9
+      "weight": 9,
+      "enabled": false
     },
     {
       "id": "soccerru",
       "url": "https://www.soccer.ru/rss.xml",
       "lang": "ru",
-      "weight": 6
+      "weight": 6,
+      "enabled": false
     },
     {
       "id": "eurofootball",
       "url": "https://euro-football.ru/rss",
       "lang": "ru",
-      "weight": 6
+      "weight": 6,
+      "enabled": false
     },
     {
       "id": "transfermarkt",
       "url": "https://www.transfermarkt.ru/rss/news",
       "lang": "ru",
-      "weight": 5
+      "weight": 5,
+      "enabled": false
     },
     {
       "id": "lenta",
       "url": "https://lenta.ru/rss/news/sport",
       "lang": "ru",
-      "weight": 4
+      "weight": 4,
+      "enabled": false
     },
     {
       "id": "rsport",
       "url": "https://rsport.ria.ru/export/rss2/index.xml",
       "lang": "ru",
-      "weight": 5
+      "weight": 5,
+      "enabled": false
     },
     {
       "id": "bbc",

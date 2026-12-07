@@ -15,9 +15,12 @@ OPENING_FLOOR = time(8, 0)
 REGULAR_LEAD = timedelta(minutes=45)
 OVERWRITE_LEAD = timedelta(minutes=70)
 BROADCAST_LEAD = timedelta(minutes=25)
-LATE_GRACE = timedelta(seconds=180)
-OVERWRITE_LATE = timedelta(minutes=20)
 SCHEDULE_BUFFER = timedelta(seconds=20)
+LATE_GRACE = timedelta(seconds=180)
+# Прошедшая минута перебития не добирается. Раньше окно было 20 минут, и каждый
+# вебхук на новой VM слал ещё один пост «сейчас»: в ленте у него время отправки,
+# а не минута слота, поэтому следующий прогон снова видел слот пустым.
+OVERWRITE_LATE = SCHEDULE_BUFFER
 MIN_GAP = timedelta(minutes=45)
 OVERWRITE_MERGE = timedelta(minutes=15)
 REGULAR_STEP = timedelta(minutes=5)
@@ -371,3 +374,21 @@ def delivery_mode(now: datetime, publish_at: datetime, reason: str, ads: list) -
     if publish_at - now > SCHEDULE_BUFFER:
         return "schedule"
     return "send"
+
+
+def immediate_send_block(now: datetime, publish_at: datetime, sent: list[datetime] | None = None) -> str:
+    """Живая отправка вместо отложки. Пустая строка — можно слать прямо сейчас.
+
+    Минута слота уже прошла — не шлём: пост вышел бы в случайное время вебхука.
+    Пост в ленте за последние 15 минут тоже закрывает отправку, даже если его
+    дата не совпала с минутой слота.
+    """
+    now = now.astimezone(MSK)
+    publish_at = publish_at.astimezone(MSK)
+    if now - publish_at > SCHEDULE_BUFFER:
+        return "abort_too_late"
+    for moment in sent or []:
+        moment = moment.astimezone(MSK)
+        if timedelta(0) <= now - moment < OVERWRITE_MERGE:
+            return "abort_too_close"
+    return ""

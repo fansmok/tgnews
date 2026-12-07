@@ -27,6 +27,13 @@ def enabled(rows: list[dict]) -> list[dict]:
     return [row for row in rows if row.get("enabled", True)]
 
 
+def active_feeds(sources: dict) -> list[dict]:
+    """RSS выключен флагом rss_enabled: новости берутся только из Telegram."""
+    if sources.get("rss_enabled") is False:
+        return []
+    return enabled(sources.get("feeds") or [])
+
+
 def _cache_dir() -> Path:
     path = repo_root() / "memory" / "feed-cache"
     path.mkdir(parents=True, exist_ok=True)
@@ -38,7 +45,7 @@ def fetch_payloads(sources: dict) -> tuple[dict[str, bytes], list[str]]:
     payloads: dict[str, bytes] = {}
     errors: list[str] = []
     stale: list[dict] = []
-    for source in enabled(sources["feeds"]):
+    for source in active_feeds(sources):
         cache_path = cache_dir / f"{source['id']}.xml"
         if cache_path.exists() and time.time() - cache_path.stat().st_mtime < CACHE_TTL:
             payloads[source["id"]] = cache_path.read_bytes()
@@ -110,7 +117,7 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
 def collect(sources: dict, payloads: dict[str, bytes], posts: dict[str, list[dict]], now, max_age: float) -> list[dict]:
     items: list[dict] = []
     lexicon = load_lexicon()
-    for source in enabled(sources["feeds"]):
+    for source in active_feeds(sources):
         payload = payloads.get(source["id"])
         if payload:
             items.extend(parse_feed(payload, {**source, "kind": "rss"}, now, max_age, lexicon=lexicon))
@@ -132,11 +139,15 @@ def main() -> int:
         run_dir = repo_root() / run_dir
     sources = json.loads((repo_root() / "shared" / "sources.json").read_text(encoding="utf-8"))
     now = now_msk()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        rss_future = pool.submit(fetch_payloads, sources)
-        tg_future = pool.submit(fetch_channels, sources)
-        payloads, rss_errors = rss_future.result()
-        posts, tg_errors = tg_future.result()
+    if active_feeds(sources):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rss_future = pool.submit(fetch_payloads, sources)
+            tg_future = pool.submit(fetch_channels, sources)
+            payloads, rss_errors = rss_future.result()
+            posts, tg_errors = tg_future.result()
+    else:
+        payloads, rss_errors = {}, []
+        posts, tg_errors = fetch_channels(sources)
     errors = rss_errors + tg_errors
     window = float(sources["max_age_hours"])
     items = dedupe_batch(collect(sources, payloads, posts, now, window))
@@ -144,7 +155,7 @@ def main() -> int:
         window = float(sources["expand_age_hours"])
         items = dedupe_batch(collect(sources, payloads, posts, now, window))
     items = items[: int(sources.get("max_candidates", 30))]
-    total = len(enabled(sources["feeds"])) + len(enabled(sources.get("telegram_channels") or []))
+    total = len(active_feeds(sources)) + len(enabled(sources.get("telegram_channels") or []))
     write_json(run_dir / "candidates.json", {"items": items, "errors": errors, "window_hours": window})
     telegram = sum(1 for item in items if item.get("source_kind") == "telegram")
     print(f"candidates={len(items)} telegram={telegram} window={window:g}h feed_errors={len(errors)}")

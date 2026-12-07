@@ -255,6 +255,25 @@ def test_new_ad_does_not_add_a_second_post_to_a_filled_window():
     assert [item["publish_at"] for item in fresh] == [ad_time + timedelta(hours=1), ad_time + timedelta(minutes=90)]
 
 
+def test_passed_overwrite_is_not_refilled_by_a_later_webhook():
+    """Реклама в 16:00 даёт перебития 17:00 и 17:30. Вебхук в 17:03 не выпускает 17:00 ещё раз."""
+    now = datetime(DAY.year, DAY.month, DAY.day, 17, 3, tzinfo=MSK)
+    times = [item["publish_at"].strftime("%H:%M") for item in batch_slots(now, [at(16, 0)], set())]
+    assert "17:00" not in times
+    assert "17:30" in times
+
+
+def test_live_send_refuses_a_passed_minute_and_a_recent_neighbor():
+    from newsagent.schedule import immediate_send_block
+
+    late = datetime(DAY.year, DAY.month, DAY.day, 17, 3, tzinfo=MSK)
+    assert immediate_send_block(late, at(17, 0)["time"]) == "abort_too_late"
+    assert immediate_send_block(late, at(17, 30)["time"]) == ""
+    on_time = at(17, 0)["time"] + timedelta(seconds=5)
+    assert immediate_send_block(on_time, at(17, 0)["time"], [at(16, 50)["time"]]) == "abort_too_close"
+    assert immediate_send_block(on_time, at(17, 0)["time"], [at(16, 40)["time"]]) == ""
+
+
 def test_occupied_slot_moves_forward():
     plan = next_publish(at(11, 10)["time"], [at(11, 0)], {at(12, 0)["time"]})
     assert plan["publish_at"] == at(12, 30)["time"]

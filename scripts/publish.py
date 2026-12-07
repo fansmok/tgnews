@@ -23,7 +23,7 @@ from newsagent.memory import (  # noqa: E402
     set_slot_status,
 )
 from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
-from newsagent.schedule import SCHEDULE_BUFFER, delivery_mode, in_blackout  # noqa: E402
+from newsagent.schedule import OVERWRITE_MERGE, SCHEDULE_BUFFER, delivery_mode, immediate_send_block, in_blackout  # noqa: E402
 
 MSK = __import__("zoneinfo").ZoneInfo("Europe/Moscow")
 
@@ -185,14 +185,19 @@ def first_line(text: str) -> str:
     return (text or "").strip().split("\n", 1)[0]
 
 
-def channel_clash(chat: str, plain: str, publish_at: datetime) -> str:
+def channel_clash(chat: str, plain: str, publish_at: datetime, *, live: bool = False) -> str:
     """Тот же сюжет уже в ленте или в отложке канала (кроме этого же поста в своём слоте)."""
     from newsagent.memory import post_duplicate
     from newsagent.telegram_user import channel_posts
 
     title = first_line(plain)
     head = plain[:80]
+    now = now_msk()
     for post in channel_posts(chat):
+        if live and not post["scheduled"]:
+            when = post["date"].astimezone(MSK)
+            if timedelta(0) <= now - when < OVERWRITE_MERGE:
+                return "too_close"
         own = post["scheduled"] and post["text"][:80] == head
         if own and schedule_matches(message_timestamp(post), publish_at):
             continue
@@ -272,6 +277,10 @@ def main() -> int:
             mode = "abort_too_early"
     if mode == "schedule" and in_blackout(publish_at, ad_times):
         mode = "abort_slot_in_pause"
+    if mode == "send":
+        blocked = immediate_send_block(now, publish_at)
+        if blocked:
+            mode = blocked
     if now - publish_at > MAX_LATE:
         mode = "abort_too_late"
     if mode.startswith("abort"):
@@ -352,10 +361,17 @@ def main() -> int:
 
     if backend == "user":
         try:
-            clash = channel_clash(chat, caption["plain"], publish_at)
+            clash = channel_clash(chat, caption["plain"], publish_at, live=mode == "send")
         except Exception as exc:  # noqa: BLE001
             clash = None
             errors.append(f"channel check: {safe_error(exc)}")
+        if clash == "too_close":
+            release_story_reservation(conn, story)
+            set_slot_status(conn, publish_at, "failed", context["run_id"])
+            result.update({"status": "abort_too_close", "detail": "в ленте уже есть пост ближе 15 минут"})
+            write_json(result_path, result)
+            print("abort_too_close")
+            return 1
         if clash:
             release_story_reservation(conn, story)
             set_slot_status(conn, publish_at, "failed", context["run_id"])
