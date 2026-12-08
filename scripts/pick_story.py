@@ -31,6 +31,23 @@ def batch_urls() -> set[str]:
     return set(payload.get("urls") or [])
 
 
+def select_unskipped(pool: list[dict], limit: int, rate, claim) -> tuple[dict | None, dict, str]:
+    """Идёт по шорт-листам дальше, если редактор забраковал свежие: следующий список чуть старше."""
+    engine = "none"
+    offset = 0
+    while offset < len(pool):
+        shortlist = pool[offset : offset + limit]
+        ratings, engine = rate(shortlist)
+        ordered = sorted(shortlist, key=lambda item: final_score(item, ratings.get(item["url"])), reverse=True)
+        for item in ordered:
+            if final_score(item, ratings.get(item["url"])) <= -1000:
+                continue
+            if claim(item):
+                return item, ratings.get(item["url"]) or {}, engine
+        offset += limit
+    return None, {}, engine
+
+
 def remember_batch_url(url: str) -> None:
     path = repo_root() / BATCH_URLS
     urls = batch_urls()
@@ -54,7 +71,7 @@ def main() -> int:
     exclude |= batch_urls()
     conn = connect(repo_root() / "memory" / "news.db")
     skipped = []
-    shortlist: list[dict] = []
+    pool: list[dict] = []
     limit = shortlist_size()
     for item in sorted(payload.get("items") or [], key=lambda row: row.get("score", 0), reverse=True):
         if item["url"] in exclude:
@@ -64,36 +81,35 @@ def main() -> int:
         if duplicate:
             skipped.append({"url": item["url"], "reason": reason})
             continue
-        shortlist.append(item)
-        if len(shortlist) >= limit:
-            break
-    if not shortlist:
+        pool.append(item)
+    if not pool:
         write_json(
             run_dir / "memory-decision.json",
             {"duplicate": False, "selected_url": None, "reason": "no_fresh_story", "skipped": skipped},
         )
         print("NO_NEWS")
         return 2
-    ratings, engine = cached_ratings(shortlist, recent_titles(conn))
-    ordered = sorted(shortlist, key=lambda item: final_score(item, ratings.get(item["url"])), reverse=True)
-    selected = None
-    rating: dict = {}
-    for item in ordered:
-        if final_score(item, ratings.get(item["url"])) <= -1000:
-            continue
-        if not pick_story_record(conn, item):
-            skipped.append({"url": item["url"], "reason": "picked_by_other_run"})
-            continue
-        selected = item
-        rating = ratings.get(item["url"]) or {}
-        break
+    titles = recent_titles(conn)
+
+    def claim(item: dict) -> bool:
+        if pick_story_record(conn, item):
+            return True
+        skipped.append({"url": item["url"], "reason": "picked_by_other_run"})
+        return False
+
+    selected, rating, engine = select_unskipped(
+        pool,
+        limit,
+        lambda shortlist: cached_ratings(shortlist, titles),
+        claim,
+    )
     if not selected:
         write_json(
             run_dir / "memory-decision.json",
             {
                 "duplicate": False,
                 "selected_url": None,
-                "reason": "editor_skipped_all" if shortlist else "no_fresh_story",
+                "reason": "editor_skipped_all" if pool else "no_fresh_story",
                 "skipped": skipped,
             },
         )

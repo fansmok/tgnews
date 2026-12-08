@@ -84,13 +84,23 @@ def _decode_posts(rows: list[dict]) -> list[dict]:
     return [{**row, "message_at": datetime.fromisoformat(row["message_at"])} for row in rows]
 
 
+def stack_candidates(fresh: list[dict], wider: list[dict], *, fresh_limit: int, older_limit: int) -> list[dict]:
+    """Сначала свежие. Следом — чуть более старые с тех же каналов, если свежие уже разобраны."""
+    lead = list(fresh[:fresh_limit])
+    seen = {item["url"] for item in lead}
+    older = [item for item in wider if item["url"] not in seen]
+    older.sort(key=lambda row: (row.get("age_hours") is None, row.get("age_hours") or 0))
+    return lead + older[:older_limit]
+
+
 def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
     cache_dir = _cache_dir()
     posts: dict[str, list[dict]] = {}
     errors: list[str] = []
     stale: list[dict] = []
+    pages = max(1, int(sources.get("preview_pages", 1)))
     for channel in enabled(sources.get("telegram_channels") or []):
-        cache_path = cache_dir / f"{channel['id']}.json"
+        cache_path = cache_dir / f"{channel['id']}-p{pages}.json"
         if cache_path.exists() and time.time() - cache_path.stat().st_mtime < TG_CACHE_TTL:
             try:
                 posts[channel["id"]] = _decode_posts(json.loads(cache_path.read_text(encoding="utf-8")))
@@ -99,7 +109,9 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
                 pass
         stale.append(channel)
     with ThreadPoolExecutor(max_workers=min(8, len(stale) or 1)) as pool:
-        futures = {pool.submit(fetch_public_posts, channel["handle"]): channel for channel in stale}
+        futures = {
+            pool.submit(fetch_public_posts, channel["handle"], 20, pages): channel for channel in stale
+        }
         for future in as_completed(futures):
             channel = futures[future]
             try:
@@ -108,7 +120,7 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
                 errors.append(f"{channel['id']}: {exc.__class__.__name__}")
                 continue
             posts[channel["id"]] = rows
-            (cache_dir / f"{channel['id']}.json").write_text(
+            (cache_dir / f"{channel['id']}-p{pages}.json").write_text(
                 json.dumps(_encode_posts(rows), ensure_ascii=False), encoding="utf-8"
             )
     return posts, errors
@@ -149,12 +161,20 @@ def main() -> int:
         payloads, rss_errors = {}, []
         posts, tg_errors = fetch_channels(sources)
     errors = rss_errors + tg_errors
-    window = float(sources["max_age_hours"])
-    items = dedupe_batch(collect(sources, payloads, posts, now, window))
-    if len(items) < int(sources.get("min_candidates", 1)):
-        window = float(sources["expand_age_hours"])
-        items = dedupe_batch(collect(sources, payloads, posts, now, window))
-    items = items[: int(sources.get("max_candidates", 30))]
+    fresh_window = float(sources["max_age_hours"])
+    fresh = dedupe_batch(collect(sources, payloads, posts, now, fresh_window))
+    if len(fresh) < int(sources.get("min_candidates", 1)):
+        fresh_window = float(sources["expand_age_hours"])
+        fresh = dedupe_batch(collect(sources, payloads, posts, now, fresh_window))
+    deeper_window = max(fresh_window, float(sources.get("deeper_age_hours") or sources["expand_age_hours"]))
+    wider = dedupe_batch(collect(sources, payloads, posts, now, deeper_window))
+    items = stack_candidates(
+        fresh,
+        wider,
+        fresh_limit=int(sources.get("max_candidates", 30)),
+        older_limit=int(sources.get("older_candidates", 30)),
+    )
+    window = deeper_window
     total = len(active_feeds(sources)) + len(enabled(sources.get("telegram_channels") or []))
     write_json(run_dir / "candidates.json", {"items": items, "errors": errors, "window_hours": window})
     telegram = sum(1 for item in items if item.get("source_kind") == "telegram")

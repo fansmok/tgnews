@@ -47,8 +47,8 @@ DAY_PLAN = ROOT / "memory" / "day-plan.json"
 FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject"}
 DESIGN_CHECKS = {"design", "photo_review"}
 MAX_AUTO_REWORK = 2
-# Слот не остаётся пустым: другая новость с каналов, пока одна не встанет. Дальше лента кончилась.
-REPLACEMENT_LIMIT = 5
+# Слот не остаётся пустым: другая новость, в том числе чуть старше. Дальше лента кончилась.
+REPLACEMENT_LIMIT = 12
 PHOTO_WAIT = 150
 
 

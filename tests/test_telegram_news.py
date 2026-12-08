@@ -137,3 +137,61 @@ def test_rss_is_off_and_collect_keeps_only_telegram():
     )
     assert items
     assert {item["source_kind"] for item in items} == {"telegram"}
+
+
+def test_older_posts_follow_the_fresh_ones():
+    fresh = [{"url": "https://t.me/a/1", "age_hours": 1, "score": 10}]
+    wider = [
+        {"url": "https://t.me/a/1", "age_hours": 1, "score": 10},
+        {"url": "https://t.me/a/2", "age_hours": 14, "score": 3},
+        {"url": "https://t.me/a/3", "age_hours": 30, "score": 4},
+    ]
+    stacked = fetch_news.stack_candidates(fresh, wider, fresh_limit=30, older_limit=30)
+    assert [item["url"] for item in stacked] == ["https://t.me/a/1", "https://t.me/a/2", "https://t.me/a/3"]
+
+
+def _wrap(post_id: int, text: str) -> str:
+    return f"""
+    <div class="tgme_widget_message_wrap">
+      <div class="tgme_widget_message" data-post="sportsru/{post_id}">
+        <div class="tgme_widget_message_text js-message_text">{text}</div>
+        <a class="tgme_widget_message_date"><time datetime="2026-12-04T11:00:00+00:00"></time></a>
+      </div>
+    </div>
+    """
+
+
+def test_second_preview_page_loads_older_posts(monkeypatch):
+    from newsagent.channels import fetch_public_posts
+
+    def fake_get(url, **kwargs):
+        class Response:
+            def raise_for_status(self):
+                return None
+
+            text = _wrap(100, "Свежий пост") if "before=" not in url else _wrap(80, "Чуть старше")
+
+        return Response()
+
+    monkeypatch.setattr("newsagent.channels.httpx.get", fake_get)
+    posts = fetch_public_posts("sportsru", pages=2)
+    assert [post["message_id"] for post in posts] == [100, 80]
+
+
+def test_editor_skip_moves_to_the_older_story():
+    spec = importlib.util.spec_from_file_location(
+        "pick_story", Path(__file__).resolve().parents[1] / "scripts" / "pick_story.py"
+    )
+    pick = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pick)
+    pool = [{"url": f"https://t.me/a/{index}", "score": 20 - index} for index in range(1, 11)]
+
+    def rate(shortlist):
+        ratings = {}
+        for item in shortlist:
+            ratings[item["url"]] = {"skip": item["url"] != "https://t.me/a/9", "importance": 8}
+        return ratings, "test"
+
+    selected, _rating, engine = pick.select_unskipped(pool, 8, rate, lambda item: True)
+    assert selected["url"] == "https://t.me/a/9"
+    assert engine == "test"

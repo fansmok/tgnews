@@ -1,8 +1,11 @@
 {
   "max_age_hours": 8,
   "expand_age_hours": 20,
+  "deeper_age_hours": 36,
   "min_candidates": 6,
   "max_candidates": 30,
+  "older_candidates": 30,
+  "preview_pages": 2,
   "editor_shortlist": 8,
   "rss_enabled": false,
   "feeds": [

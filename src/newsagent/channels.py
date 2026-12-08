@@ -114,16 +114,44 @@ def inspect_public(username: str) -> tuple[list[dict], bool]:
     return messages, hidden
 
 
-def fetch_public_posts(username: str, timeout: float = 20) -> list[dict]:
-    """Все посты канала с фото и просмотрами — для сборщика новостей."""
-    response = httpx.get(
-        f"https://t.me/s/{username}",
-        headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ru-RU,ru;q=0.9"},
-        timeout=timeout,
-        follow_redirects=True,
-    )
-    response.raise_for_status()
-    return parse_public_html(response.text)
+def fetch_public_posts(handle: str, timeout: float = 20, pages: int = 1) -> list[dict]:
+    """Посты канала с фото и просмотрами. Вторая страница превью — чуть более старые посты."""
+
+    def page(before: int | None) -> list[dict]:
+        url = "https://t.me/s/" + handle
+        if before:
+            url += "?before=" + str(before)
+        response = httpx.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ru-RU,ru;q=0.9"},
+            timeout=timeout,
+            follow_redirects=True,
+        )
+        response.raise_for_status()
+        return parse_public_html(response.text)
+
+    posts: list[dict] = []
+    seen: set[str] = set()
+    before: int | None = None
+    for _ in range(max(1, pages)):
+        rows = page(before)
+        oldest: int | None = None
+        added = 0
+        for post in rows:
+            key = post.get("url") or str(post.get("message_id") or "")
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            posts.append(post)
+            added += 1
+            message_id = post.get("message_id")
+            if isinstance(message_id, int):
+                oldest = message_id if oldest is None else min(oldest, message_id)
+        if added == 0 or oldest is None or oldest == before:
+            break
+        before = oldest
+    return posts
+
 
 
 def fetch_public(username: str) -> list[dict]:

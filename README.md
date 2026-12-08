@@ -30,7 +30,7 @@
 
 ## Откуда берутся новости
 
-Только русскоязычные Telegram-каналы за последние `max_age_hours` часов (`shared/sources.json`, по умолчанию 8; если кандидатов мало, окно расширяется до `expand_age_hours`). RSS выключен (`rss_enabled: false`): в лентах слишком много воды и неточных пересказов.
+Только русскоязычные Telegram-каналы за последние `max_age_hours` часов (`shared/sources.json`, по умолчанию 8; если кандидатов мало — до `expand_age_hours`). Если свежие посты уже заняты или не подходят, берётся чуть более старый пост с тех же каналов, до `deeper_age_hours`, со второй страницы превью. RSS выключен (`rss_enabled: false`): в лентах слишком много воды и неточных пересказов.
 
 - **Telegram** (веб-превью `t.me/s/…`, без MTProto): @sportsru, @championat, @sportsrufootball, @match_tv, @okkosport, @matchpremier, @sportexpress, @transfermarktru, @sovsport, @premierliga, @tass_sport. Репосты, реклама, посты без фото и не на русском пропускаются.
 
