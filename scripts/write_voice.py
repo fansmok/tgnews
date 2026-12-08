@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.copytext import invented_persons  # noqa: E402
 from newsagent.gemini import GeminiUnavailable, generate_json  # noqa: E402
 from newsagent.reactions import ALLOWED_REACTIONS, clean_comment  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
@@ -73,6 +74,7 @@ def prompt(copy: dict, soul: str, avoid: list[str] | None = None) -> str:
 Пиши её, только если в новости есть настоящая развилка, о которой болельщики спорят: отставка, громкий трансфер, разгром, скандал, «кто прав». Нейтральная новость, анонс, мнение эксперта без спора, протокол — без реплики.
 Если нужна, comment — готовый текст до 200 символов, reason — poll или cheer.
 Не повторяй заголовок. Не добавляй рекламу, ссылки и @sportonkp.
+Не называй игрока, тренера или клуб, которых нет в заголовке и тексте новости. Сравнение с человеком из другой команды, если источник его не упоминает, — выдумка: такую реплику не пиши, comment оставь пустым.
 Эмодзи в реплике — только из этого списка реакций, другие знаки нельзя: {symbols}
 {REACTION_MEANING}
 Две позиции — два разных знака. {avoid_line}Публикация сама заменит эти знаки на анимированные из пака RestrictedEmoji. В текст пиши обычный символ.
@@ -112,6 +114,17 @@ def main() -> int:
         print("voice skipped")
         return 0
     copy = read_json(run_dir / "copy.json")
+    quote = copy.get("quote") or {}
+    known = "\n".join(
+        part
+        for part in (
+            copy.get("title") or "",
+            "\n".join(copy.get("paragraphs") or []),
+            quote.get("text") or "",
+            quote.get("author") or "",
+        )
+        if part
+    )
     previous = previous_post(run_dir)
     if previous and previous.get("comment"):
         write_json(run_dir / "voice.json", {"comment": None, "reason": "rhythm_previous_had_comment", "engine": "rule"})
@@ -122,7 +135,15 @@ def main() -> int:
     except GeminiUnavailable as exc:
         print(f"gemini_unavailable {exc}")
         return 3
-    write_json(run_dir / "voice.json", normalize(data, model))
+    voice = normalize(data, model)
+    if voice.get("comment") and invented_persons(voice["comment"], known):
+        voice = {
+            "comment": None,
+            "reason": "outsider_name",
+            "engine": "rule",
+            "model": voice.get("model") or model,
+        }
+    write_json(run_dir / "voice.json", voice)
     print(f"voice via {model}")
     return 0
 

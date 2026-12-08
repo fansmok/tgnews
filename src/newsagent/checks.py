@@ -8,6 +8,7 @@ from PIL import Image
 from newsagent.branding import infographic_side
 from newsagent.caption import contains_ad, looks_like_audience_poll, longest_common_run, mostly_cyrillic, render_post
 from newsagent.copytext import (
+    invented_persons,
     list_teaser_without_names,
     reaction_missing_words,
     repeats_quote,
@@ -103,10 +104,20 @@ def machine_check(run_dir: Path) -> dict:
     else:
         _ok(checks, "paragraphs", str(len(paragraphs)))
 
+    quote_body = (copy.get("quote") or {}).get("text") or ""
+    quote_author = (copy.get("quote") or {}).get("author") or ""
     source_text = " ".join(
         part for part in (story.get("title"), story.get("summary"), copy.get("source_text")) if part
     )
-    rewritten = " ".join([title, *paragraphs, (copy.get("quote") or {}).get("text") or ""])
+    rewritten = " ".join([title, *paragraphs, quote_body, quote_author])
+    if mostly_cyrillic(source_text):
+        invented = invented_persons(rewritten, source_text)
+        if invented:
+            _fail(checks, "people", "в тексте человек не из источника: " + ", ".join(invented))
+        else:
+            _ok(checks, "people")
+    else:
+        _ok(checks, "people", "source not russian")
     if contains_ad(rewritten) or contains_ad(voice.get("comment") or ""):
         _fail(checks, "ads_in_text", "promo or ad wording")
     elif looks_like_audience_poll(title, paragraphs):
@@ -121,10 +132,13 @@ def machine_check(run_dir: Path) -> dict:
     else:
         _ok(checks, "plagiarism", f"run {run}")
     comment = (voice.get("comment") or "").strip()
+    comment_people = invented_persons(comment, f"{rewritten}\n{source_text}") if comment else []
     if comment and has_foreign_emoji(comment):
         _fail(checks, "comment", "emoji outside the reaction list")
     elif comment and mismatched_reaction(comment):
         _fail(checks, "comment", f"смеющийся знак под согласием: {mismatched_reaction(comment)}")
+    elif comment_people:
+        _fail(checks, "comment", "в реплике человек не из новости: " + ", ".join(comment_people))
     elif comment and len(comment) > 220:
         _fail(checks, "comment", "longer than 220")
     else:

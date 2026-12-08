@@ -132,13 +132,17 @@ def in_blackout(moment: datetime, ads: list) -> bool:
 
 
 def overwrite_slots(ad: dict) -> list[tuple[datetime, str]]:
-    """Первое перебитие — ровно конец паузы. Обычная: +30 мин; трансляция: +30 мин и не раньше T+1:30."""
+    """Первое перебитие — ровно конец паузы.
+
+    Обычная реклама: второе через 30 мин.
+    Трансляция («транса»): топ 15 мин, второе перебитие тоже через 15 мин, третье не раньше T+1:30.
+    """
     t = ad["time"]
     first = t + ad.get("hold", BROADCAST_HOLD if ad["kind"] == "broadcast" else AD_HOLD)
     if ad["kind"] == "broadcast":
         return [
             (first, "broadcast_overwrite"),
-            (first + timedelta(minutes=30), "broadcast_overwrite"),
+            (first + timedelta(minutes=15), "broadcast_overwrite"),
             (max(t + timedelta(minutes=90), first + timedelta(minutes=60)), "broadcast_overwrite"),
         ]
     return [

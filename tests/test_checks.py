@@ -89,6 +89,39 @@ def test_machine_allows_title_only_when_body_is_engagement_teaser(tmp_path):
     assert report["checks"]["bold_spans"]["status"] == "PASS"
 
 
+def test_machine_rejects_a_person_the_source_does_not_name(tmp_path):
+    _ready_run(tmp_path)
+    source = "Сафонову прилетела порция комплиментов от Луиса Энрике"
+    write_json(
+        tmp_path / "story.json",
+        {
+            "url": "https://t.me/sportsru/1",
+            "title": source,
+            "summary": source,
+            "clubs": ["psg"],
+            "competitions": [],
+            "action": "news",
+        },
+    )
+    write_json(
+        tmp_path / "copy.json",
+        {
+            "title": "Сафонову прилетели комплименты от Энрике",
+            "paragraphs": ["Он в порядке."],
+            "bold_spans": [],
+            "quote": None,
+            "source_text": source,
+        },
+    )
+    write_json(
+        tmp_path / "voice.json",
+        {"comment": "Сможет ли он побороться с Доннарумой?\n👍 — да", "reason": "poll"},
+    )
+    report = machine_check(tmp_path)
+    assert report["status"] == "FAIL"
+    assert "Доннарумой" in report["checks"]["comment"]["detail"]
+
+
 def test_machine_rejects_list_teaser_without_names(tmp_path):
     _ready_run(tmp_path)
     write_json(

@@ -105,6 +105,15 @@ def test_engagement_teaser_not_in_body():
     assert copy["bold_spans"] == []
 
 
+def test_invented_person_is_not_in_the_source():
+    from newsagent.copytext import invented_persons
+
+    source = "Сафонову прилетела порция комплиментов от Луиса Энрике"
+    assert invented_persons("Сможет ли он побороться с Доннарумой?", source) == ["Доннарумой"]
+    assert invented_persons("Сегодня хвалят Сафонову", source) == []
+    assert invented_persons(source, source) == []
+
+
 def test_prompt_asks_for_the_key_name_when_there_is_no_number():
     assert "ключевое имя" in BOLD_SPAN_RULE
     text = _write_copy().prompt(

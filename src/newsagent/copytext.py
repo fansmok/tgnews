@@ -118,6 +118,105 @@ def _names(text: str) -> set[str]:
     return {word.lower().replace("ё", "е") for word in re.findall(r"[А-ЯЁ][а-яё]+", text)}
 
 
+# С заглавной, но это не человек: падежи и общие слова футбольного текста.
+_NOT_A_PERSON = {
+    "англия",
+    "англии",
+    "англией",
+    "бундеслига",
+    "будет",
+    "очень",
+    "германия",
+    "германии",
+    "гол",
+    "гола",
+    "голов",
+    "группа",
+    "европа",
+    "европы",
+    "если",
+    "испания",
+    "испании",
+    "источник",
+    "италия",
+    "италии",
+    "клуб",
+    "клуба",
+    "клубе",
+    "когда",
+    "команда",
+    "команды",
+    "кубок",
+    "кубка",
+    "лига",
+    "лиге",
+    "лиги",
+    "матч",
+    "матча",
+    "матче",
+    "может",
+    "москва",
+    "никто",
+    "официально",
+    "перед",
+    "пенальти",
+    "полуфинал",
+    "после",
+    "примера",
+    "просто",
+    "россия",
+    "россии",
+    "рпл",
+    "сборная",
+    "сборной",
+    "сезон",
+    "сезона",
+    "серия",
+    "снова",
+    "сможет",
+    "сегодня",
+    "судья",
+    "судьи",
+    "только",
+    "трансфер",
+    "трансфера",
+    "финал",
+    "финала",
+    "франция",
+    "франции",
+    "чемпион",
+    "чемпионов",
+    "чемпионат",
+    "чемпионата",
+    "чтобы",
+}
+
+
+def invented_persons(text: str, source: str) -> list[str]:
+    """Имена с заглавной внутри фразы, которых нет в источнике.
+
+    Первое слово строки не считается: это часто «Сможет», а не фамилия.
+    Склонение сходится по первым четырём буквам (Сафонов / Сафонову).
+    """
+    source_flat = _flat(source)
+    source_words = [token for token in source_flat.split() if len(token) >= 4]
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in re.finditer(r"[А-ЯЁA-Z][а-яёa-z]{3,}", text or ""):
+        if match.start() == 0 or text[match.start() - 1] in ".!?\n":
+            continue
+        word = match.group(0)
+        key = word.lower().replace("ё", "е")
+        if key in seen or key in _NOT_A_PERSON:
+            continue
+        seen.add(key)
+        stem = key[:4]
+        if any(token.startswith(stem) for token in source_words):
+            continue
+        found.append(word)
+    return found
+
+
 def keep_summary_fact(title: str, paragraphs: list[str], summary: str) -> list[str]:
     """Факт из summary, которого нет в заголовке, остаётся абзацем."""
     if any(part.strip() for part in paragraphs):

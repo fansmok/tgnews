@@ -9,7 +9,8 @@
   publish  validate --require-critic + publish.
   prepare  все слоты из day одним вызовом: open_post + scout + produce + авто-rework машинного FAIL.
   release  publish всех слотов с PASS критика + общий finish на пачку.
-  replace  сюжет не прошёл критика: он больше не берётся, на ту же минуту готовится другой.
+            Дубль и отказ критика не оставляют минуту пустой: другая новость, до 5 замен.
+  replace  сюжет не вышел: он больше не берётся, на ту же минуту готовится другой.
   finish   сводка трудностей, аудит, prune; решает, нужен ли LLM-фиксер.
 
 Каждый этап печатает одну строку JSON. Коды: 0 дальше, 2 штатная остановка, 1 ошибка.
@@ -46,6 +47,8 @@ DAY_PLAN = ROOT / "memory" / "day-plan.json"
 FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject"}
 DESIGN_CHECKS = {"design", "photo_review"}
 MAX_AUTO_REWORK = 2
+# Слот не остаётся пустым: другая новость с каналов, пока одна не встанет. Дальше лента кончилась.
+REPLACEMENT_LIMIT = 5
 PHOTO_WAIT = 150
 
 
@@ -706,7 +709,7 @@ def stage_prepare(args) -> int:
     items = [_prepare_one(slot) for slot in slots]
     opened = [item for item in items if item.get("title")]
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        list(pool.map(_produce_one, opened))
+        list(pool.map(_produce_or_replace, opened))
     _keep_rhythm(opened)
     plan["prepared"] = [item["run_dir"] for item in items if item.get("run_dir")]
     write_json(DAY_PLAN, plan)
@@ -726,11 +729,37 @@ def stage_prepare(args) -> int:
     return emit(payload, 0 if ready or needs_copy else 2)
 
 
+def _replacement_attempt(run_dir: Path) -> int:
+    path = run_dir / "replaced.json"
+    if not path.exists():
+        return 0
+    return int(read_json(path).get("attempt") or 1)
+
+
+def _produce_or_replace(item: dict) -> dict:
+    """Машинный брак не оставляет минуту пустой: берём следующий сюжет с каналов."""
+    item = _produce_one(item)
+    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "open_error", "exhausted"} and item.get("title"):
+        replaced = _replace_failed(item["run_dir"])
+        status = replaced.get("status") or "no_news"
+        item["status"] = status
+        if replaced.get("run_dir"):
+            item["run_dir"] = replaced["run_dir"]
+        if replaced.get("title"):
+            item["title"] = replaced["title"]
+        if replaced.get("failed_checks"):
+            item["failed_checks"] = replaced["failed_checks"]
+        if status in {"exhausted", "no_story", "no_news"} or not replaced.get("title"):
+            break
+    return item
+
+
 def _replace_failed(run_dir_rel: str) -> dict:
-    """Критик не пропустил сюжет: отклоняем его и готовим другую новость на ту же минуту. Один раз."""
+    """Сюжет не вышел: отклоняем его и готовим другую новость на ту же минуту, до лимита."""
     run_dir = resolve(run_dir_rel)
-    if (run_dir / "replaced.json").exists():
-        return {"status": "already_replaced", "run_dir": run_dir_rel}
+    attempt = _replacement_attempt(run_dir) + 1
+    if attempt > REPLACEMENT_LIMIT:
+        return {"status": "exhausted", "run_dir": run_dir_rel, "attempt": attempt - 1}
     if not (run_dir / "story.json").exists() or not (run_dir / "slot-plan.json").exists():
         return {"status": "no_story", "run_dir": run_dir_rel}
     story = read_json(run_dir / "story.json")
@@ -738,7 +767,7 @@ def _replace_failed(run_dir_rel: str) -> dict:
     if story.get("url"):
         remember_story(connect(repo_root() / "memory" / "news.db"), story, "rejected")
     slot = {"publish_at": plan["publish_at"], "reason": plan.get("reason") or "regular"}
-    previous = {"title": story.get("title") or "", "url": story.get("url") or ""}
+    previous = {"title": story.get("title") or "", "url": story.get("url") or "", "attempt": attempt}
     item = _prepare_one(slot)
     new_rel = item.get("run_dir") or ""
     if new_rel:
@@ -765,6 +794,26 @@ def _replace_failed(run_dir_rel: str) -> dict:
     if item.get("failed_checks"):
         payload["failed_checks"] = item["failed_checks"]
     return payload
+
+
+def _queue_replacement(run_dir_rel: str, plan: dict, replacements: list[dict], posts: list[dict]) -> bool:
+    """Другая новость на ту же минуту. True — её ещё должен посмотреть критик."""
+    replaced = _replace_failed(run_dir_rel)
+    while replaced.get("status") not in {"ready", "needs_llm_copy", "exhausted", "no_story", "no_news"} and replaced.get("title"):
+        nxt = replaced.get("run_dir") or run_dir_rel
+        replaced = _replace_failed(nxt)
+    if replaced.get("status") not in {"ready", "needs_llm_copy"}:
+        return False
+    replacements.append(replaced)
+    posts.append(
+        {
+            "publish_at": plan.get("publish_at") or replaced.get("publish_at"),
+            "status": "replaced",
+            "title": replaced.get("title") or "",
+            "run_dir": replaced.get("run_dir") or "",
+        }
+    )
+    return True
 
 
 def stage_replace(args) -> int:
@@ -794,27 +843,19 @@ def stage_release(args) -> int:
         critic = read_json(run_dir / "critic.json") if (run_dir / "critic.json").exists() else {}
         verdict = critic.get("verdict") or "missing"
         if verdict != "PASS":
-            if verdict in {"REWORK", "REJECT"} and not (run_dir / "replaced.json").exists():
-                replaced = _replace_failed(run_dir_rel)
-                if replaced.get("status") in {"ready", "needs_llm_copy"}:
-                    replacements.append(replaced)
-                    posts.append(
-                        {
-                            "publish_at": plan.get("publish_at"),
-                            "status": "replaced",
-                            "title": replaced.get("title") or "",
-                            "run_dir": replaced.get("run_dir") or "",
-                        }
-                    )
-                    continue
+            if verdict in {"REWORK", "REJECT"} and _queue_replacement(run_dir_rel, plan, replacements, posts):
+                continue
             if read_json(run_dir / "machine.json").get("status") == "PASS":
                 run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
                 posts.append({"publish_at": plan.get("publish_at"), "status": f"critic_{verdict.lower()}"})
             continue
         payload, code = publish_run(run_dir_rel)
+        if payload.get("status") == "duplicate" and _queue_replacement(run_dir_rel, plan, replacements, posts):
+            continue
         published += code == 0
         post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
-        post["title"] = read_json(run_dir / "story.json").get("title")
+        if (run_dir / "story.json").exists():
+            post["title"] = read_json(run_dir / "story.json").get("title")
         posts.append(post)
     if replacements:
         return emit(

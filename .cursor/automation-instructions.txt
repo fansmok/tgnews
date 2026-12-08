@@ -28,9 +28,10 @@
   REWORK → pipeline.py rework --run-dir … --target … и снова fn-critic того же run_dir, не больше 2 раз. Если rework вернул machine не PASS, критика этого прогона больше не звать. Замену вручную не искать.
 
 Шаг 4 — python3 scripts/pipeline.py release
-  Скрипт сам, если критик не пропустил, один раз готовит другую новость на ту же минуту.
-  В ответе есть replacements → fn-critic на каждый run_dir (REWORK ещё один раз, не больше), затем снова release.
-  needs_copy у замены → fn-copy, after_copy, один критик, снова release. Третью новость скрипт не ищет.
+  Обязательство: на каждую минуту слота выходит пост. Если критик не пропустил сюжет или публикация вернула duplicate, скрипт сам ищет другую новость на ту же минуту (до 5 замен). Пусто только если свежих новостей больше нет.
+  В ответе есть replacements → fn-critic на каждый run_dir (REWORK ещё один раз на этот прогон, не больше), затем снова release.
+  Если снова есть replacements — снова критик и release. Не останавливайся после первой замены.
+  needs_copy у замены → fn-copy, after_copy, критик, снова release.
   fixer=needed — Task fn-fixer (промпт: fn-fixer и run_dir из brief). fixer=skip — конец.
 
 Итог пользователю: сколько постов, publish_at каждого, dry_run/scheduled/sent/moved/refit/slot_in_pause/duplicate/critic_reject, move_alerts, ads_warning, трудности.

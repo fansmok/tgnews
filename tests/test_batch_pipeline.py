@@ -192,6 +192,55 @@ def test_replace_prepares_another_story_once(tmp_path: Path, monkeypatch):
     assert again == 2
 
 
+def test_replace_stops_after_the_limit(tmp_path: Path, monkeypatch):
+    run = tmp_path / "R-old"
+    run.mkdir()
+    write_json(run / "story.json", {"title": "Старый сюжет", "url": "https://t.me/x/1"})
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-07T00:00:00+03:00", "reason": "ad_overwrite"})
+    write_json(run / "replaced.json", {"title": "Ещё старше", "url": "https://t.me/x/0", "attempt": pipeline.REPLACEMENT_LIMIT})
+    called = []
+    monkeypatch.setattr(pipeline, "_prepare_one", lambda slot: called.append(slot) or {})
+    code = pipeline.stage_replace(type("Args", (), {"run_dir": str(run)})())
+    assert code == 2
+    assert called == []
+
+
+def test_release_replaces_a_channel_duplicate(tmp_path: Path, monkeypatch, capsys):
+    today = pipeline.now_msk().date().isoformat()
+    run = tmp_path / "R-dup"
+    run.mkdir()
+    write_json(run / "machine.json", {"status": "PASS"})
+    write_json(run / "story.json", {"title": "Уже было"})
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-07T16:00:00+03:00"})
+    write_json(run / "critic.json", {"verdict": "PASS"})
+    plan = tmp_path / "day-plan.json"
+    write_json(plan, {"date": today, "slots": [], "prepared": [str(run)]})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(
+        pipeline,
+        "publish_run",
+        lambda rel: ({"status": "duplicate", "publish_at": "2026-12-07T16:00:00+03:00"}, 1),
+    )
+    monkeypatch.setattr(pipeline, "finish_runs", lambda rels: {"stage": "finish", "fixer": "needed"})
+    monkeypatch.setattr(
+        pipeline,
+        "_replace_failed",
+        lambda rel: {
+            "status": "ready",
+            "run_dir": str(tmp_path / "R-next"),
+            "publish_at": "2026-12-07T16:00:00+03:00",
+            "title": "Другая новость",
+            "replaced": "Уже было",
+        },
+    )
+    assert pipeline.stage_release(None) == 0
+    payload = __import__("json").loads(capsys.readouterr().out)
+    assert payload["status"] == "needs_critic"
+    assert payload["replacements"][0]["title"] == "Другая новость"
+    assert payload["published"] == 0
+
+
 def test_release_returns_a_replacement_story_for_the_critic(tmp_path: Path, monkeypatch, capsys):
     today = pipeline.now_msk().date().isoformat()
     run = tmp_path / "R-reject"

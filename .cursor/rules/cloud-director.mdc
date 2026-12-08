@@ -10,6 +10,6 @@ alwaysApply: true
 3. `python3 scripts/pipeline.py prepare` — один вызов, ждать до 20 минут, не опрашивать в цикле. Вебхук + `channel_warning` → `prepare --skip-regular`.
 4. `needs_copy` → Task fn-copy → `after_copy` на каждый run_dir.
 5. Task fn-critic параллельно на все ready (промпт Task: 2 строки — роль и run_dir). REWORK → rework, снова critic, ≤2 раз.
-6. `python3 scripts/pipeline.py release`. Если в ответе есть `replacements`, скрипт уже нашёл другую новость: критик на эти run_dir, затем ещё один `release`. Третью замену не ждать. `fixer=needed` → Task fn-fixer.
+6. `python3 scripts/pipeline.py release`. Минута слота не пустует: критик не PASS или `duplicate` — скрипт ищет другую новость (до 5 замен). Пока в ответе есть `replacements`, критик на эти run_dir и снова `release`. Стоп, только когда `replacements` нет. `fixer=needed` → Task fn-fixer.
 
 Запрещено: писать текст поста, вердикт критика, поштучные open_post/scout/produce/publish/finish, сброс stories/slots в news.db.

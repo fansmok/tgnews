@@ -73,7 +73,7 @@ def test_broadcast_ad_timing():
     slots = day_slots(DAY, [at(21, 40, kind="broadcast")])
     reasons = {item.strftime("%H:%M"): reason for item, reason in slots}
     assert reasons["21:55"] == "broadcast_overwrite"
-    assert reasons["22:25"] == "broadcast_overwrite"
+    assert reasons["22:10"] == "broadcast_overwrite"
     assert reasons["23:10"] == "broadcast_overwrite"
 
 
@@ -235,14 +235,14 @@ def test_cover_time_from_the_post_sets_pause_and_overwrites():
 def test_broadcast_with_top_minutes():
     ad = {"time": at(23, 0)["time"], "kind": "broadcast", "hold_min": 20}
     labels_ = [moment.strftime("%H:%M") for moment, reason in day_slots(DAY, [ad]) if reason == "broadcast_overwrite"]
-    assert labels_ == ["23:20", "23:50", "00:30"]
+    assert labels_ == ["23:20", "23:35", "00:30"]
 
 
 def test_evening_run_prepares_overwrites_for_the_night_ad():
     evening = datetime(DAY.year, DAY.month, DAY.day, 22, 15, tzinfo=MSK)
     night_ad = {"time": datetime(DAY.year, DAY.month, 23, 0, 20, tzinfo=MSK), "kind": "broadcast", "hold_min": 20}
     slots = batch_slots(evening, [night_ad], set(baseline_slots(DAY)))
-    assert [item["publish_at"].strftime("%d %H:%M") for item in slots] == ["23 00:40", "23 01:10", "23 01:50"]
+    assert [item["publish_at"].strftime("%d %H:%M") for item in slots] == ["23 00:40", "23 00:55", "23 01:50"]
 
 
 def test_new_ad_does_not_add_a_second_post_to_a_filled_window():
