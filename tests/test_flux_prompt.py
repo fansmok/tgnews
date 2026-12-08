@@ -89,7 +89,7 @@ def test_errors_are_retried_up_to_4_times_and_raise_on_fourth_failure(tmp_path, 
     assert calls["n"] == 4
 
 
-def test_fallback_produces_plain_photo_600x600(tmp_path, monkeypatch):
+def test_compose_publishes_the_source_photo(tmp_path, monkeypatch):
     import sys
     from PIL import Image
     from newsagent.runtime import write_json, read_json
@@ -101,9 +101,10 @@ def test_fallback_produces_plain_photo_600x600(tmp_path, monkeypatch):
     write_json(tmp_path / "copy.json", {"title": "Заголовок", "paragraphs": ["Текст"], "bold_spans": ["Текст"]})
 
     def fake_render(*args, **kwargs):
-        raise FluxUnavailable("mocked failure")
+        raise AssertionError("image generator must stay off")
 
     monkeypatch.setattr("newsagent.flux.render_card", fake_render)
+    monkeypatch.setattr("newsagent.flux.translate_image", fake_render)
     monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
 
     from newsagent.runtime import repo_root
@@ -114,6 +115,8 @@ def test_fallback_produces_plain_photo_600x600(tmp_path, monkeypatch):
     design = read_json(tmp_path / "design.json")
     assert design["status"] == "ok"
     assert design["engine"] == "photo"
-    assert "flux_error" in design
+    assert "flux_error" not in design
     out = Image.open(tmp_path / "designed.jpg")
     assert out.size == (600, 600)
+    pixel = out.getpixel((300, 300))
+    assert all(abs(channel - want) <= 8 for channel, want in zip(pixel, (40, 80, 120)))

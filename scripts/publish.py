@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.memory import (  # noqa: E402
     connect,
     is_duplicate,
+    post_duplicate,
     release_story_reservation,
     remember_story,
     reserve_story,
@@ -116,6 +117,103 @@ def schedule_matches(message_ts: int, publish_at: datetime) -> bool:
         return False
     expected = int(publish_at.timestamp())
     return abs(message_ts - expected) <= SCHEDULE_TOLERANCE_SEC
+
+
+def same_post(plain: str, other: str) -> bool:
+    """Тот же готовый пост: общий заголовок или те же первые символы подписи."""
+    left = plain or ""
+    right = other or ""
+    if left[:80] and left[:80] == right[:80]:
+        return True
+    return post_duplicate(first_line(left), first_line(right)) in {"post_title", "post_words"}
+
+
+def minute_owner(posts: list[dict], publish_at: datetime) -> dict | None:
+    """Самое раннее отложенное сообщение на эту минуту. Его и оставляем."""
+    found = [
+        post
+        for post in posts
+        if post.get("scheduled") and schedule_matches(message_timestamp(post), publish_at)
+    ]
+    if not found:
+        return None
+    return min(found, key=lambda post: int(post["id"]))
+
+
+def classify_extra(our_id: int, plain: str, publish_at: datetime, posts: list[dict]) -> tuple[str, list[int], str]:
+    """Что сделать с только что поставленной отложкой.
+
+    Одна минута — одно сообщение. Тот же заголовок второй раз тоже лишний.
+    Возвращает действие, id и текст оставленного поста.
+    """
+    ours = int(our_id)
+    minute = [
+        post
+        for post in posts
+        if post.get("scheduled") and schedule_matches(message_timestamp(post), publish_at)
+    ]
+    others = [post for post in minute if int(post["id"]) != ours]
+    if others:
+        visible = others + [post for post in minute if int(post["id"]) == ours]
+        keep = min(visible, key=lambda post: int(post["id"]))
+        if int(keep["id"]) != ours:
+            return "drop_self_minute", [int(keep["id"])], keep.get("text") or ""
+        extras = [int(post["id"]) for post in visible if int(post["id"]) != ours]
+        return "drop_others", extras, ""
+    for post in posts:
+        pid = int(post["id"])
+        if pid == ours:
+            continue
+        if not same_post(plain, post.get("text") or ""):
+            continue
+        if post.get("scheduled") and ours < pid:
+            return "drop_others", [pid], ""
+        return "drop_self_story", [pid], post.get("text") or ""
+    return "keep", [], ""
+
+
+def mark_scheduled(result, result_path, conn, publish_at, run_id, story, message_id, backend, detail, remember: bool) -> int:
+    result.update(
+        {
+            "status": "scheduled",
+            "message_id": str(message_id),
+            "backend": backend,
+            "detail": detail,
+        }
+    )
+    write_json(result_path, result)
+    set_slot_status(conn, publish_at, "scheduled", run_id, str(message_id))
+    if remember:
+        remember_story(conn, story, "scheduled")
+    print(f"scheduled message_id={message_id} ({detail})")
+    return 0
+
+
+def collapse_scheduled_copy(chat: str, our_id: int, plain: str, publish_at: datetime) -> tuple[str, list[int], str]:
+    """После отправки оставляет одно сообщение на минуту и один экземпляр заголовка."""
+    from newsagent.telegram_user import channel_posts
+
+    action, ids, text = "keep", [], ""
+    for attempt in range(3):
+        posts = channel_posts(chat)
+        action, ids, text = classify_extra(int(our_id), plain, publish_at, posts)
+        if action != "keep":
+            break
+        if attempt < 2:
+            time.sleep(2)
+    if action == "drop_others":
+        for extra in ids:
+            try:
+                delete_user_message(chat, str(extra), scheduled=True)
+            except Exception:  # noqa: BLE001
+                pass
+        return "keep", [], ""
+    if action.startswith("drop_self"):
+        try:
+            delete_user_message(chat, str(our_id), scheduled=True)
+        except Exception:  # noqa: BLE001
+            pass
+    return action, ids, text
 
 
 def delete_bot_message(chat: str, message_id: str) -> None:
@@ -335,6 +433,26 @@ def main() -> int:
         return 1
     chat = os.environ["NEWS_CHANNEL_ID"]
     if schedule_at is not None and backend == "user":
+        sitting = None
+        try:
+            from newsagent.telegram_user import channel_posts
+
+            sitting = minute_owner(channel_posts(chat), publish_at)
+        except Exception:  # noqa: BLE001
+            sitting = None
+        if sitting is not None:
+            return mark_scheduled(
+                result,
+                result_path,
+                conn,
+                publish_at,
+                context["run_id"],
+                story,
+                sitting["id"],
+                backend,
+                "minute_already_taken",
+                same_post(caption["plain"], sitting.get("text") or ""),
+            )
         try:
             already = find_user_scheduled(chat, caption["plain"], publish_at)
         except Exception:  # noqa: BLE001
@@ -450,6 +568,35 @@ def main() -> int:
                 f"(message_date={msg_ts}, expected≈{int(publish_at.timestamp())}). "
                 + "; ".join(errors)
             )
+
+    if mode == "schedule" and used_backend == backend and used_backend != "bot":
+        try:
+            action, ids, kept_text = collapse_scheduled_copy(chat, int(message_id), caption["plain"], publish_at)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"twin: {safe_error(exc)}")
+            action, ids, kept_text = "keep", [], ""
+        if action == "drop_self_minute" and ids:
+            if not same_post(caption["plain"], kept_text):
+                release_story_reservation(conn, story)
+            return mark_scheduled(
+                result,
+                result_path,
+                conn,
+                publish_at,
+                context["run_id"],
+                story,
+                ids[0],
+                used_backend,
+                "minute_already_taken",
+                same_post(caption["plain"], kept_text),
+            )
+        if action == "drop_self_story" and ids:
+            remember_story(conn, story, "scheduled")
+            set_slot_status(conn, publish_at, "failed", context["run_id"])
+            result.update({"status": "duplicate", "detail": f"channel:post_title:scheduled:{ids[0]}"})
+            write_json(result_path, result)
+            print(f"REFUSE duplicate story (channel:post_title:scheduled:{ids[0]})")
+            return 1
 
     status = "scheduled" if mode == "schedule" else "sent"
     result.update(

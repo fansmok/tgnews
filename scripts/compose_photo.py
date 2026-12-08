@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -20,81 +19,7 @@ from newsagent.branding import (  # noqa: E402
     pick_template,
     pillow_footer,
 )
-from newsagent.flux import FluxUnavailable, build_prompt, render_card, translate_image  # noqa: E402
-from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
-from newsagent.vision import numbers_of, same_numbers  # noqa: E402
-
-
-def _facts(story: dict, copy: dict) -> dict:
-    paragraphs = copy.get("paragraphs") or []
-    summary = paragraphs[0] if paragraphs else (story.get("summary") or "")
-    quote = copy.get("quote") or {}
-    blob = " ".join(
-        part
-        for part in (
-            copy.get("title") or "",
-            summary,
-            " ".join(copy.get("bold_spans") or []),
-            story.get("title") or "",
-        )
-        if part
-    )
-    score = re.search(r"(\d{1,2})\s*[:–\-]\s*(\d{1,2})", blob)
-    amount = re.search(r"(\d+(?:[\s\u00a0]\d+)?(?:[,.]\d+)?)\s*(млн|миллион\w*|€|евро|£|\$)", blob, re.I)
-    clubs = [item.replace("-", " ").upper() for item in (story.get("clubs") or [])]
-    when = ""
-    if story.get("published_at"):
-        when = parse_iso(story["published_at"]).strftime("%d.%m %H:%M")
-    return {
-        "summary": summary,
-        "quote": quote.get("text") or "",
-        "attribution": quote.get("author") or "",
-        "home": clubs[0] if clubs else "",
-        "away": clubs[1] if len(clubs) > 1 else "",
-        "score": f"{score.group(1)} : {score.group(2)}" if score else "",
-        "competition": " · ".join(story.get("competitions") or []),
-        "when": when,
-        "amount": f"{amount.group(1)} {amount.group(2)}" if amount else "",
-        "stat_value": (copy.get("bold_spans") or [""])[0],
-        "stat_label": summary,
-    }
-
-
-def translated_source(run_dir: Path, photo_file: str, kind: dict, force: bool) -> tuple[Path, dict]:
-    """Перевод надписей через Kie и сверка цифр Gemini. Любое сомнение — остаётся оригинал."""
-    original = run_dir / photo_file
-    info: dict = {"translation": "not_needed"}
-    if not kind.get("translate"):
-        return original, info
-    pairs = [item for item in kind.get("texts") or [] if item.get("src") and item.get("ru")]
-    target = run_dir / "photo-ru.jpg"
-    checked = run_dir / "photo-ru.json"
-    try:
-        if force or not target.exists():
-            checked.unlink(missing_ok=True)
-            plain = run_dir / "photo-src.jpg"
-            with Image.open(original) as image:
-                image.convert("RGB").save(plain, quality=95)
-            info.update(translate_image(plain, pairs, target))
-        if checked.exists():
-            after = read_json(checked)["numbers"]
-        else:
-            after = numbers_of(target)
-            write_json(checked, {"numbers": after})
-    except Exception as exc:  # noqa: BLE001
-        target.unlink(missing_ok=True)
-        checked.unlink(missing_ok=True)
-        return original, {"translation": "failed", "translation_error": str(exc)[:300]}
-    before = [str(item) for item in kind.get("numbers") or []]
-    if not same_numbers(before, after):
-        return original, {
-            **info,
-            "translation": "rejected",
-            "translation_error": "цифры на переводе не совпали с оригиналом",
-            "numbers_before": before[:40],
-            "numbers_after": after[:40],
-        }
-    return target, {**info, "translation": "ok", "pairs": len(pairs)}
+from newsagent.runtime import load_dotenv, read_json, write_json  # noqa: E402
 
 
 def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: bool) -> int:
@@ -109,7 +34,8 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
         if previous.get("status") == "ok" and previous.get("input_hash") == input_hash:
             print(f"reused infographic {previous.get('width')}x{previous.get('height')}")
             return 0
-    source_path, translation = translated_source(run_dir, photo["file"], kind, force)
+    source_path = run_dir / photo["file"]
+    translation = {"translation": "off"}
     with Image.open(source_path) as opened:
         source = opened.convert("RGB")
     source = crop_watermark(source, str(kind.get("watermark") or "none"), float(kind.get("watermark_share") or 0))
@@ -162,18 +88,12 @@ def main() -> int:
         same_story = previous_design.get("story_url") == story.get("url")
         if forced in brand_spec()["templates"] and same_story:
             template = forced
-    headline = (copy.get("title") or story.get("title") or "").strip()
-    footer = pillow_footer(story)
-    facts = _facts(story, copy)
     out = run_dir / "designed.jpg"
-    reference = repo_root() / "assets" / "brand" / "reference" / "channel-style.jpg"
     fingerprint = hashlib.sha256()
     fingerprint.update(json.dumps(story, sort_keys=True, ensure_ascii=False).encode())
     fingerprint.update(json.dumps(copy, sort_keys=True, ensure_ascii=False).encode())
     fingerprint.update(template.encode())
     fingerprint.update((run_dir / photo["file"]).read_bytes())
-    if reference.exists():
-        fingerprint.update(reference.read_bytes())
     input_hash = fingerprint.hexdigest()
     if design_path.exists() and out.exists() and not args.force:
         previous = read_json(design_path)
@@ -189,23 +109,9 @@ def main() -> int:
         "scale": 1,
         "input_hash": input_hash,
     }
-    try:
-        if not reference.exists():
-            raise FluxUnavailable("channel style reference is missing")
-        flux = render_card(
-            run_dir / photo["file"],
-            reference,
-            build_prompt(story, copy, template, facts),
-            out,
-        )
-        meta["engine"] = flux["model"]
-        meta["task_id"] = flux["task_id"]
-        meta["resolution"] = flux["resolution"]
-    except Exception as exc:  # noqa: BLE001
-        plain = ImageOps.fit(source.convert("RGB"), (600, 600), method=Image.Resampling.LANCZOS)
-        plain.save(out, quality=92, subsampling=0)
-        meta["engine"] = "photo"
-        meta["flux_error"] = str(exc)
+    plain = ImageOps.fit(source.convert("RGB"), (600, 600), method=Image.Resampling.LANCZOS)
+    plain.save(out, quality=92, subsampling=0)
+    meta["engine"] = "photo"
     meta.update(
         {
             "status": "ok",
