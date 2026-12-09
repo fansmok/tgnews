@@ -13,7 +13,7 @@ ACTION_RULES: list[tuple[str, list[str]]] = [
     ("red-card", ["red card", "sent off", "красную карточ", "удален", "удалён"]),
     ("contract", ["contract", "контракт", "продлил", "продлит"]),
     ("debut", ["debut", "дебют"]),
-    ("lineup", ["line-up", "lineup", "starting xi", "состав на матч"]),
+    ("lineup", ["line-up", "lineup", "starting xi", "состав на матч", "составы на"]),
     ("result", []),
 ]
 

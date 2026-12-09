@@ -14,6 +14,7 @@ import feedparser
 from newsagent.lexicon import classify, event_key, load_lexicon
 from newsagent.memory import canonical_url, jaccard, person_skeletons, similar, title_norm
 from newsagent.runtime import iso
+from newsagent.tg_sources import stale_reason
 
 
 FEATURE = re.compile(r"\b(journey|inside story|who are)\b|гид по", re.IGNORECASE)
@@ -111,6 +112,8 @@ def build_item(
             return None
     verdict = classify(title, summary, lexicon, link)
     if not verdict["keep"]:
+        return None
+    if stale_reason(f"{title}\n{summary}", age):
         return None
     if verdict["action"] in FRESH_ACTIONS:
         if age is None or age * 3600 > FRESH_SECONDS:

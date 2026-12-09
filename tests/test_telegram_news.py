@@ -73,6 +73,17 @@ def test_ads_forwards_and_text_without_photo_are_skipped():
     assert resigned is not None
 
 
+def test_finished_match_recap_never_becomes_a_candidate():
+    lexicon = load_lexicon()
+    recap = "«Барселона» снова обыграла «Сити». Для каталонцев это уже девятая победа подряд."
+    assert post_to_item(_post(recap, message_at=NOW - timedelta(hours=10)), SOURCE, NOW, 24, lexicon) is None
+    assert post_to_item(_post(recap, message_at=NOW - timedelta(minutes=20)), SOURCE, NOW, 24, lexicon) is None
+    live = "«Барселона» ведёт 1:0. Фермин забил на 12-й минуте домашнего матча."
+    assert post_to_item(_post(live, message_at=NOW - timedelta(minutes=8)), SOURCE, NOW, 24, lexicon) is not None
+    lineups = "СОСТАВЫ НА СУПЕРМАТЧ «БАРСЫ» И «СИТИ»\nВратари и защитники уже названы официально клубами."
+    assert post_to_item(_post(lineups, message_at=NOW - timedelta(hours=13)), SOURCE, NOW, 24, lexicon) is None
+
+
 def test_old_posts_are_outside_the_window():
     item = post_to_item(
         _post("Ямаль травмировал бедро и пропустит Эль Класико, Барселона сообщила о сроках.", message_at=NOW - timedelta(hours=10)),
@@ -102,8 +113,8 @@ def test_post_gaining_views_faster_than_channel_median_is_hot():
     lexicon = load_lexicon()
     texts = [
         "Ямаль травмировал бедро и пропустит Эль Класико, Барселона сообщила о сроках.",
-        "Холанд оформил хет-трик за Манчестер Сити в матче АПЛ против Челси.",
-        "Мбаппе забил два мяча за Реал Мадрид в матче Ла Лиги против Севильи.",
+        "Холанд хочет перейти в Барселону следующим летом, пишет El Nacional.",
+        "Мбаппе может сменить Реал следующим летом, сообщает Marca.",
         "Салах продлил контракт с Ливерпулем до 2028 года, сообщил клуб.",
     ]
     views = [90000, 1000, 1100, 900]

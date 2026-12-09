@@ -37,22 +37,24 @@ URL_LINE = re.compile(r"^\s*(?:https?://|t\.me/)\S+\s*$", re.IGNORECASE)
 URL_ANY = re.compile(r"https?://|t\.me/", re.IGNORECASE)
 DASH_LINE = re.compile(r"^\s*[—–-]\s*\S")
 SCORE = re.compile(r"(?<![\d:.,])(\d{1,2})\s?:\s?(\d{1,2})(?![\d:])")
-# Итог уже сыгранного матча. «результаты клуба» сюда не входит: это не протокол.
-RESULT = re.compile(
+# Уже сыгранный матч: такой текст не выпускаем ни утром, ни через час после финального свистка.
+FINAL_RESULT = re.compile(
     r"(?<!\w)(?:обыграл\w*|разгромил\w*|победил[аи]?|проиграл[аи]?|уступил[аи]?|сыграл[аи]? вничью"
     r"|одержал[аи]? победу|вырвал[аи]? победу|камбэк\w*|итоги тура|хет-трик\w*|оформил[аи]? дубль"
     r"|ничья|в концовке"
     r"|результат\w*(?:\s+\w+){0,2}\s+матч\w*"
     r"|итог\w*\s+(?:матч\w*|игрового\s+дня|дня)"
     r"|игрового\s+дня"
-    r"|откры(?:л\w*|вает)\s+сч[её]т"
     r"|победн\w+\s+гол\w*"
-    r"|забил\w*(?:\s+\S+){0,4}\s+гол\w*"
     r"|забил\w*(?:\s+\S+){0,5}\s+в\s+(?:лиге|лч|матче|ворот\w*)"
-    r"|\d+-й\s+гол\w*"
     r"|пропустил\w*\s+(?:\d+|один|два|три|четыре|пять|шесть|семь|восемь|девять)"
     r"|спаса\w*\s+в\s+матч\w*"
     r"|сч[её]т\s+матча)(?!\w)",
+    re.IGNORECASE,
+)
+# Живой момент: гол «только что», пока пост не старше MOMENT_HOURS.
+LIVE_RESULT = re.compile(
+    r"(?<!\w)(?:откры(?:л\w*|вает)\s+сч[её]т|забил\w*(?:\s+\S+){0,4}\s+гол\w*|\d+-й\s+гол\w*)(?!\w)",
     re.IGNORECASE,
 )
 # Пост со счётом или итогом старше этого окна — уже не «в моменте».
@@ -73,15 +75,17 @@ def has_score(text: str) -> bool:
 
 
 def stale_reason(text: str, age_hours: float | None = None) -> str:
-    """Счета и итоги живут только в моменте. Анонс «сегодня» к часу слота уже устарел."""
+    """Итог сыгранного матча не публикуем. Счёт и гол «только что» живут MOMENT_HOURS."""
+    if FINAL_RESULT.search(text):
+        return "result"
     moment = age_hours is not None and 0 <= age_hours <= MOMENT_HOURS
     scored = has_score(text)
-    recap = RESULT.search(text) is not None
-    if moment and (scored or recap):
+    live = LIVE_RESULT.search(text) is not None
+    if moment and (scored or live):
         return ""
     if scored:
         return "score"
-    if recap:
+    if live:
         return "result"
     if DAY_WORD.search(text) and MATCH_WORD.search(text):
         return "today_match"
