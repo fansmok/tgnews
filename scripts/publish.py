@@ -300,6 +300,14 @@ def channel_clash(chat: str, plain: str, publish_at: datetime, *, live: bool = F
         if own and schedule_matches(message_timestamp(post), publish_at):
             continue
         reason = post_duplicate(title, first_line(post["text"]))
+        if not reason:
+            from newsagent.memory import _post_clubs, _same_person, person_skeletons
+
+            # Заголовок дубля может не повторять фамилию: она остаётся в абзаце.
+            if (_post_clubs(plain) & _post_clubs(post["text"])) and _same_person(
+                person_skeletons(plain), person_skeletons(post["text"])
+            ):
+                reason = "post_player"
         if reason == "post_player" and post["date"].astimezone(MSK).date() != publish_at.astimezone(MSK).date():
             continue
         if reason:
