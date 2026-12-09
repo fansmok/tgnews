@@ -137,6 +137,12 @@ def test_overnight_recaps_are_stale_and_a_live_score_is_not():
     assert stale_reason("Мэйсон Маунт забил в Лиге чемпионов впервые за четыре года") == "result"
     assert stale_reason("2-й гол Фермина в этой ЛЧ. Барселона открывает счет на Камп Ноу") == "result"
     assert stale_reason(club) == ""
+    assert stale_reason("«Славия» повела в Мюнхене. Страдает «Бавария»", 0.4) == ""
+    assert stale_reason("«Славия» повела в Мюнхене. Страдает «Бавария»", 13) == "result"
+    assert stale_reason("«Славия» обнуляет все старания «Баварии»", 13) == "result"
+    assert stale_reason("Сенсационное поражение «Баварии». Слишком много проблем") == "result"
+    assert stale_reason("«Барса» сильнее «Сити». Итог на «Камп Ноу» сегодня такой") == "result"
+    assert stale_reason("Ни одного поражения. Вот такая осень у «Динамо»") == ""
 
 
 def test_live_score_stays_in_the_feed_and_overnight_recap_does_not():
