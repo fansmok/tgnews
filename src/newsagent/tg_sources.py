@@ -37,11 +37,26 @@ URL_LINE = re.compile(r"^\s*(?:https?://|t\.me/)\S+\s*$", re.IGNORECASE)
 URL_ANY = re.compile(r"https?://|t\.me/", re.IGNORECASE)
 DASH_LINE = re.compile(r"^\s*[—–-]\s*\S")
 SCORE = re.compile(r"(?<![\d:.,])(\d{1,2})\s?:\s?(\d{1,2})(?![\d:])")
+# Итог уже сыгранного матча. «результаты клуба» сюда не входит: это не протокол.
 RESULT = re.compile(
     r"(?<!\w)(?:обыграл\w*|разгромил\w*|победил[аи]?|проиграл[аи]?|уступил[аи]?|сыграл[аи]? вничью"
-    r"|одержал[аи]? победу|вырвал[аи]? победу|камбэк\w*|итоги тура|хет-трик\w*|оформил[аи]? дубль)(?!\w)",
+    r"|одержал[аи]? победу|вырвал[аи]? победу|камбэк\w*|итоги тура|хет-трик\w*|оформил[аи]? дубль"
+    r"|ничья|в концовке"
+    r"|результат\w*(?:\s+\w+){0,2}\s+матч\w*"
+    r"|итог\w*\s+(?:матч\w*|игрового\s+дня|дня)"
+    r"|игрового\s+дня"
+    r"|откры(?:л\w*|вает)\s+сч[её]т"
+    r"|победн\w+\s+гол\w*"
+    r"|забил\w*(?:\s+\S+){0,4}\s+гол\w*"
+    r"|забил\w*(?:\s+\S+){0,5}\s+в\s+(?:лиге|лч|матче|ворот\w*)"
+    r"|\d+-й\s+гол\w*"
+    r"|пропустил\w*\s+(?:\d+|один|два|три|четыре|пять|шесть|семь|восемь|девять)"
+    r"|спаса\w*\s+в\s+матч\w*"
+    r"|сч[её]т\s+матча)(?!\w)",
     re.IGNORECASE,
 )
+# Пост со счётом или итогом старше этого окна — уже не «в моменте».
+MOMENT_HOURS = 1.5
 DAY_WORD = re.compile(r"(?<!\w)(?:сегодня|сегодняшн\w*|этим вечером|завтра|завтрашн\w*)(?!\w)", re.IGNORECASE)
 MATCH_WORD = re.compile(r"(?<!\w)(?:матч\w*|игр[аеуы]|встреч\w*|победит|сыграет|против|соперник\w*)(?!\w)", re.IGNORECASE)
 
@@ -57,11 +72,16 @@ def has_score(text: str) -> bool:
     return False
 
 
-def stale_reason(text: str) -> str:
-    """Счета, итоги и анонсы «сегодня» к моменту выхода поста уже неактуальны."""
-    if has_score(text):
+def stale_reason(text: str, age_hours: float | None = None) -> str:
+    """Счета и итоги живут только в моменте. Анонс «сегодня» к часу слота уже устарел."""
+    moment = age_hours is not None and 0 <= age_hours <= MOMENT_HOURS
+    scored = has_score(text)
+    recap = RESULT.search(text) is not None
+    if moment and (scored or recap):
+        return ""
+    if scored:
         return "score"
-    if RESULT.search(text):
+    if recap:
         return "result"
     if DAY_WORD.search(text) and MATCH_WORD.search(text):
         return "today_match"
@@ -200,18 +220,18 @@ def story_from_message(message: dict, channel: dict, now: datetime, lexicon: dic
     body_lines = lines[1:]
     if list_teaser_without_names(title_line, body_lines, ""):
         return None, "list_no_names"
-    stale = stale_reason(text)
+    published = parse_iso(message["date"])
+    age = (now.astimezone(timezone.utc) - published.astimezone(timezone.utc)).total_seconds() / 3600
+    stale = stale_reason(text, age)
     if stale:
         return None, stale
     title, _, summary = text.partition("\n")
     verdict = classify(title, summary, lexicon, "")
     if not verdict["keep"]:
         return None, verdict["drop_reason"]
-    if verdict["action"] in {"result", "lineup"}:
+    if verdict["action"] == "lineup" or (verdict["action"] == "result" and age > MOMENT_HOURS):
         return None, verdict["action"]
     clubs = find_ids(title, lexicon["clubs"]) or verdict["clubs"][:2]
-    published = parse_iso(message["date"])
-    age = (now.astimezone(timezone.utc) - published.astimezone(timezone.utc)).total_seconds() / 3600
     day = published.astimezone(MSK).date().isoformat()
     action = verdict["action"]
     score = (

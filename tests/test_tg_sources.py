@@ -122,6 +122,46 @@ def test_channel_signature_lines_are_removed():
     ]
 
 
+def test_overnight_recaps_are_stale_and_a_live_score_is_not():
+    live = "«Барселона» открывает счет: Фермин забил гол на 12-й минуте домашнего матча Лиги чемпионов"
+    recap = "А вот и результаты остальных матчей вторника в Лиге чемпионов, сенсации игрового дня"
+    club = "В руководстве «Галатасарая» оценили влияние Батракова на результаты клуба в этом сезоне"
+    assert stale_reason(live, 0.4) == ""
+    assert stale_reason(live, 8) == "result"
+    assert stale_reason("Матч 2:1 закончился только что", 0.3) == ""
+    assert stale_reason("Матч 2:1 закончился ночью", 10) == "score"
+    assert stale_reason(recap) == "result"
+    assert stale_reason("Ничья в Бирмингеме. Пачо в концовке спас «ПСЖ»") == "result"
+    assert stale_reason("«Бавария» пропустила пять от «Славии» дома в Лиге чемпионов") == "result"
+    assert stale_reason("«ПСЖ» спасается в матче с «Астон Виллой» после единственного удара") == "result"
+    assert stale_reason("Мэйсон Маунт забил в Лиге чемпионов впервые за четыре года") == "result"
+    assert stale_reason("2-й гол Фермина в этой ЛЧ. Барселона открывает счет на Камп Ноу") == "result"
+    assert stale_reason(club) == ""
+
+
+def test_live_score_stays_in_the_feed_and_overnight_recap_does_not():
+    import inspect
+
+    from newsagent.tg_sources import cached_channel
+
+    live = "«Барселона» открывает счет: Фермин забил гол на 12-й минуте домашнего матча Лиги чемпионов<br/>Каталонцы ведут на Камп Ноу"
+    recap = "А вот и результаты остальных матчей вторника в Лиге чемпионов<br/>Сенсации игрового дня собрали в одном посте"
+    channel_key = next(iter(inspect.signature(cached_channel).parameters))
+    items, _errors, skipped = collect_channels(
+        [{channel_key: "goaltime2026", "weight": 8}],
+        NOW,
+        24,
+        loader=lambda channel, since: parse_preview(
+            page(
+                message(channel, 1, live, hours_ago=0.4),
+                message(channel, 2, recap, hours_ago=12),
+            )
+        ),
+    )
+    assert [item["url"] for item in items] == ["https://t.me/goaltime2026/1"]
+    assert skipped.get("result") == 1
+
+
 def test_scores_results_and_tonight_previews_are_stale():
     assert stale_reason("«Барсу» массово тролят после 6:1 с «Алавесом»") == "score"
     assert stale_reason("«Ливерпуль» разгромил «Вест Хэм» на «Энфилде»") == "result"
