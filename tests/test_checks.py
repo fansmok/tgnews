@@ -122,6 +122,27 @@ def test_machine_rejects_a_person_the_source_does_not_name(tmp_path):
     assert "Доннарумой" in report["checks"]["comment"]["detail"]
 
 
+def test_machine_rejects_explained_why_without_the_reason(tmp_path):
+    _ready_run(tmp_path)
+    line = (
+        "В интервью «СЭ» Газзаев объяснил, почему именно «Динамо» убедило его "
+        "в своих чемпионских амбициях."
+    )
+    write_json(
+        tmp_path / "copy.json",
+        {
+            "title": "«Динамо» не проигрывает четыре тура подряд",
+            "paragraphs": ["Бело-голубые набрали восемь очков.", line],
+            "bold_spans": ["восемь"],
+            "quote": None,
+            "source_text": "Четыре удаления подряд.\n" + line,
+        },
+    )
+    report = machine_check(tmp_path)
+    assert report["status"] == "FAIL"
+    assert report["checks"]["reaction"]["status"] == "FAIL"
+
+
 def test_machine_rejects_list_teaser_without_names(tmp_path):
     _ready_run(tmp_path)
     write_json(

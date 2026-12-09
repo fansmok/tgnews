@@ -377,10 +377,15 @@ _STATEMENT = re.compile(
     re.IGNORECASE,
 )
 _CONTENT = re.compile(
-    r"«[^»]{12,}»|(?<![а-яё])что(?![а-яё])|по словам|по мнению|:\s*[«\"]|"
+    r"«[^»]{12,}»|(?<![а-яё])что(?![а-яё])|по словам|по мнению|потому что|из-за того|:\s*[«\"]|"
     r"потребовал\w*|попросил\w*|призвал\w*|обвинил\w*|назвал\w*|считает|уверен\w*|"
     r"предложил\w*|пообещал\w*|намерен\w*|раскритиковал\w*|извинил\w*|"
     r"\bsaid\b|\bsays\b|\bclaimed\b|\bdemanded\b|\baccused\b",
+    re.IGNORECASE,
+)
+# «Объяснил, почему» обещает причину. Сама частица «почему» её не содержит.
+_TEASER_WHY = re.compile(
+    r"(?:объясн\w*|рассказ\w*|поясн\w*|раскры\w*|поведа\w*|разъясн\w*)\s*,?\s*почему",
     re.IGNORECASE,
 )
 _ENGAGEMENT = re.compile(
@@ -435,12 +440,39 @@ LIST_TEASER = re.compile(
 )
 
 
-def statement_missing_content(title: str, paragraphs: list[str], quote: dict | None) -> bool:
-    """«Выступили с заявлением» без того, что заявлено: читателю не понятен контекст."""
-    body = " ".join([title, *[part for part in paragraphs if part]])
-    if not _STATEMENT.search(body):
+def _explained_why_without_reason(body: str) -> bool:
+    """«Газзаев объяснил, почему Динамо…» без причины и без следующей фразы с фактом."""
+    match = _TEASER_WHY.search(body)
+    if not match:
         return False
+    if _CONTENT.search(body):
+        return False
+    tail_from = body[match.start() :]
+    if re.search(r"почему[^.]{0,80}:\s*\S.{12,}", tail_from, re.IGNORECASE):
+        return False
+    end = len(body)
+    for mark in ".!?\n":
+        found = body.find(mark, match.start())
+        if found != -1:
+            end = min(end, found)
+    tail = body[end + 1 :]
+    for chunk in re.split(r"[\n]+", tail):
+        chunk = chunk.strip()
+        if not chunk or chunk.endswith("?"):
+            continue
+        if len(chunk.split()) >= 4:
+            return False
+    return True
+
+
+def statement_missing_content(title: str, paragraphs: list[str], quote: dict | None) -> bool:
+    """Заявление или «объяснил, почему» без сути: читатель не понимает, о чём речь."""
+    body = "\n".join([title, *[part for part in paragraphs if part]])
     if ((quote or {}).get("text") or "").strip():
+        return False
+    if _explained_why_without_reason(body):
+        return True
+    if not _STATEMENT.search(body):
         return False
     return not _CONTENT.search(body)
 
