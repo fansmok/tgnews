@@ -40,7 +40,7 @@ from newsagent.difficulties import EXPECTED, collect_difficulties, report_diffic
 from newsagent.memory import connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
 from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
-from newsagent.schedule import batch_slots, next_publish  # noqa: E402
+from newsagent.schedule import BATCH_FROM, DAILY_REGULAR_POSTS, batch_slots, day_slots, next_publish  # noqa: E402
 
 HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
 DAY_PLAN = ROOT / "memory" / "day-plan.json"
@@ -171,6 +171,12 @@ def stage_day(args) -> int:
     upcoming = [item["time"] for item in ads if parse_iso(item["time"]) >= now - timedelta(hours=2)]
     if upcoming:
         extra["ads"] = upcoming
+    if now.timetz().replace(tzinfo=None) >= BATCH_FROM:
+        planned = day_slots(now.date(), ads)
+        extra["regulars"] = sum(1 for _moment, reason in planned if reason == "regular")
+        extra["overwrites"] = sum(1 for _moment, reason in planned if reason != "regular")
+        if extra["regulars"] < DAILY_REGULAR_POSTS:
+            extra["grid_warning"] = f"обычных постов {extra['regulars']} из {DAILY_REGULAR_POSTS}"
     write_json(DAY_PLAN, {"date": now.date().isoformat(), "slots": slots, "prepared": []})
     if not slots:
         plan = next_publish(now, ads, occupied_slots(conn)) or {}

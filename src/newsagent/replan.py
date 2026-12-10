@@ -6,7 +6,6 @@ from typing import Callable
 
 from newsagent.schedule import (
     BATCH_FROM,
-    MIN_GAP,
     MSK,
     _normalize_ads,
     day_slots,
@@ -16,7 +15,6 @@ from newsagent.schedule import (
 )
 
 CONFLICT_BEFORE_AD = timedelta(minutes=30)
-CROWD = timedelta(minutes=25)
 NEAR = timedelta(minutes=15)
 MAX_PASSES = 3
 MOVE_FLOOR = timedelta(minutes=3)
@@ -51,65 +49,73 @@ def _near(moment: datetime, busy: set[datetime], gap: timedelta) -> bool:
 
 
 def relocate(moment: datetime, ads: list, taken: set[datetime], now: datetime) -> tuple[datetime, str] | None:
-    """Ближайшая свободная минута того же дня (и его ночи) без конфликта: сначала не раньше исходной, потом раньше.
+    """Ближайшая свободная минута того же дня (и его ночи). Минуту перебития не занимаем: туда выйдет новый пост.
 
-    Если готовых слотов сетки нет — первая минута после исходной, где нет рекламы и соседнего поста ближе 15 мин.
+    Сначала обычная минута сетки не раньше исходной, потом любой свободный пятиминутный шаг.
     На завтрашнее утро пост не уезжает: новость устареет и займёт чужое окно.
     """
     floor = now.astimezone(MSK) + MOVE_FLOOR
     busy = {_key(item) for item in taken}
     moment = moment.astimezone(MSK)
     limit = datetime.combine(moment.date() + timedelta(days=1), BATCH_FROM, tzinfo=MSK)
-    anchors = first_overwrites(ads)
+    reserved = set(overwrite_minutes(ads))
+
+    def free(key: datetime, *, allow_reserved: bool) -> bool:
+        if key < floor or key >= limit or key in busy or conflict(key, ads):
+            return False
+        if not allow_reserved and (key in reserved or _near(key, reserved, NEAR)):
+            return False
+        return not _near(key, busy, NEAR)
+
     pool: dict[datetime, str] = {}
     for day in {moment.date(), now.astimezone(MSK).date()}:
         pool.update(day_slots(day, ads))
-    pool.update(overwrite_minutes(ads))
-    candidates: list[tuple[datetime, str]] = []
+    regulars: list[datetime] = []
     for slot, reason in pool.items():
-        key = _key(slot)
-        if key < floor or key >= limit or key in busy or conflict(key, ads):
+        if reason != "regular":
             continue
-        gap = MIN_GAP if reason == "regular" else (timedelta(0) if key in anchors else NEAR)
-        if _near(key, busy, gap):
-            continue
-        candidates.append((key, reason))
-    candidates.sort(key=lambda row: row[0])
-    later = [row for row in candidates if row[0] >= moment]
+        slot_key = _key(slot)
+        if free(slot_key, allow_reserved=False):
+            regulars.append(slot_key)
+    regulars.sort()
+    later = [key for key in regulars if key >= moment]
     if later:
-        return later[0]
+        return later[0], "regular"
+    if regulars:
+        return regulars[-1], "regular"
     probe = max(moment, floor).replace(second=0, microsecond=0)
-    probe += timedelta(minutes=-probe.minute % 5)
+    if probe.minute % 5:
+        probe += timedelta(minutes=5 - (probe.minute % 5))
+    fallback: datetime | None = None
     while probe < limit:
-        if not conflict(probe, ads) and not _near(probe, busy, NEAR):
+        if free(probe, allow_reserved=False):
             return probe, "regular"
+        if fallback is None and free(probe, allow_reserved=True):
+            fallback = probe
         probe += timedelta(minutes=5)
-    return candidates[-1] if candidates else None
+    if fallback is not None:
+        return fallback, "regular"
+    return None
 
 
 Mover = Callable[[dict, datetime], tuple[bool, str]]
 
 
 def crowded_overwrite(moment: datetime, ads: list, busy: set[datetime], now: datetime) -> tuple[datetime, str] | None:
-    """Пост рядом со свободным перебитием сам становится им, а пост вплотную к соседнему — отъезжает.
+    """Обычный пост рядом с перебитием отъезжает и освобождает эту минуту. Сам перебитием не становится.
 
-    Конец паузы (первое перебитие) не двигается никогда. Добивающее перебитие едет только на свободный конец паузы.
+    Конец паузы не двигается никогда. Из двух постов ближе 15 мин отъезжает менее важный.
     """
     key = _key(moment)
     anchors = first_overwrites(ads)
     if key in anchors:
         return None
-    floor = now.astimezone(MSK) + MOVE_FLOOR
     taken = {_key(item) for item in busy}
     minutes = overwrite_minutes(ads)
-    flexible = key not in minutes
-    near = [
-        (slot, reason)
-        for slot, reason in minutes.items()
-        if abs(slot - key) < CROWD and slot >= floor and slot not in taken and (slot in anchors or flexible)
-    ]
-    if near:
-        return min(near, key=lambda row: (abs(row[0] - key), row[0]))
+    if key not in minutes and any(abs(slot - key) < NEAR for slot in minutes):
+        found = relocate(moment, ads, taken, now)
+        if found:
+            return found
     rank = _rank(key, anchors, minutes)
     neighbours = [other for other in taken if abs(other - key) < NEAR]
     if neighbours and all(_rank(other, anchors, minutes) >= rank for other in neighbours):
@@ -159,6 +165,8 @@ def _replan_pass(rows: list[dict], ads: list, busy: set[datetime], now: datetime
             actions.append({"from": old, "to": None, "why": why, "status": "no_slot", "run_id": row.get("run_id")})
             continue
         new, reason = found
+        if _key(new) == _key(old):
+            continue
         ok, detail = mover({key: value for key, value in row.items() if not key.startswith("_")}, new)
         actions.append(
             {

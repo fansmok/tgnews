@@ -168,7 +168,7 @@ def test_blocked_post_moves_to_the_next_free_minute():
     assert len(plan) == 1
     assert plan[0]["status"] == "moved"
     assert plan[0]["from"] == blocked
-    assert plan[0]["to"] == at(14, 0)["time"]
+    assert plan[0]["to"] not in {at(14, 0)["time"], at(14, 30)["time"]}
     assert plan[0]["run_id"] == "R-old"
 
 
@@ -272,6 +272,29 @@ def test_live_send_refuses_a_passed_minute_and_a_recent_neighbor():
     on_time = at(17, 0)["time"] + timedelta(seconds=5)
     assert immediate_send_block(on_time, at(17, 0)["time"], [at(16, 50)["time"]]) == "abort_too_close"
     assert immediate_send_block(on_time, at(17, 0)["time"], [at(16, 40)["time"]]) == ""
+
+
+def test_two_ads_keep_four_regulars_and_their_overwrites():
+    day = date(2026, 12, 10)
+    ads = [
+        {"time": datetime(2026, 12, 10, 14, 0, tzinfo=MSK), "kind": "regular"},
+        {"time": datetime(2026, 12, 10, 15, 30, tzinfo=MSK), "kind": "regular"},
+    ]
+    slots = day_slots(day, ads)
+    regulars = [moment for moment, reason in slots if reason == "regular"]
+    overs = [moment for moment, reason in slots if reason == "ad_overwrite"]
+    assert len(regulars) == DAILY_REGULAR_POSTS
+    assert len(overs) == 4
+    assert len({moment.replace(second=0, microsecond=0) for moment, _reason in slots}) == len(slots)
+
+
+def test_early_opening_stays_in_the_morning_batch():
+    morning = datetime(DAY.year, DAY.month, DAY.day, 8, 30, tzinfo=MSK)
+    slots = batch_slots(morning, [at(9, 0)])
+    regulars = [item for item in slots if item["reason"] == "regular"]
+    assert len(regulars) == DAILY_REGULAR_POSTS
+    assert any(item["publish_at"] == datetime(DAY.year, DAY.month, DAY.day, 8, 15, tzinfo=MSK) for item in regulars)
+    assert any(item["reason"] == "ad_overwrite" for item in slots)
 
 
 def test_occupied_slot_moves_forward():

@@ -28,11 +28,14 @@ def test_conflicts_blackout_before_ad_and_overwrite_exception():
 
 
 def test_relocate_picks_the_nearest_free_slot_after_the_ad():
-    new, _reason = relocate(at(15, 20), ADS, set(), NOW)
-    assert at(15, 20) <= new <= at(16)
+    new, reason = relocate(at(15, 20), ADS, set(), NOW)
+    assert reason == "regular"
+    assert new >= at(16)
+    assert new not in {at(16), at(16, 30)}
     assert conflict(new, ADS) == ""
     second, _ = relocate(at(15, 20), ADS, {new}, NOW)
     assert second != new
+    assert second not in {at(16), at(16, 30)}
 
 
 def test_replan_moves_only_conflicting_posts():
@@ -47,10 +50,12 @@ def test_replan_moves_only_conflicting_posts():
     assert calls[0][1] >= at(15, 20)
 
 
-def test_post_next_to_a_free_overwrite_becomes_that_overwrite():
+def test_post_next_to_a_free_overwrite_steps_aside():
     pending = [{"publish_at": at(16, 10), "status": "scheduled", "run_id": "C", "message_id": "7"}]
     actions = replan_pending(pending, ADS, {at(16, 10)}, NOW, lambda row, new: (True, ""))
-    assert [(action["why"], action["to"]) for action in actions] == [("crowded", at(16))]
+    assert actions[0]["why"] == "crowded"
+    assert actions[0]["to"] not in {at(16), at(16, 30)}
+    assert all(abs(actions[0]["to"] - other) >= timedelta(minutes=15) for other in (at(16), at(16, 30)))
     [moved] = replan_pending(pending, ADS, {at(16, 10), at(16), at(16, 30)}, NOW, lambda row, new: (True, ""))
     assert all(abs(moved["to"] - other) >= timedelta(minutes=15) for other in (at(16), at(16, 30)))
     assert moved["to"].date() == at(16).date()

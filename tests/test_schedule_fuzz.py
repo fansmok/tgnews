@@ -58,5 +58,6 @@ def test_random_days_keep_every_rule():
                 assert first in posts, (ads, sorted(posts), first)
         ordered = sorted(posts)
         assert all(b - a >= timedelta(minutes=15) for a, b in zip(ordered, ordered[1:])), (ads, ordered)
+        assert sum(1 for reason in posts.values() if reason == "regular") >= 4
         if not ads:
             assert [reason for reason in posts.values()] == ["regular"] * 4
