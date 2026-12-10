@@ -248,7 +248,7 @@ def scheduled_messages(chat: str) -> list:
 
 
 @_read_retry
-def channel_posts(chat: str, hours: int = 36) -> list[dict]:
+def channel_posts(chat: str, hours: int = 72) -> list[dict]:
     """Лента и отложка канала: источник правды для дедупа, даже если news.db сброшена."""
     from datetime import datetime, timedelta, timezone
 

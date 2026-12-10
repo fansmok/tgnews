@@ -296,6 +296,50 @@ def test_picked_story_blocks_other_batch_slot_but_not_its_own_publish(tmp_path):
     assert reserve_story(conn, picked) is True
 
 
+def test_same_fact_without_a_club_is_still_a_duplicate(tmp_path):
+    conn = connect(tmp_path / "news.db")
+    remember_story(
+        conn,
+        {
+            "url": "https://t.me/sportsru/422",
+            "title": "Сафонов установил новый рекорд стоимости для российских футболистов",
+            "summary": "Transfermarkt поднял оценку голкипера ПСЖ до 35 млн евро",
+            "event_key": "",
+            "action": "news",
+            "clubs": [],
+        },
+        "sent",
+    )
+    again = {
+        "url": "https://t.me/championat/419",
+        "title": "Transfermarkt обновил рыночные стоимости игроков Лиги 1",
+        "summary": "Голкипер ПСЖ Матвей Сафонов увеличил рыночную стоимость с 30 до 35 млн евро",
+        "event_key": "",
+        "action": "news",
+        "clubs": [],
+    }
+    assert is_duplicate(conn, again) == (True, "player")
+    pair = {
+        "url": "https://t.me/sportsru/136",
+        "title": "Палмера и Роджерса вместе с компанией не пустили в отель в 5 утра",
+        "summary": "",
+        "event_key": "",
+        "action": "news",
+        "clubs": [],
+    }
+    remember_story(
+        conn,
+        {
+            "url": "https://t.me/sportsru/430",
+            "title": "Коул Палмер и Морган Роджерс устроили скандал в лондонском отеле",
+            "event_key": "",
+            "action": "news",
+        },
+        "sent",
+    )
+    assert is_duplicate(conn, pair) == (True, "player")
+
+
 def test_post_duplicate_matches_channel_titles():
     from newsagent.memory import post_duplicate
 
@@ -319,3 +363,15 @@ def test_post_duplicate_matches_channel_titles():
         "Олисе тренировался перед матчем с «Атлетико»",
         "«Ливерпуль» хочет оформить трансфер Араухо в январе",
     )
+    assert post_duplicate(
+        "Коул Палмер и Морган Роджерс устроили скандал в лондонском отеле",
+        "Палмера и Роджерса вместе с компанией не пустили в отель в 5 утра",
+    ) == "post_players"
+    assert post_duplicate(
+        "Стоимость Матвея Сафонова выросла до 35 млн евро — рекорд для игроков из России",
+        "Сафонов установил новый рекорд стоимости для российских футболистов",
+    ) == "post_topic"
+    assert post_duplicate(
+        "Стоимость Матвея Сафонова выросла до 35 млн евро",
+        "Transfermarkt обновил рыночные стоимости игроков Лиги 1\nГолкипер ПСЖ Матвей Сафонов увеличил стоимость до 35 млн",
+    ) == "post_topic"

@@ -18,7 +18,16 @@ from newsagent.copytext import (
 from newsagent.emoji_sync import ALLOWED_PACKS
 from newsagent.reactions import has_foreign_emoji, mismatched_reaction
 from newsagent.lexicon import load_lexicon
-from newsagent.runtime import read_json
+from newsagent.runtime import now_msk, parse_iso, read_json
+from newsagent.tg_sources import stale_reason
+from newsagent.vision import DATA_SUBTYPES
+
+
+def _data_graphic(run_dir: Path) -> bool:
+    path = run_dir / "photo-kind.json"
+    if not path.exists():
+        return False
+    return str(read_json(path).get("subtype") or "") in DATA_SUBTYPES
 
 GENERIC_TAGS = {
     "football",
@@ -118,6 +127,18 @@ def machine_check(run_dir: Path) -> dict:
             _ok(checks, "people")
     else:
         _ok(checks, "people", "source not russian")
+    published = parse_iso(story["published_at"]) if story.get("published_at") else None
+    age = story.get("age_hours")
+    stale = stale_reason(
+        rewritten,
+        age if isinstance(age, (int, float)) else None,
+        published=published,
+        now=now_msk(),
+    )
+    if stale:
+        _fail(checks, "stale", stale)
+    else:
+        _ok(checks, "stale")
     if contains_ad(rewritten) or contains_ad(voice.get("comment") or ""):
         _fail(checks, "ads_in_text", "promo or ad wording")
     elif looks_like_audience_poll(title, paragraphs):
@@ -192,6 +213,10 @@ def machine_check(run_dir: Path) -> dict:
         else:
             if size != expected:
                 _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
+            elif design.get("engine") == "photo":
+                _fail(checks, "design", "source photo was not redesigned")
+            elif design.get("engine") == "infographic-frame" and not _data_graphic(run_dir):
+                _fail(checks, "design", "source image was framed instead of a new card")
             else:
                 _ok(checks, "design", f"{size[0]}x{size[1]}")
     if photo_review.get("verdict") != "PASS":

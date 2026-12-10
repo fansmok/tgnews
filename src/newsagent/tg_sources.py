@@ -59,8 +59,19 @@ LIVE_RESULT = re.compile(
 )
 # Пост со счётом или итогом старше этого окна — уже не «в моменте».
 MOMENT_HOURS = 1.5
+# Анонс «главный матч вечера» и стартовый состав живут только пока старт ещё впереди.
+PREVIEW_MAX_HOURS = 6
 DAY_WORD = re.compile(r"(?<!\w)(?:сегодня|сегодняшн\w*|этим вечером|завтра|завтрашн\w*)(?!\w)", re.IGNORECASE)
 MATCH_WORD = re.compile(r"(?<!\w)(?:матч\w*|игр[аеуы]|встреч\w*|победит|сыграет|против|соперник\w*)(?!\w)", re.IGNORECASE)
+PREVIEW = re.compile(
+    r"(?<!\w)(?:готов\w*\s+к\s+главн\w+\s+матч\w*|главн\w+\s+матч\w*(?:\s+\S+){0,3}\s+вечера"
+    r"|стартов\w+\s+состав\w*|начн[её]т\s+матч\w*|на\s+скамейке\s+запасн\w*)(?!\w)",
+    re.IGNORECASE,
+)
+REPLAY = re.compile(
+    r"(?<!\w)(?:начн\w*\s+повторять|в\s+повторе|повтор(?:е|ят|ить|им)\s+(?:матч\w*|чемпионат\w*|турнир\w*|эфир\w*))(?!\w)",
+    re.IGNORECASE,
+)
 
 
 def has_score(text: str) -> bool:
@@ -74,8 +85,25 @@ def has_score(text: str) -> bool:
     return False
 
 
-def stale_reason(text: str, age_hours: float | None = None) -> str:
-    """Итог сыгранного матча не публикуем. Счёт и гол «только что» живут MOMENT_HOURS."""
+def match_preview(text: str) -> bool:
+    """Анонс конкретного ближайшего матча: составы, «начнёт матч», главный матч вечера."""
+    return PREVIEW.search(text) is not None
+
+
+def stale_reason(
+    text: str,
+    age_hours: float | None = None,
+    *,
+    published: datetime | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Итог сыгранного матча не публикуем. Счёт и гол «только что» живут MOMENT_HOURS.
+
+    Анонс матча и повтор трансляции — не новость на завтра: состав «на вечер» со вчерашнего поста
+    уже описывает сыгранный матч.
+    """
+    if REPLAY.search(text):
+        return "replay"
     if FINAL_RESULT.search(text):
         return "result"
     moment = age_hours is not None and 0 <= age_hours <= MOMENT_HOURS
@@ -89,6 +117,12 @@ def stale_reason(text: str, age_hours: float | None = None) -> str:
         return "result"
     if DAY_WORD.search(text) and MATCH_WORD.search(text):
         return "today_match"
+    if match_preview(text):
+        if published is not None and now is not None:
+            if published.astimezone(MSK).date() < now.astimezone(MSK).date():
+                return "preview"
+        if age_hours is None or age_hours > PREVIEW_MAX_HOURS:
+            return "preview"
     return ""
 
 
@@ -226,7 +260,7 @@ def story_from_message(message: dict, channel: dict, now: datetime, lexicon: dic
         return None, "list_no_names"
     published = parse_iso(message["date"])
     age = (now.astimezone(timezone.utc) - published.astimezone(timezone.utc)).total_seconds() / 3600
-    stale = stale_reason(text, age)
+    stale = stale_reason(text, age, published=published, now=now)
     if stale:
         return None, stale
     title, _, summary = text.partition("\n")

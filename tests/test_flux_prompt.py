@@ -89,7 +89,7 @@ def test_errors_are_retried_up_to_4_times_and_raise_on_fourth_failure(tmp_path, 
     assert calls["n"] == 4
 
 
-def test_fallback_produces_plain_photo_600x600(tmp_path, monkeypatch):
+def test_fallback_does_not_publish_the_source_photo(tmp_path, monkeypatch):
     import sys
     from PIL import Image
     from newsagent.runtime import write_json, read_json
@@ -109,11 +109,10 @@ def test_fallback_produces_plain_photo_600x600(tmp_path, monkeypatch):
     from newsagent.runtime import repo_root
     sys.path.insert(0, str(repo_root() / "scripts"))
     import compose_photo
-    compose_photo.main()
+    assert compose_photo.main() == 1
 
     design = read_json(tmp_path / "design.json")
-    assert design["status"] == "ok"
+    assert design["status"] == "fail"
     assert design["engine"] == "photo"
     assert "flux_error" in design
-    out = Image.open(tmp_path / "designed.jpg")
-    assert out.size == (600, 600)
+    assert not (tmp_path / "designed.jpg").exists()

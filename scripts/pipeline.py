@@ -44,7 +44,7 @@ from newsagent.schedule import BATCH_FROM, DAILY_REGULAR_POSTS, batch_slots, day
 
 HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
 DAY_PLAN = ROOT / "memory" / "day-plan.json"
-FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject"}
+FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject", "stale"}
 DESIGN_CHECKS = {"design", "photo_review"}
 MAX_AUTO_REWORK = 2
 # Слот не остаётся пустым: другая новость, в том числе чуть старше. Дальше лента кончилась.
@@ -371,6 +371,7 @@ def write_critic_brief(run_dir: Path) -> Path:
         f"Картинка: `{image}` (engine: {design.get('engine') or '?'})",
         f"Значки в начале заголовка (теги): {', '.join(crests) or 'нет'}",
         f"Клубы сюжета: {', '.join(story.get('clubs') or []) or 'не определены'}",
+        f"Источник вышел: {story.get('published_at') or 'неизвестно'}, возраст {story.get('age_hours', '?')} ч",
         "",
         "## Готовый пост",
         "",

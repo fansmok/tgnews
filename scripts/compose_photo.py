@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -22,7 +22,7 @@ from newsagent.branding import (  # noqa: E402
 )
 from newsagent.flux import FluxUnavailable, build_prompt, render_card, translate_image  # noqa: E402
 from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
-from newsagent.vision import numbers_of, same_numbers  # noqa: E402
+from newsagent.vision import is_infographic, numbers_of, same_numbers  # noqa: E402
 
 
 def _facts(story: dict, copy: dict) -> dict:
@@ -150,7 +150,9 @@ def main() -> int:
         print("ERROR copy.json is required before design")
         return 1
     copy = read_json(copy_path)
-    if story.get("visual") == "infographic":
+    kind = read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").exists() else {}
+    # Рамка только у таблицы и рейтинга. Фото игрока и чужой постер всегда идут в новую карточку Kie.
+    if story.get("visual") == "infographic" and is_infographic(kind):
         return compose_infographic_card(run_dir, story, photo, args.force)
     source = Image.open(run_dir / photo["file"])
     source_width, source_height = source.size
@@ -202,10 +204,22 @@ def main() -> int:
         meta["task_id"] = flux["task_id"]
         meta["resolution"] = flux["resolution"]
     except Exception as exc:  # noqa: BLE001
-        plain = ImageOps.fit(source.convert("RGB"), (600, 600), method=Image.Resampling.LANCZOS)
-        plain.save(out, quality=92, subsampling=0)
-        meta["engine"] = "photo"
-        meta["flux_error"] = str(exc)
+        # Чужой исходник не публикуем: слот возьмёт другую новость, а не старое фото канала.
+        out.unlink(missing_ok=True)
+        meta.update(
+            {
+                "status": "fail",
+                "engine": "photo",
+                "file": "",
+                "flux_error": str(exc)[:300],
+                "source_file": photo["file"],
+                "source_width": source_width,
+                "source_height": source_height,
+            }
+        )
+        write_json(run_dir / "design.json", meta)
+        print(f"DESIGN_FAILED {exc.__class__.__name__}")
+        return 1
     meta.update(
         {
             "status": "ok",

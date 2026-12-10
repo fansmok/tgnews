@@ -96,6 +96,13 @@ _GENERIC_NAMES = {
     "трансфер",
     "трансферы",
     "эксклюзив",
+    "transfermarkt",
+    "голкипер",
+    "голкипера",
+    "вингера",
+    "вингер",
+    "вратарь",
+    "тренер",
 }
 _CLUB_SKELETONS: set[str] | None = None
 
@@ -241,6 +248,28 @@ def _same_person(left: set[str], right: set[str]) -> bool:
     return False
 
 
+def shared_person_count(left: str, right: str, *, left_url: str = "", right_url: str = "") -> int:
+    """Сколько разных людей из левого текста есть и в правом (склонения, латиница и slug URL)."""
+    other = person_skeletons(right) | slug_person_skeletons(right_url)
+    names = person_skeletons(left) | slug_person_skeletons(left_url)
+    return sum(1 for name in names if _same_person({name}, other))
+
+
+_TOPIC = re.compile(
+    r"рекорд|стоимост|отел|трансфер|контракт|травм|скамейк|состав|увол|отставк|оценк|рыночн|повтор",
+    re.IGNORECASE,
+)
+
+
+def topic_overlap(left: str, right: str) -> bool:
+    """Общий предмет двух заголовков: рекорд, отель, контракт. Одно только имя героя сюжетом не считается."""
+
+    def stems(text: str) -> set[str]:
+        return {item.lower().replace("ё", "е") for item in _TOPIC.findall(text or "")}
+
+    return bool(stems(left) & stems(right))
+
+
 def _day_clubs(event_key: str) -> tuple[str, set[str]]:
     parts = (event_key or "").split("|")
     if len(parts) < 3 or not parts[0]:
@@ -266,7 +295,8 @@ def connect(path: Path) -> sqlite3.Connection:
             source_id TEXT,
             published_at TEXT,
             created_at TEXT,
-            status TEXT
+            status TEXT,
+            summary TEXT
         );
         CREATE TABLE IF NOT EXISTS slots (
             publish_at TEXT PRIMARY KEY,
@@ -277,6 +307,9 @@ def connect(path: Path) -> sqlite3.Connection:
         );
         """
     )
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(stories)")}
+    if "summary" not in columns:
+        conn.execute("ALTER TABLE stories ADD COLUMN summary TEXT")
     return conn
 
 
@@ -473,14 +506,14 @@ def is_duplicate(conn: sqlite3.Connection, item: dict, *, own: bool = False) -> 
     since = (datetime.now(MSK) - timedelta(days=MEMORY_DAYS)).isoformat(timespec="seconds")
     recent = conn.execute(
         """
-        SELECT url, title, title_norm, event_key, action FROM stories
+        SELECT url, title, title_norm, event_key, action, summary FROM stories
         WHERE created_at >= ? AND status IN ('picked', 'reserved', 'scheduled', 'queued', 'sent') AND url != ?
         """,
         (since, url),
     ).fetchall()
     clubs = item.get("clubs") or []
-    day, event_clubs = _day_clubs(item.get("event_key") or "")
-    names = _story_names(item.get("title") or "", item.get("url") or "") if day and event_clubs else set()
+    blob = " ".join(part for part in (item.get("title"), item.get("summary")) if part)
+    _, event_clubs = _day_clubs(item.get("event_key") or "")
     for previous in recent:
         if similar(norm, previous["title_norm"] or "") >= 0.84:
             return True, "title"
@@ -489,12 +522,16 @@ def is_duplicate(conn: sqlite3.Connection, item: dict, *, own: bool = False) -> 
                 return True, "match"
             if jaccard(norm, previous["title_norm"] or "") >= 0.4:
                 return True, "event"
-        if not names:
-            continue
-        prev_day, prev_clubs = _day_clubs(previous["event_key"] or "")
-        if (event_clubs & prev_clubs) and _same_person(
-            names, _story_names(previous["title"] or "", previous["url"] or "")
-        ):
+        prev_blob = " ".join(part for part in (previous["title"], previous["summary"]) if part)
+        _, prev_clubs = _day_clubs(previous["event_key"] or "")
+        people = shared_person_count(
+            blob,
+            prev_blob,
+            left_url=item.get("url") or "",
+            right_url=previous["url"] or "",
+        )
+        club_hit = bool(event_clubs & prev_clubs) or bool(set(clubs) & _post_clubs(prev_blob))
+        if people >= 2 or (people >= 1 and (club_hit or topic_overlap(blob, prev_blob))):
             return True, "player"
     return False, ""
 
@@ -512,15 +549,16 @@ def remember_story(conn: sqlite3.Connection, item: dict, status: str) -> None:
     title = item.get("title") or ""
     conn.execute(
         """
-        INSERT INTO stories (url, title, title_norm, event_key, action, source_id, published_at, created_at, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO stories (url, title, title_norm, event_key, action, source_id, published_at, created_at, status, summary)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(url) DO UPDATE SET
             title = excluded.title,
             title_norm = excluded.title_norm,
             event_key = excluded.event_key,
             action = excluded.action,
             status = excluded.status,
-            created_at = excluded.created_at
+            created_at = excluded.created_at,
+            summary = excluded.summary
         """,
         (
             url,
@@ -532,6 +570,7 @@ def remember_story(conn: sqlite3.Connection, item: dict, status: str) -> None:
             item.get("published_at") or "",
             _now(),
             status,
+            (item.get("summary") or "")[:500],
         ),
     )
     conn.commit()
@@ -561,8 +600,8 @@ def _insert_story(conn: sqlite3.Connection, item: dict, status: str) -> bool:
     cursor = conn.execute(
         """
         INSERT OR IGNORE INTO stories
-            (url, title, title_norm, event_key, action, source_id, published_at, created_at, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (url, title, title_norm, event_key, action, source_id, published_at, created_at, status, summary)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             url,
@@ -574,6 +613,7 @@ def _insert_story(conn: sqlite3.Connection, item: dict, status: str) -> bool:
             item.get("published_at") or "",
             _now(),
             status,
+            (item.get("summary") or "")[:500],
         ),
     )
     conn.commit()
@@ -605,18 +645,24 @@ def _post_clubs(title: str) -> set[str]:
 
 
 def post_duplicate(title: str, previous: str) -> str:
-    """Сравнивает заголовки готовых постов канала (русские, с гербами в начале)."""
-    left = title_norm(title)
-    right = title_norm(previous)
-    if not left or not right:
-        return ""
-    if similar(left, right) >= 0.8:
-        return "post_title"
-    if jaccard(left, right) >= 0.5:
-        return "post_words"
-    if (_post_clubs(title) & _post_clubs(previous)) and _same_person(
-        person_skeletons(title), person_skeletons(previous)
-    ):
+    """Сравнивает готовые посты канала: заголовок и текст, не только первую строку.
+
+    post_player — тот же человек того же клуба (на другой день это может быть новый сюжет).
+    post_topic и post_players — тот же факт или та же пара людей, даже без клуба в заголовке.
+    """
+    left = title_norm((title or "").split("\n", 1)[0])
+    right = title_norm((previous or "").split("\n", 1)[0])
+    if left and right:
+        if similar(left, right) >= 0.8:
+            return "post_title"
+        if jaccard(left, right) >= 0.5:
+            return "post_words"
+    people = shared_person_count(title or "", previous or "")
+    if people >= 2:
+        return "post_players"
+    if people >= 1 and topic_overlap(title or "", previous or ""):
+        return "post_topic"
+    if people >= 1 and (_post_clubs(title or "") & _post_clubs(previous or "")):
         return "post_player"
     return ""
 

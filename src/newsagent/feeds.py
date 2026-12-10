@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import feedparser
 
 from newsagent.lexicon import classify, event_key, load_lexicon
-from newsagent.memory import canonical_url, jaccard, person_skeletons, similar, title_norm
+from newsagent.memory import canonical_url, jaccard, shared_person_count, similar, title_norm, topic_overlap
 from newsagent.runtime import iso
 from newsagent.tg_sources import stale_reason
 
@@ -113,7 +113,7 @@ def build_item(
     verdict = classify(title, summary, lexicon, link)
     if not verdict["keep"]:
         return None
-    if stale_reason(f"{title}\n{summary}", age):
+    if stale_reason(f"{title}\n{summary}", age, published=published, now=now):
         return None
     if verdict["action"] in FRESH_ACTIONS:
         if age is None or age * 3600 > FRESH_SECONDS:
@@ -214,11 +214,17 @@ def same_story(left: dict, right: dict) -> bool:
     if left.get("event_key") and left["event_key"] == right.get("event_key"):
         if left.get("action") == "result" or jaccard(left_norm, right_norm) >= 0.3:
             return True
+    left_text = f"{left.get('title') or ''} {(left.get('summary') or '')[:300]}"
+    right_text = f"{right.get('title') or ''} {(right.get('summary') or '')[:300]}"
+    people = shared_person_count(left_text, right_text)
+    if people >= 2:
+        return True
     shared_clubs = set(left.get("clubs") or []) & set(right.get("clubs") or [])
     shared_stars = set(left.get("stars") or []) & set(right.get("stars") or [])
-    if (shared_clubs or shared_stars) and left.get("action") == right.get("action"):
-        if person_skeletons(left["title"]) & person_skeletons(right["title"]):
-            return True
+    if people >= 1 and topic_overlap(left_text, right_text):
+        return True
+    if (shared_clubs or shared_stars) and left.get("action") == right.get("action") and people >= 1:
+        return True
     return False
 
 

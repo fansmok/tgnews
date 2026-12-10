@@ -27,9 +27,12 @@ def test_heuristic_needs_both_a_caption_cue_and_a_flat_image(tmp_path):
     table = _table(tmp_path / "table.png")
     cue = {"title": "Турнирная таблица Ла Лиги после 15-го тура", "summary": "", "short_post": True}
     assert heuristic(cue, table)["kind"] == "infographic"
+    assert is_infographic(heuristic(cue, table))
     plain = {"title": "Барселона обыграла Атлетико", "summary": "", "short_post": True}
     assert heuristic(plain, table)["kind"] == "photo"
     assert heuristic(cue, _photo(tmp_path / "photo.jpg"))["kind"] == "photo"
+    portrait = {"title": "Сафонов установил рекорд стоимости", "summary": "35 млн евро", "short_post": True}
+    assert heuristic(portrait, _photo(tmp_path / "portrait.jpg"))["kind"] == "photo"
 
 
 def test_vision_verdicts_and_labels():
@@ -37,6 +40,13 @@ def test_vision_verdicts_and_labels():
     assert is_infographic({"kind": "poster", "news_in_image": True, "subtype": "nominees"})
     assert not is_infographic({"kind": "screenshot", "news_in_image": True, "subtype": "quote"})
     assert not is_infographic({"kind": "photo", "news_in_image": False})
+    assert not is_infographic(
+        {"kind": "infographic", "subtype": "stats", "news_in_image": True, "graphic_ratio": 0.22}
+    )
+    assert is_infographic(
+        {"kind": "infographic", "subtype": "stats", "news_in_image": True, "graphic_ratio": 0.8}
+    )
+    assert is_infographic({"kind": "infographic", "subtype": "standings", "news_in_image": True})
     assert label_for({"subtype": "standings"}) == "ТАБЛИЦА"
     english = {"language": "en", "texts": [{"src": "Goals", "ru": "Голы"}]}
     assert needs_translation(english)

@@ -64,6 +64,49 @@ def test_machine_requires_designed_image_and_photo_review(tmp_path):
     assert report["checks"]["design"]["status"] == "FAIL"
 
 
+def test_machine_rejects_raw_photo_and_a_match_that_already_happened(tmp_path):
+    _ready_run(tmp_path)
+    design = {
+        "status": "ok",
+        "file": "designed.jpg",
+        "width": 600,
+        "height": 600,
+        "engine": "photo",
+    }
+    write_json(tmp_path / "design.json", design)
+    report = machine_check(tmp_path)
+    assert report["checks"]["design"]["status"] == "FAIL"
+
+    design["engine"] = "nano-banana"
+    write_json(tmp_path / "design.json", design)
+    write_json(
+        tmp_path / "copy.json",
+        {
+            "title": "«Арсенал» и «Реал» готовятся к главному матчу вечера",
+            "paragraphs": ["Стартовые составы уже известны"],
+            "bold_spans": [],
+            "quote": None,
+            "source_text": "«Арсенал» и «Реал» готовятся к главному матчу вечера",
+        },
+    )
+    write_json(
+        tmp_path / "story.json",
+        {
+            "url": "https://example.com/preview",
+            "title": "«Арсенал» и «Реал» готовятся к главному матчу вечера",
+            "summary": "Стартовые составы уже известны",
+            "clubs": ["arsenal", "real-madrid"],
+            "competitions": [],
+            "action": "news",
+            "age_hours": 20,
+            "published_at": "2026-12-09T18:00:00+00:00",
+        },
+    )
+    report = machine_check(tmp_path)
+    assert report["checks"]["stale"]["status"] == "FAIL"
+    assert report["checks"]["stale"]["detail"] == "preview"
+
+
 def test_machine_rejects_photo_review_rework(tmp_path):
     _ready_run(tmp_path)
     write_json(tmp_path / "photo-review.json", {"verdict": "REWORK", "target": "fn-design"})

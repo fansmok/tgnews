@@ -170,6 +170,19 @@ def test_scores_results_and_tonight_previews_are_stale():
     assert stale_reason("Арсенал — 68,2%, Сити — 18,9% по версии суперкомпьютера") == ""
 
 
+def test_old_fixture_preview_and_broadcast_replay_are_not_news():
+    arsenal = "«Арсенал» и «Реал» готовятся к главному матчу вечера\nСтартовые составы уже известны"
+    lineup = "Винисиус начнёт матч с «Арсеналом» на скамейке запасных"
+    replay = "Весь чемпионат мира начнут повторять завтра\nВ повторе — Месси и Испания"
+    assert stale_reason(arsenal, 20) == "preview"
+    assert stale_reason(lineup, 18) == "preview"
+    assert stale_reason(arsenal, 1) == ""
+    assert stale_reason(replay, 1) == "replay"
+    # 21:00 МСК предыдущих суток, даже если до выпуска прошло меньше шести часов.
+    evening = datetime(2026, 11, 2, 18, tzinfo=timezone.utc)
+    assert stale_reason(arsenal, 4, published=evening, now=NOW) == "preview"
+
+
 def test_collect_keeps_fresh_news_and_skips_ads_scores_old_and_cross_channel_duplicates():
     death_a = "В возрасте 30 лет ушёл из жизни игрок «Тенерифе» Хесус де Мигель.<br/>Футболист столкнулся с вратарём во время матча, ночью Хесус скончался в больнице."
     death_b = "В ИСПАНИИ У ФУТБОЛИСТА ОСТАНОВИЛОСЬ СЕРДЦЕ!<br/>Вратарь «Андорры» ударил коленом в грудь нападающего Хесуса де Мигеля из «Тенерифе»."

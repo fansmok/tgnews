@@ -299,7 +299,9 @@ def channel_clash(chat: str, plain: str, publish_at: datetime, *, live: bool = F
         own = post["scheduled"] and post["text"][:80] == head
         if own and schedule_matches(message_timestamp(post), publish_at):
             continue
-        reason = post_duplicate(title, first_line(post["text"]))
+        reason = post_duplicate(plain, post["text"])
+        # Тот же игрок того же клуба на другой день может быть новым сюжетом.
+        # Повтор того же факта (рекорд, отель) и та же пара людей — дубль и назавтра.
         if reason == "post_player" and post["date"].astimezone(MSK).date() != publish_at.astimezone(MSK).date():
             continue
         if reason:

@@ -16,6 +16,12 @@ INFO_CUES = re.compile(
     r"ассистент|стоимост|кто (?:лучше|больше)|сравнени|инфографик|список",
     re.IGNORECASE,
 )
+# Эти слова значат, что новость нарисована на картинке. «Стоимость» и «рекорд» сами по себе — текст про игрока.
+STRUCTURAL_CUES = re.compile(
+    r"таблиц|рейтинг|топ-?\s?\d|претендент|номинант|шорт-?лист|символическ|"
+    r"сетк[аи]|жеребь[её]вк|инфографик|список|календар",
+    re.IGNORECASE,
+)
 SUBTYPE_LABEL = {
     "standings": "ТАБЛИЦА",
     "stats": "СТАТИСТИКА",
@@ -83,15 +89,18 @@ def heuristic(story: dict, path: Path) -> dict:
     with Image.open(path) as image:
         ratio = graphic_ratio(image)
     cue = bool(INFO_CUES.search(text))
+    structural = bool(STRUCTURAL_CUES.search(text))
     short = bool(story.get("short_post")) or len(text) <= 260
     flat = short and ratio >= 0.35
     # Брендированные фото-карточки СМИ тоже «плоские», поэтому одного цвета мало: нужна подпись-подсказка.
-    infographic = cue and short and ratio >= 0.35
+    # «Рекорд» и «стоимость» не делают портрет таблицей: рамка только у настоящей графики.
+    infographic = structural and short and ratio >= 0.40
     return {
         "engine": "heuristic",
         "kind": "infographic" if infographic else "photo",
         "news_in_image": infographic,
-        "subtype": "stats" if infographic else "other",
+        "subtype": "standings" if infographic and "таблиц" in text.lower() else ("stats" if infographic else "other"),
+        "structural": structural,
         "language": "unknown",
         "summary_ru": "",
         "facts": [],
@@ -135,15 +144,40 @@ def analyze(story: dict, path: Path) -> dict:
     except GeminiUnavailable as exc:
         return {**guess, "detail": str(exc)}
     data["engine"] = model
+    data["graphic_ratio"] = guess["graphic_ratio"]
     data["watermark_share"] = max(0.0, min(0.2, float(data.get("watermark_share") or 0)))
     return data
 
 
+# Графика, где новость — сама картинка. Портрет игрока и чужой постер сюда не входят: их пересобирает Kie.
+DATA_SUBTYPES = {"standings", "ranking", "nominees", "fixtures", "draw", "comparison", "results"}
+_FLAT_GRAPHIC = 0.55
+
+
 def is_infographic(analysis: dict) -> bool:
+    """Рамка вокруг исходника только для таблицы, рейтинга, сетки. Фото человека — новая карточка."""
     kind = analysis.get("kind")
-    if kind == "infographic":
+    if kind == "photo":
+        return False
+    subtype = str(analysis.get("subtype") or "")
+    if subtype in {"quote", "lineup"}:
+        return False
+    news = analysis.get("news_in_image")
+    if analysis.get("structural") and kind == "infographic":
         return True
-    return kind in {"poster", "screenshot"} and bool(analysis.get("news_in_image")) and analysis.get("subtype") != "quote"
+    if subtype == "stats":
+        ratio = analysis.get("graphic_ratio")
+        if ratio is None or float(ratio) < _FLAT_GRAPHIC:
+            return False
+        return kind == "infographic" and news is not False
+    if subtype in DATA_SUBTYPES:
+        return kind in {"infographic", "poster", "screenshot"} and news is not False
+    if kind == "infographic" and news is not False and subtype in {"", "other"}:
+        ratio = analysis.get("graphic_ratio")
+        if ratio is not None and float(ratio) < _FLAT_GRAPHIC:
+            return False
+        return True
+    return False
 
 
 def needs_translation(analysis: dict) -> bool:
