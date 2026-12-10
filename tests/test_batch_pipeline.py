@@ -273,6 +273,37 @@ def test_release_returns_a_replacement_story_for_the_critic(tmp_path: Path, monk
     assert "fixer" in payload and payload["fixer"] == "skip"
 
 
+def test_release_replaces_a_slot_when_the_critic_never_answered(tmp_path: Path, monkeypatch, capsys):
+    today = pipeline.now_msk().date().isoformat()
+    run = tmp_path / "R-missing"
+    run.mkdir()
+    write_json(run / "machine.json", {"status": "FAIL"})
+    write_json(run / "story.json", {"title": "Газзаев объяснил, почему"})
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-09T18:30:00+03:00"})
+    plan = tmp_path / "day-plan.json"
+    write_json(plan, {"date": today, "slots": [], "prepared": [str(run)]})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(pipeline, "publish_run", lambda rel: (_ for _ in ()).throw(AssertionError("unpublished critic")))
+    monkeypatch.setattr(pipeline, "finish_runs", lambda rels: {"stage": "finish", "fixer": "needed"})
+    monkeypatch.setattr(
+        pipeline,
+        "_replace_failed",
+        lambda rel: {
+            "status": "ready",
+            "run_dir": str(tmp_path / "R-next"),
+            "publish_at": "2026-12-09T18:30:00+03:00",
+            "title": "Другая новость",
+            "replaced": "Газзаев объяснил, почему",
+        },
+    )
+    assert pipeline.stage_release(None) == 0
+    payload = __import__("json").loads(capsys.readouterr().out)
+    assert payload["status"] == "needs_critic"
+    assert payload["replacements"][0]["publish_at"] == "2026-12-09T18:30:00+03:00"
+    assert payload["published"] == 0
+
+
 def test_release_publishes_only_pass_and_frees_rejected_slots(tmp_path: Path, monkeypatch):
     today = pipeline.now_msk().date().isoformat()
     runs = []

@@ -848,12 +848,14 @@ def stage_release(args) -> int:
         plan = read_json(run_dir / "slot-plan.json")
         critic = read_json(run_dir / "critic.json") if (run_dir / "critic.json").exists() else {}
         verdict = critic.get("verdict") or "missing"
+        # Минута не пустует: нет PASS — в том числе критик не успел записать вердикт —
+        # на эту же минуту берётся другая новость. Раньше missing при machine FAIL
+        # просто выпадал из выпуска, и слот оставался пустым.
         if verdict != "PASS":
-            if verdict in {"REWORK", "REJECT"} and _queue_replacement(run_dir_rel, plan, replacements, posts):
+            if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
-            if read_json(run_dir / "machine.json").get("status") == "PASS":
-                run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
-                posts.append({"publish_at": plan.get("publish_at"), "status": f"critic_{verdict.lower()}"})
+            run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
+            posts.append({"publish_at": plan.get("publish_at"), "status": f"critic_{verdict.lower()}"})
             continue
         payload, code = publish_run(run_dir_rel)
         if payload.get("status") == "duplicate" and _queue_replacement(run_dir_rel, plan, replacements, posts):

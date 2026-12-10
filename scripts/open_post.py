@@ -25,10 +25,9 @@ def main() -> int:
     stamp = moment.strftime("%H%M")
     run_id = f"R-{moment.strftime('%Y%m%d')}-{stamp}-{args.reason[:3]}"
     run_dir = root / "memory" / "runs" / run_id
-    result_path = run_dir / "publish-result.json"
-    published = result_path.exists() and read_json(result_path).get("status") in {"sent", "scheduled"}
-    if run_dir.exists() and not published:
-        # Новая попытка слота: design.json, critic.json и фото прошлого сюжета не должны в неё попасть.
+    if run_dir.exists():
+        # Слот снова в пачке: в канале этой минуты нет. Старый publish-result.json
+        # от удалённой отложки иначе навсегда блокирует новый сюжет.
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     now = now_msk()

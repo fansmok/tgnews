@@ -233,12 +233,21 @@ def person_skeletons(title: str) -> set[str]:
     return found
 
 
-def _same_person(left: set[str], right: set[str]) -> bool:
+def _shared_people(left: set[str], right: set[str]) -> int:
+    used: set[str] = set()
+    count = 0
     for name in left:
         for previous in right:
-            if _skeleton_close(name, previous):
-                return True
-    return False
+            if previous in used or not _skeleton_close(name, previous):
+                continue
+            used.add(previous)
+            count += 1
+            break
+    return count
+
+
+def _same_person(left: set[str], right: set[str]) -> bool:
+    return _shared_people(left, right) > 0
 
 
 def _day_clubs(event_key: str) -> tuple[str, set[str]]:
@@ -617,6 +626,9 @@ def post_duplicate(title: str, previous: str) -> str:
     if (_post_clubs(title) & _post_clubs(previous)) and _same_person(
         person_skeletons(title), person_skeletons(previous)
     ):
+        return "post_player"
+    # Две фамилии в обоих заголовках — тот же сюжет, даже если клуб в строке не назван.
+    if _shared_people(person_skeletons(title), person_skeletons(previous)) >= 2:
         return "post_player"
     return ""
 

@@ -36,6 +36,37 @@ def test_statement_without_content_is_rejected():
     assert not statement_missing_content("«Вест Хэм» уволил Нуну", ["Португалец проработал год."], None)
 
 
+def test_explained_why_without_the_reason_is_rejected():
+    gazzaev = (
+        "В интервью «СЭ» Газзаев объяснил, почему именно «Динамо» убедило его "
+        "в своих чемпионских амбициях."
+    )
+    assert statement_missing_content(
+        "«Динамо» не проигрывает четыре тура подряд, несмотря на удаления",
+        [
+            "Бело-голубые набрали восемь очков за эти четыре тура.",
+            gazzaev,
+            "Потянут борьбу за золото?",
+        ],
+        None,
+    )
+    assert not statement_missing_content(
+        "Газзаев объяснил, почему уходит из «Динамо»",
+        ["Контракт заканчивается летом, и клуб уже нашёл замену."],
+        None,
+    )
+    assert not statement_missing_content(
+        "Газзаев объяснил, почему уходит",
+        ["Он сказал это в интервью."],
+        {"text": "Не вижу проекта на следующие три года", "author": "Газзаев"},
+    )
+    assert not statement_missing_content(
+        "Газзаев объяснил, почему ушёл",
+        ["Причина простая: не видел проекта на следующие годы."],
+        None,
+    )
+
+
 def test_laugh_under_agreement_is_a_mismatch():
     assert mismatched_reaction("Поднимутся?\n🤣 — да, Шава все правильно говорит\n😭 — нет")
     assert not mismatched_reaction("❤️ — заберёт награду\n🤣 — слишком уверен в себе")
