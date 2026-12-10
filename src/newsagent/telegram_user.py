@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
+import threading
 
 from telethon.network.connection.connection import Connection, PacketCodec
 from telethon.network.connection.tcpfull import ConnectionTcpFull
@@ -15,6 +17,11 @@ from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
 HTTP_PORT = 80
+CONNECT_DEADLINE = 12
+
+
+class ConnectDeadline(TimeoutError):
+    """HTTP long-poll не отдаёт управление таймауту Telethon."""
 
 
 class _NoCodec(PacketCodec):
@@ -126,13 +133,32 @@ def transports() -> list[str]:
     return ["http", "tcp"]
 
 
+def _connect_once(client: TelegramClient) -> None:
+    """Жёсткий будильник: зависший POST /api иначе держит connect() дольше timeout=20."""
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
+        client.connect()
+        return
+
+    def _alarm(signum, frame):
+        raise ConnectDeadline(f"telegram connect exceeded {CONNECT_DEADLINE:.0f}s")
+
+    previous = signal.getsignal(signal.SIGALRM)
+    signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, CONNECT_DEADLINE)
+    try:
+        client.connect()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 def connect_user(session: str | None = None, attempts: int = 2) -> TelegramClient:
     last: Exception | None = None
     for _ in range(attempts):
         for transport in transports():
             client = _client(transport, session)
             try:
-                client.connect()
+                _connect_once(client)
                 if client.is_connected() and (session == "" or client.is_user_authorized()):
                     return client
                 last = PermissionError("user session is not authorized")

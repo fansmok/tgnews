@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from newsagent import telegram_user
 
@@ -44,3 +45,34 @@ def test_http_pool_posts_independently_and_queues_bodies():
     first, second = asyncio.run(scenario())
     assert first == b"reply:quick"
     assert second == b"reply:held"
+
+
+def test_hung_http_connect_falls_through_to_tcp(monkeypatch):
+    calls = []
+
+    class Fake:
+        def __init__(self, transport):
+            self.transport = transport
+            self.connected = False
+
+        def connect(self):
+            calls.append(self.transport)
+            if self.transport == "http":
+                time.sleep(2)
+            self.connected = True
+
+        def is_connected(self):
+            return self.connected
+
+        def is_user_authorized(self):
+            return True
+
+        def disconnect(self):
+            self.connected = False
+
+    monkeypatch.setattr(telegram_user, "CONNECT_DEADLINE", 0.3)
+    monkeypatch.setattr(telegram_user, "_client", lambda transport, session=None: Fake(transport))
+    monkeypatch.delenv("TELEGRAM_TRANSPORT", raising=False)
+    client = telegram_user.connect_user(session="", attempts=1)
+    assert calls == ["http", "tcp"]
+    assert client.transport == "tcp"
