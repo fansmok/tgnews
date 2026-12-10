@@ -155,7 +155,7 @@ _FLAT_GRAPHIC = 0.55
 
 
 def is_infographic(analysis: dict) -> bool:
-    """Рамка вокруг исходника только для таблицы, рейтинга, сетки. Фото человека — новая карточка."""
+    """Таблица, рейтинг и сетка идут в перерисовку Kie. Фото человека — обычная карточка."""
     kind = analysis.get("kind")
     if kind == "photo":
         return False

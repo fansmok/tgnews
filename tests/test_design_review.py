@@ -24,6 +24,11 @@ def test_extreme_card_failure_still_rebuilds():
     assert extreme_design_issues(issues) == issues
 
 
+def test_wrong_infographic_facts_rebuild_the_card():
+    issues = ["цифры не совпали с источником", "чужая инфографика"]
+    assert extreme_design_issues(issues) == issues
+
+
 def test_rework_keeps_the_card_when_the_critic_is_picky(tmp_path):
     run = tmp_path / "run"
     run.mkdir()

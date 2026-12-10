@@ -77,6 +77,10 @@ def test_machine_rejects_raw_photo_and_a_match_that_already_happened(tmp_path):
     report = machine_check(tmp_path)
     assert report["checks"]["design"]["status"] == "FAIL"
 
+    design["engine"] = "infographic-frame"
+    write_json(tmp_path / "design.json", design)
+    assert machine_check(tmp_path)["checks"]["design"]["status"] == "FAIL"
+
     design["engine"] = "nano-banana"
     write_json(tmp_path / "design.json", design)
     write_json(

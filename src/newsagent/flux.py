@@ -249,7 +249,14 @@ RENDER_BUDGET = 420
 ATTEMPT_WAIT = 150
 
 
-def _render_once(photo: Path, reference: Path | None, prompt: str, dest: Path, wait_timeout: float = ATTEMPT_WAIT) -> dict:
+def _render_once(
+    photo: Path,
+    reference: Path | None,
+    prompt: str,
+    dest: Path,
+    wait_timeout: float = ATTEMPT_WAIT,
+    size: int = OUT,
+) -> dict:
     urls = []
     if reference is not None:
         urls.append(upload_reference_cached(reference))
@@ -261,11 +268,48 @@ def _render_once(photo: Path, reference: Path | None, prompt: str, dest: Path, w
     raw = dest.with_suffix(".flux.jpg")
     raw.write_bytes(response.content)
     image = Image.open(raw).convert("RGB")
-    fitted = ImageOps.fit(image, (OUT, OUT), method=Image.Resampling.LANCZOS)
+    fitted = ImageOps.fit(image, (size, size), method=Image.Resampling.LANCZOS)
     dest.parent.mkdir(parents=True, exist_ok=True)
     fitted.save(dest, quality=92, subsampling=0)
     raw.unlink(missing_ok=True)
-    return {"task_id": task_id, "width": OUT, "height": OUT, "model": _model(), "resolution": "1K"}
+    return {"task_id": task_id, "width": size, "height": size, "model": _model(), "resolution": "1K"}
+
+
+def infographic_prompt(kind: dict, headline: str) -> str:
+    """Перерисовка чужой инфографики в стиле канала. Цифры и порядок строк заданы дословно."""
+    facts = [str(item).strip() for item in (kind.get("facts") or []) if str(item).strip()]
+    numbers = [str(item).strip() for item in (kind.get("numbers") or []) if str(item).strip()]
+    summary = str(kind.get("summary_ru") or "").strip()
+    lines = [
+        "Image 1 — контент-борд канала: возьми только палитру, жёлтую рамку и общий стиль. Чужие примеры с борда не копируй.",
+        "Image 2 — инфографика новости. Перерисуй её заново как карточку этого канала, не вставляй исходник как есть.",
+        "Сохрани дословно каждую цифру, место, имя, клуб и порядок строк. Не добавляй строки, не выкидывай строки и не выдумывай факты.",
+        "Надписи не на русском переведи на русский. Цифры, даты и счёт не меняй и не округляй.",
+        "Убери чужой логотип СМИ, водяной знак и адрес чужого канала.",
+        "Верх карточки чистый. Внизу по центру одна плашка «GOL88.RU».",
+        "Квадрат, текст крупный и читаемый, палитра #0B5D28, #133F27, #FFD100.",
+        f"Заголовок карточки дословно: {headline}",
+    ]
+    if summary:
+        lines.append(f"Смысл картинки: {summary}")
+    if facts:
+        lines.append("Факты дословно:\n" + "\n".join(f"- {item}" for item in facts[:12]))
+    if numbers:
+        lines.append("Числа, которые обязаны остаться все и без замен: " + ", ".join(numbers[:40]))
+    return "\n".join(lines)
+
+
+def render_infographic(photo: Path, reference: Path, prompt: str, dest: Path, side: int) -> dict:
+    """Одна перерисовка инфографики. Повтор при обрыве сети, не при неверных цифрах."""
+    error: Exception | None = None
+    for attempt in range(2):
+        try:
+            return _render_once(photo, reference, prompt, dest, size=side)
+        except Exception as exc:  # noqa: BLE001
+            error = exc
+            if attempt == 0:
+                time.sleep(5)
+    raise error or FluxUnavailable("infographic redraw failed")
 
 
 ASPECTS = {
@@ -330,7 +374,7 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
 
 
 def render_card(photo: Path, reference: Path | None, prompt: str, dest: Path, budget: float = RENDER_BUDGET) -> dict:
-    """До 4 попыток Nano Banana в общем бюджете времени; не уложились — исключение, и берётся обычное фото."""
+    """До 4 попыток Nano Banana в общем бюджете времени. Не уложились — исключение, карточка не публикуется."""
     deadline = time.monotonic() + budget
     error: Exception | None = None
     for attempt in range(4):

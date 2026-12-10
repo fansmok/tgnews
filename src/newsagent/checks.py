@@ -20,14 +20,6 @@ from newsagent.reactions import has_foreign_emoji, mismatched_reaction
 from newsagent.lexicon import load_lexicon
 from newsagent.runtime import now_msk, parse_iso, read_json
 from newsagent.tg_sources import stale_reason
-from newsagent.vision import DATA_SUBTYPES
-
-
-def _data_graphic(run_dir: Path) -> bool:
-    path = run_dir / "photo-kind.json"
-    if not path.exists():
-        return False
-    return str(read_json(path).get("subtype") or "") in DATA_SUBTYPES
 
 GENERIC_TAGS = {
     "football",
@@ -215,8 +207,10 @@ def machine_check(run_dir: Path) -> dict:
                 _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
             elif design.get("engine") == "photo":
                 _fail(checks, "design", "source photo was not redesigned")
-            elif design.get("engine") == "infographic-frame" and not _data_graphic(run_dir):
-                _fail(checks, "design", "source image was framed instead of a new card")
+            elif design.get("engine") == "infographic-frame":
+                _fail(checks, "design", "infographic was framed instead of redrawn")
+            elif design.get("template") == "infographic" and not design.get("numbers_ok"):
+                _fail(checks, "design", "infographic numbers were not checked")
             else:
                 _ok(checks, "design", f"{size[0]}x{size[1]}")
     if photo_review.get("verdict") != "PASS":

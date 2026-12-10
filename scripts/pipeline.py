@@ -284,7 +284,7 @@ def design_chain(
         if code != 0:
             result["notes"].append(f"распознавание фото: {out}")
         elif "visual=infographic" in out:
-            result["notes"].append("новость-картинка: оригинал в фирменной рамке")
+            result["notes"].append("новость-картинка: перерисовка через Kie с теми же цифрами")
         if "engine=heuristic translate" in out:
             result["notes"].append("Gemini Vision недоступен, тип картинки определён эвристикой")
     if copy_ready is not None:
@@ -305,7 +305,7 @@ def design_chain(
             result["problems"].append("карточка не прошла машинное ревью дважды")
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
     if design.get("flux_error"):
-        result["notes"].append("Kie не ответил за 4 попытки, взято обычное фото")
+        result["notes"].append("Kie не собрал карточку, слот возьмёт другую новость")
     result["engine"] = design.get("engine")
     result["review"] = out.split("=", 1)[-1] if out else ""
     return result
@@ -362,6 +362,9 @@ def write_critic_brief(run_dir: Path) -> Path:
     ]
     source = str(copy.get("source_text") or "")[:3000]
     summary_text = str(story.get("summary") or "")
+    kind = read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").exists() else {}
+    facts = [str(item).strip() for item in (kind.get("facts") or []) if str(item).strip()]
+    numbers = [str(item).strip() for item in (kind.get("numbers") or design.get("numbers_before") or []) if str(item).strip()]
     image = run_dir / str(design.get("file") or "designed.jpg")
     if image.is_relative_to(repo_root()):
         image = image.relative_to(repo_root())
@@ -372,6 +375,13 @@ def write_critic_brief(run_dir: Path) -> Path:
         f"Значки в начале заголовка (теги): {', '.join(crests) or 'нет'}",
         f"Клубы сюжета: {', '.join(story.get('clubs') or []) or 'не определены'}",
         f"Источник вышел: {story.get('published_at') or 'неизвестно'}, возраст {story.get('age_hours', '?')} ч",
+        f"Цифры источника: {', '.join(numbers) or 'на картинке чисел нет'}",
+    ]
+    if facts:
+        lines.append("Факты картинки источника, они же должны быть на готовой карточке:")
+        lines.extend(f"- {item}" for item in facts[:12])
+    lines += [
+        "Решение: PASS только если событие понятно, это футбольная новость и она совпадает с источником. Сомнение в смысле, в том, сыгран ли матч, и в том, новость ли это — REJECT. Сомнение в пальцах и свете карточки — PASS.",
         "",
         "## Готовый пост",
         "",

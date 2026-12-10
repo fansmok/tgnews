@@ -1,4 +1,4 @@
-from newsagent.flux import FluxUnavailable, build_prompt, render_card, timeout_error
+from newsagent.flux import FluxUnavailable, build_prompt, infographic_prompt, render_card, timeout_error
 
 
 def test_prompt_uses_content_board_and_centers_the_news_photo():
@@ -116,3 +116,70 @@ def test_fallback_does_not_publish_the_source_photo(tmp_path, monkeypatch):
     assert design["engine"] == "photo"
     assert "flux_error" in design
     assert not (tmp_path / "designed.jpg").exists()
+
+
+def test_infographic_prompt_keeps_every_fact():
+    text = infographic_prompt(
+        {"facts": ["Реал 4, Арсенал 2"], "numbers": ["4", "2"], "summary_ru": "таблица Лиги чемпионов"},
+        "Таблица Лиги чемпионов",
+    )
+    assert "не вставляй исходник как есть" in text
+    assert "Реал 4, Арсенал 2" in text
+    assert "Числа, которые обязаны остаться все и без замен: 4, 2" in text
+    assert "Таблица Лиги чемпионов" in text
+
+
+def _infographic_run(tmp_path):
+    from PIL import Image
+    from newsagent.runtime import write_json
+
+    Image.new("RGB", (900, 700), (20, 40, 20)).save(tmp_path / "photo.jpg")
+    write_json(
+        tmp_path / "story.json",
+        {"title": "Таблица Лиги чемпионов", "visual": "infographic", "url": "https://t.me/src/1"},
+    )
+    write_json(tmp_path / "photo.json", {"status": "ok", "file": "photo.jpg", "width": 900, "height": 700})
+    write_json(tmp_path / "copy.json", {"title": "Таблица Лиги чемпионов", "paragraphs": ["Реал выше Арсенала"]})
+    write_json(
+        tmp_path / "photo-kind.json",
+        {"kind": "infographic", "subtype": "standings", "structural": True, "facts": ["Реал 4"], "numbers": ["4", "2"]},
+    )
+
+
+def test_infographic_is_redrawn_only_when_numbers_match(tmp_path, monkeypatch):
+    import sys
+    from newsagent.runtime import read_json, repo_root
+
+    _infographic_run(tmp_path)
+    calls = {"n": 0}
+
+    def fake_render(photo, reference, prompt, dest, side):
+        calls["n"] += 1
+        dest.write_bytes(b"redrawn")
+        return {"task_id": "card", "model": "nano-banana", "width": side, "height": side}
+
+    monkeypatch.setattr("newsagent.flux.render_infographic", fake_render)
+    monkeypatch.setattr("newsagent.vision.numbers_of", lambda path: ["9"])
+    sys.path.insert(0, str(repo_root() / "scripts"))
+    import compose_photo
+
+    monkeypatch.setattr(compose_photo, "render_infographic", fake_render)
+    monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["9"])
+    monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
+    assert compose_photo.main() == 1
+    assert calls["n"] == 2
+    design = read_json(tmp_path / "design.json")
+    assert design["status"] == "fail"
+    assert design["numbers_ok"] is False
+    assert not (tmp_path / "designed.jpg").exists()
+
+    calls["n"] = 0
+    monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["4", "2"])
+    assert compose_photo.main() == 0
+    assert calls["n"] == 1
+    design = read_json(tmp_path / "design.json")
+    assert design["status"] == "ok"
+    assert design["template"] == "infographic"
+    assert design["numbers_ok"] is True
+    assert design["engine"] == "nano-banana"
+    assert (tmp_path / "designed.jpg").exists()

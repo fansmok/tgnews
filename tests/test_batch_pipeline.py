@@ -158,10 +158,14 @@ def test_critic_brief_reads_a_single_title_emoji_object(tmp_path: Path):
     write_json(run / "copy.json", {"title": "Дерби", "source_text": "Матч"})
     write_json(run / "emoji.json", {"title_emoji": {"tags": ["man-utd"], "fallback": "🔴"}})
     write_json(run / "design.json", {"file": "designed.jpg", "engine": "photo"})
+    write_json(run / "photo-kind.json", {"facts": ["Сити выше"], "numbers": ["12", "9"]})
     (run / "caption.html").write_text("пост", encoding="utf-8")
     brief = pipeline.write_critic_brief(run).read_text(encoding="utf-8")
     assert "man-utd" in brief
     assert "Клубы сюжета: man-utd, man-city" in brief
+    assert "Цифры источника: 12, 9" in brief
+    assert "Сити выше" in brief
+    assert "Сомнение в смысле" in brief
 
 
 def test_replace_prepares_another_story_once(tmp_path: Path, monkeypatch):
