@@ -116,7 +116,7 @@ def test_errors_are_retried_up_to_4_times_and_raise_on_fourth_failure(tmp_path, 
     assert calls["n"] == 4
 
 
-def test_fallback_does_not_publish_the_source_photo(tmp_path, monkeypatch):
+def test_fallback_publishes_the_source_photo_unchanged(tmp_path, monkeypatch):
     import sys
     from PIL import Image
     from newsagent.runtime import write_json, read_json
