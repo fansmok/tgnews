@@ -62,6 +62,18 @@ def test_formula_and_mail_digest_drop_even_with_a_foreign_club():
     match = classify("Como beat Man Utd 4:0", "", lexicon, "https://example.com/match")
     assert match["keep"] is True
 
+    championat = classify(
+        "Марат Сафин путешествует, а мы читаем дайджест",
+        "Таблица РПЛ за год. «Спартак» и ЦСКА разочаровали, «Зенит» — лучший не только по очкам\n"
+        "«Ак Барс» впервые может не попасть в плей-офф",
+        lexicon,
+        "https://t.me/championat/90099",
+    )
+    assert championat["keep"] is False
+    assert championat["drop_reason"] == "digest"
+    zenit = classify("«Зенит» стал лучшим в таблице РПЛ по итогам года", "«Спартак» и ЦСКА разочаровали", lexicon)
+    assert zenit["keep"] is True
+
 
 def test_match_score_is_a_result_event():
     verdict = classify("Como beat Man Utd 4:0", "", load_lexicon())

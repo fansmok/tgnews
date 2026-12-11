@@ -201,3 +201,31 @@ def test_machine_rejects_list_teaser_without_names(tmp_path):
     report = machine_check(tmp_path)
     assert report["status"] == "FAIL"
     assert report["checks"]["length"]["status"] == "FAIL"
+
+
+def test_machine_rejects_a_digest_whose_cover_is_another_story(tmp_path):
+    _ready_run(tmp_path)
+    write_json(
+        tmp_path / "story.json",
+        {
+            "url": "https://t.me/championat/90099",
+            "title": "Марат Сафин путешествует, а мы читаем дайджест",
+            "summary": "Таблица РПЛ за год. «Зенит» — лучший не только по очкам",
+            "clubs": ["spartak", "cska"],
+            "competitions": [],
+            "action": "news",
+        },
+    )
+    write_json(
+        tmp_path / "copy.json",
+        {
+            "title": "«Зенит» стал лучшим в таблице РПЛ по итогам года",
+            "paragraphs": ["«Спартак» и ЦСКА разочаровали результатами."],
+            "bold_spans": ["разочаровали результатами"],
+            "quote": None,
+            "source_text": "Марат Сафин путешествует, а мы читаем дайджест\nТаблица РПЛ за год.",
+        },
+    )
+    report = machine_check(tmp_path)
+    assert report["status"] == "FAIL"
+    assert report["checks"]["digest"]["status"] == "FAIL"

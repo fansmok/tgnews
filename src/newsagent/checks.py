@@ -17,7 +17,7 @@ from newsagent.copytext import (
 )
 from newsagent.emoji_sync import ALLOWED_PACKS
 from newsagent.reactions import has_foreign_emoji, mismatched_reaction
-from newsagent.lexicon import load_lexicon
+from newsagent.lexicon import is_roundup, load_lexicon
 from newsagent.runtime import now_msk, parse_iso, read_json
 from newsagent.tg_sources import stale_reason
 
@@ -131,6 +131,10 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "stale", stale)
     else:
         _ok(checks, "stale")
+    if is_roundup(story.get("title") or "", story.get("summary") or "", copy.get("source_text") or ""):
+        _fail(checks, "digest", "подборка нескольких новостей: фото обложки не про выбранную строку")
+    else:
+        _ok(checks, "digest")
     if contains_ad(rewritten) or contains_ad(voice.get("comment") or ""):
         _fail(checks, "ads_in_text", "promo or ad wording")
     elif looks_like_audience_poll(title, paragraphs):

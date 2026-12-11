@@ -23,7 +23,10 @@ _MOTOR = re.compile(
     r"(?<!\w)(?:formula(?:[\s-]*(?:1|one))|f1|формула(?:[\s-]*1)?)(?!\w)|/auto(?:/|$)|formulaone|formula-1",
     re.IGNORECASE,
 )
-_DIGEST = re.compile(r"football[\s-]+daily|email[\s-]+digest|видео[\s-]?дайджест|video[\s-]+digest", re.IGNORECASE)
+_DIGEST = re.compile(
+    r"football[\s-]+daily|email[\s-]+digest|видео[\s-]?дайджест|video[\s-]+digest|(?<!\w)дайджест\w*",
+    re.IGNORECASE,
+)
 
 
 def load_lexicon(path: Path | None = None) -> dict:
@@ -105,6 +108,12 @@ def detect_action(text: str) -> str:
     return "news"
 
 
+def is_roundup(*parts: str) -> bool:
+    """Подборка нескольких новостей под одной обложкой. Фото относится к обложке, не к каждой строке."""
+    text = "\n".join(part for part in parts if part)
+    return bool(_DIGEST.search(text))
+
+
 def classify(title: str, summary: str, lexicon: dict | None = None, url: str = "") -> dict:
     lexicon = lexicon or load_lexicon()
     text = f"{title}\n{summary}".replace("ё", "е")
@@ -126,7 +135,7 @@ def classify(title: str, summary: str, lexicon: dict | None = None, url: str = "
     located = f"{title}\n{summary}\n{url}"
 
     drop_reason = ""
-    if _DIGEST.search(located):
+    if is_roundup(located):
         drop_reason = "digest"
     elif _MOTOR.search(located):
         drop_reason = "other_sport"
