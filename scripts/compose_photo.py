@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.branding import brand_spec, infographic_side, pick_template, pillow_footer  # noqa: E402
-from newsagent.flux import FluxUnavailable, build_prompt, infographic_prompt, render_card, render_infographic  # noqa: E402
+from newsagent.flux import FluxUnavailable, build_prompt, infographic_prompt, non_retryable_error, render_card, render_infographic  # noqa: E402
 from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.vision import is_infographic, numbers_of, same_numbers  # noqa: E402
 
@@ -52,6 +52,39 @@ def _facts(story: dict, copy: dict) -> dict:
         "stat_value": (copy.get("bold_spans") or [""])[0],
         "stat_label": summary,
     }
+
+
+def _kie_down(error: BaseException | str) -> bool:
+    return isinstance(error, FluxUnavailable) or non_retryable_error(str(error))
+
+
+def _keep_source_photo(run_dir: Path, photo: dict, story: dict, template: str, error: BaseException | str, input_hash: str) -> int:
+    """Kie не ответила: в пост уходит файл источника байт в байт, без кадра и без рамки."""
+    src = run_dir / photo["file"]
+    out = run_dir / "designed.jpg"
+    out.write_bytes(src.read_bytes())
+    with Image.open(out) as image:
+        width, height = image.size
+    write_json(
+        run_dir / "design.json",
+        {
+            "status": "ok",
+            "engine": "photo",
+            "fallback": "source",
+            "template": template,
+            "file": "designed.jpg",
+            "width": width,
+            "height": height,
+            "source_file": photo["file"],
+            "source_width": width,
+            "source_height": height,
+            "input_hash": input_hash,
+            "flux_error": str(error)[:300],
+            "story_url": story.get("url"),
+        },
+    )
+    print(f"SOURCE_PHOTO {width}x{height}")
+    return 0
 
 
 def _source_numbers(run_dir: Path, photo_file: str, kind: dict) -> list[str]:
@@ -96,6 +129,7 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
         print("DESIGN_FAILED numbers")
         return 1
     last_error = "инфографика не перерисована"
+    last_exc: BaseException | None = None
     flux: dict = {}
     after: list[str] = []
     for _attempt in range(2):
@@ -107,6 +141,7 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
                 raise FluxUnavailable("redraw file was not saved")
             after = numbers_of(out)
         except Exception as exc:  # noqa: BLE001
+            last_exc = exc
             last_error = str(exc)[:300]
             out.unlink(missing_ok=True)
             continue
@@ -136,7 +171,10 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
             print(f"redrawn infographic {side}x{side}")
             return 0
         last_error = "цифры на перерисовке не совпали с исходником"
+        last_exc = None
         out.unlink(missing_ok=True)
+    if last_exc is not None and _kie_down(last_exc):
+        return _keep_source_photo(run_dir, photo, story, "infographic", last_exc, input_hash)
     write_json(
         design_path,
         {
@@ -223,7 +261,8 @@ def main() -> int:
         meta["task_id"] = flux["task_id"]
         meta["resolution"] = flux["resolution"]
     except Exception as exc:  # noqa: BLE001
-        # Чужой исходник не публикуем: слот возьмёт другую новость, а не старое фото канала.
+        if _kie_down(exc):
+            return _keep_source_photo(run_dir, photo, story, template, exc, input_hash)
         out.unlink(missing_ok=True)
         meta.update(
             {

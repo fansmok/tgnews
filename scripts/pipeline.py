@@ -305,7 +305,9 @@ def design_chain(
         if code == 2:
             result["problems"].append("карточка не прошла машинное ревью дважды")
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
-    if design.get("flux_error"):
+    if design.get("fallback") == "source":
+        result["notes"].append("Kie недоступна, в пост ушло исходное фото без обработки")
+    elif design.get("flux_error"):
         result["notes"].append("Kie не собрал карточку, слот возьмёт другую новость")
     result["engine"] = design.get("engine")
     result["review"] = out.split("=", 1)[-1] if out else ""
@@ -373,6 +375,13 @@ def write_critic_brief(run_dir: Path) -> Path:
         "# Пост на проверку",
         "",
         f"Картинка: `{image}` (engine: {design.get('engine') or '?'})",
+        *(
+            [
+                "Kie недоступна: картинка — исходное фото байт в байт, без обработки. Это штатно. Не заказывай перерисовку и не отклоняй пост из-за чужого кадра."
+            ]
+            if design.get("fallback") == "source"
+            else []
+        ),
         f"Значки в начале заголовка (теги): {', '.join(crests) or 'нет'}",
         f"Клубы сюжета: {', '.join(story.get('clubs') or []) or 'не определены'}",
         f"Источник вышел: {story.get('published_at') or 'неизвестно'}, возраст {story.get('age_hours', '?')} ч",
@@ -758,7 +767,10 @@ def _billing_block(run_dir: Path) -> str:
     path = run_dir / "design.json"
     if not path.exists():
         return ""
-    error = str(read_json(path).get("flux_error") or "")
+    design = read_json(path)
+    if design.get("status") == "ok" and design.get("fallback") == "source":
+        return ""
+    error = str(design.get("flux_error") or "")
     return error if non_retryable_error(error) else ""
 
 

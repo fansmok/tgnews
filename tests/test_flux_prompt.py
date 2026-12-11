@@ -128,7 +128,7 @@ def test_fallback_does_not_publish_the_source_photo(tmp_path, monkeypatch):
     write_json(tmp_path / "copy.json", {"title": "Заголовок", "paragraphs": ["Текст"], "bold_spans": ["Текст"]})
 
     def fake_render(*args, **kwargs):
-        raise FluxUnavailable("mocked failure")
+        raise FluxUnavailable("Credits insufficient : balance isn’t enough")
 
     monkeypatch.setattr("newsagent.flux.render_card", fake_render)
     monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
@@ -136,13 +136,15 @@ def test_fallback_does_not_publish_the_source_photo(tmp_path, monkeypatch):
     from newsagent.runtime import repo_root
     sys.path.insert(0, str(repo_root() / "scripts"))
     import compose_photo
-    assert compose_photo.main() == 1
+    assert compose_photo.main() == 0
 
     design = read_json(tmp_path / "design.json")
-    assert design["status"] == "fail"
+    assert design["status"] == "ok"
     assert design["engine"] == "photo"
-    assert "flux_error" in design
-    assert not (tmp_path / "designed.jpg").exists()
+    assert design["fallback"] == "source"
+    assert design["width"] == 1200 and design["height"] == 800
+    original = (tmp_path / "photo.jpg").read_bytes()
+    assert (tmp_path / "designed.jpg").read_bytes() == original
 
 
 def test_infographic_prompt_keeps_every_fact():

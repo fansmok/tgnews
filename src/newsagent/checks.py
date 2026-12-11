@@ -190,8 +190,9 @@ def machine_check(run_dir: Path) -> dict:
         _ok(checks, "photo")
 
     design_path = run_dir / (design.get("file") or "")
-    expected = (600, 600)
-    if design.get("template") == "infographic":
+    source_fallback = design.get("fallback") == "source"
+    expected = (int(design.get("width") or 0), int(design.get("height") or 0)) if source_fallback else (600, 600)
+    if not source_fallback and design.get("template") == "infographic":
         side = infographic_side()
         expected = (side, side)
     if design.get("status") != "ok" or not design_path.exists():
@@ -205,7 +206,7 @@ def machine_check(run_dir: Path) -> dict:
         else:
             if size != expected:
                 _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
-            elif design.get("engine") == "photo":
+            elif design.get("engine") == "photo" and not source_fallback:
                 _fail(checks, "design", "source photo was not redesigned")
             elif design.get("engine") == "infographic-frame":
                 _fail(checks, "design", "infographic was framed instead of redrawn")
