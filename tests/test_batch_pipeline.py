@@ -308,3 +308,34 @@ def test_release_publishes_only_pass_and_frees_rejected_slots(tmp_path: Path, mo
     assert pipeline.stage_release(None) == 0
     assert published == [runs[0]]
     assert ("lock_slot.py", ("--run-dir", runs[1], "--status", "skipped")) in freed
+
+
+def test_release_retries_a_slot_left_without_a_verdict(tmp_path: Path, monkeypatch, capsys):
+    today = pipeline.now_msk().date().isoformat()
+    run = tmp_path / "R-2025"
+    run.mkdir()
+    write_json(run / "machine.json", {"status": "FAIL"})
+    write_json(run / "story.json", {"title": "Ювентус и конспекты Реала"})
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-11T20:25:00+03:00", "reason": "regular"})
+    plan = tmp_path / "day-plan.json"
+    write_json(plan, {"date": today, "slots": [], "prepared": [str(run)]})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(pipeline, "publish_run", lambda rel: (_ for _ in ()).throw(AssertionError("post without a verdict")))
+    monkeypatch.setattr(pipeline, "finish_runs", lambda rels: {"stage": "finish", "fixer": "needed", "difficulties": 1})
+    monkeypatch.setattr(
+        pipeline,
+        "_replace_failed",
+        lambda rel: {
+            "status": "ready",
+            "run_dir": str(tmp_path / "R-next"),
+            "publish_at": "2026-12-11T20:25:00+03:00",
+            "title": "Другая новость на 20:25",
+            "replaced": "Ювентус и конспекты Реала",
+        },
+    )
+    assert pipeline.stage_release(None) == 0
+    payload = __import__("json").loads(capsys.readouterr().out)
+    assert payload["status"] == "needs_critic"
+    assert payload["replacements"][0]["publish_at"] == "2026-12-11T20:25:00+03:00"
+    assert payload["fixer"] == "skip"

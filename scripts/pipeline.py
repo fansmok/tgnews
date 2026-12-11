@@ -839,35 +839,68 @@ def stage_replace(args) -> int:
     return emit(payload, 0 if payload["status"] in {"ready", "needs_llm_copy"} else 2)
 
 
+def _slot_is_out(run_dir: Path) -> bool:
+    path = run_dir / "publish-result.json"
+    if not path.exists():
+        return False
+    return read_json(path).get("status") in {"sent", "scheduled", "dry_run"}
+
+
+def _remember_unfilled(posts: list[dict], unfilled: list[dict], plan: dict, status: str) -> None:
+    moment = plan.get("publish_at")
+    row = {"publish_at": moment, "status": status}
+    posts.append(row)
+    if moment and not any(item.get("publish_at") == moment for item in unfilled):
+        unfilled.append(row)
+
+
 def stage_release(args) -> int:
-    """Публикует все слоты пачки с PASS критика и закрывает выпуск одной сводкой."""
+    """Публикует все слоты пачки с PASS критика и закрывает выпуск одной сводкой.
+
+    Минута без sent/scheduled не считается закрытой: нет вердикта, дубль или машинный брак
+    снова ищут другую новость. Пустой слот остаётся в unfilled, а не пропадает за fixer.
+    """
     prepared = _read_plan().get("prepared") or []
     if not prepared:
         return emit({"stage": "release", "status": "no_plan", "detail": "сначала pipeline.py prepare"}, 1)
     posts = []
     replacements: list[dict] = []
+    unfilled: list[dict] = []
     published = 0
     for run_dir_rel in prepared:
         run_dir = resolve(run_dir_rel)
-        if not (run_dir / "machine.json").exists() or not (run_dir / "story.json").exists():
+        if not run_dir.exists() or not (run_dir / "slot-plan.json").exists():
             continue
-        if (run_dir / "publish-result.json").exists() and read_json(run_dir / "publish-result.json").get("status") in {
-            "sent",
-            "scheduled",
-        }:
+        if _slot_is_out(run_dir):
             continue
         plan = read_json(run_dir / "slot-plan.json")
+        if not (run_dir / "machine.json").exists() or not (run_dir / "story.json").exists():
+            if _queue_replacement(run_dir_rel, plan, replacements, posts):
+                continue
+            _remember_unfilled(posts, unfilled, plan, "unfilled")
+            continue
         critic = read_json(run_dir / "critic.json") if (run_dir / "critic.json").exists() else {}
         verdict = critic.get("verdict") or "missing"
         if verdict != "PASS":
-            if verdict in {"REWORK", "REJECT"} and _queue_replacement(run_dir_rel, plan, replacements, posts):
+            if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
             if read_json(run_dir / "machine.json").get("status") == "PASS":
                 run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
-                posts.append({"publish_at": plan.get("publish_at"), "status": f"critic_{verdict.lower()}"})
+                _remember_unfilled(posts, unfilled, plan, f"critic_{verdict.lower()}")
+            else:
+                _remember_unfilled(posts, unfilled, plan, "unfilled")
             continue
         payload, code = publish_run(run_dir_rel)
-        if payload.get("status") == "duplicate" and _queue_replacement(run_dir_rel, plan, replacements, posts):
+        status = str(payload.get("status") or "")
+        # Прошедшая минута и пауза не добираются. Дубль и сбой публикации — другая новость на ту же минуту.
+        if status not in {"send", "schedule", "sent", "scheduled", "dry_run", "abort_too_late", "abort_too_close", "slot_in_pause"}:
+            if _queue_replacement(run_dir_rel, plan, replacements, posts):
+                continue
+            _remember_unfilled(posts, unfilled, plan, status or "unfilled")
+            continue
+        if status in {"abort_too_late", "abort_too_close", "slot_in_pause"}:
+            post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
+            posts.append(post)
             continue
         published += code == 0
         post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
@@ -875,19 +908,22 @@ def stage_release(args) -> int:
             post["title"] = read_json(run_dir / "story.json").get("title")
         posts.append(post)
     if replacements:
-        return emit(
-            {
-                "stage": "release",
-                "status": "needs_critic",
-                "published": published,
-                "posts": posts,
-                "replacements": replacements,
-                "fixer": "skip",
-            },
-            0,
-        )
+        body = {
+            "stage": "release",
+            "status": "needs_critic",
+            "published": published,
+            "posts": posts,
+            "replacements": replacements,
+            "fixer": "skip",
+        }
+        if unfilled:
+            body["unfilled"] = unfilled
+        return emit(body, 0)
     finish = finish_runs(prepared)
     payload = {"stage": "release", "published": published, "posts": posts, **{k: v for k, v in finish.items() if k != "stage"}}
+    if unfilled:
+        payload["unfilled"] = unfilled
+        payload["status"] = "unfilled"
     return emit(payload, 0)
 
 
