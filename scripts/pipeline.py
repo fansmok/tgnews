@@ -37,7 +37,8 @@ from newsagent.sender import safe_error  # noqa: E402
 from newsagent.channels import normalize_messages, read_inbox  # noqa: E402
 from newsagent.design_review import extreme_design_issues  # noqa: E402
 from newsagent.difficulties import EXPECTED, collect_difficulties, report_difficulty  # noqa: E402
-from newsagent.memory import connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
+from newsagent.flux import non_retryable_error  # noqa: E402
+from newsagent.memory import canonical_url, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
 from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import BATCH_FROM, DAILY_REGULAR_POSTS, batch_slots, day_slots, next_publish  # noqa: E402
@@ -733,7 +734,7 @@ def stage_prepare(args) -> int:
     ready = [item["run_dir"] for item in items if item.get("status") == "ready"]
     needs_copy = [item["run_dir"] for item in items if item.get("status") == "needs_llm_copy"]
     skipped = [
-        {key: item[key] for key in ("publish_at", "status", "failed_checks") if item.get(key)}
+        {key: item[key] for key in ("publish_at", "status", "failed_checks", "detail") if item.get(key)}
         for item in items
         if item.get("status") not in {"ready", "needs_llm_copy"}
     ]
@@ -753,11 +754,33 @@ def _replacement_attempt(run_dir: Path) -> int:
     return int(read_json(path).get("attempt") or 1)
 
 
+def _billing_block(run_dir: Path) -> str:
+    path = run_dir / "design.json"
+    if not path.exists():
+        return ""
+    error = str(read_json(path).get("flux_error") or "")
+    return error if non_retryable_error(error) else ""
+
+
+def _release_picked(story: dict) -> None:
+    """Карточка не собралась из-за оплаты Kie: сюжет не публиковался и снова доступен."""
+    url = canonical_url(story.get("url") or "")
+    if not url:
+        return
+    conn = connect(repo_root() / "memory" / "news.db")
+    conn.execute("DELETE FROM stories WHERE url = ? AND status = 'picked'", (url,))
+    conn.commit()
+
+
 def _produce_or_replace(item: dict) -> dict:
     """Машинный брак не оставляет минуту пустой: берём следующий сюжет с каналов."""
     item = _produce_one(item)
-    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "open_error", "exhausted"} and item.get("title"):
+    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "open_error", "exhausted", "billing"} and item.get("title"):
         replaced = _replace_failed(item["run_dir"])
+        if replaced.get("status") == "billing":
+            item["status"] = "billing"
+            item["detail"] = replaced.get("detail") or ""
+            break
         status = replaced.get("status") or "no_news"
         item["status"] = status
         if replaced.get("run_dir"):
@@ -777,6 +800,18 @@ def _replace_failed(run_dir_rel: str) -> dict:
     attempt = _replacement_attempt(run_dir) + 1
     if attempt > REPLACEMENT_LIMIT:
         return {"status": "exhausted", "run_dir": run_dir_rel, "attempt": attempt - 1}
+    billing = _billing_block(run_dir)
+    if billing and (run_dir / "story.json").exists():
+        story = read_json(run_dir / "story.json")
+        plan = read_json(run_dir / "slot-plan.json") if (run_dir / "slot-plan.json").exists() else {}
+        _release_picked(story)
+        return {
+            "status": "billing",
+            "run_dir": run_dir_rel,
+            "publish_at": plan.get("publish_at") or "",
+            "title": story.get("title") or "",
+            "detail": billing[:200],
+        }
     if not (run_dir / "story.json").exists() or not (run_dir / "slot-plan.json").exists():
         return {"status": "no_story", "run_dir": run_dir_rel}
     story = read_json(run_dir / "story.json")
@@ -816,7 +851,9 @@ def _replace_failed(run_dir_rel: str) -> dict:
 def _queue_replacement(run_dir_rel: str, plan: dict, replacements: list[dict], posts: list[dict]) -> bool:
     """Другая новость на ту же минуту. True — её ещё должен посмотреть критик."""
     replaced = _replace_failed(run_dir_rel)
-    while replaced.get("status") not in {"ready", "needs_llm_copy", "exhausted", "no_story", "no_news"} and replaced.get("title"):
+    if replaced.get("status") == "billing":
+        return False
+    while replaced.get("status") not in {"ready", "needs_llm_copy", "exhausted", "no_story", "no_news", "billing"} and replaced.get("title"):
         nxt = replaced.get("run_dir") or run_dir_rel
         replaced = _replace_failed(nxt)
     if replaced.get("status") not in {"ready", "needs_llm_copy"}:

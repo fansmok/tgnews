@@ -339,3 +339,19 @@ def test_release_retries_a_slot_left_without_a_verdict(tmp_path: Path, monkeypat
     assert payload["status"] == "needs_critic"
     assert payload["replacements"][0]["publish_at"] == "2026-12-11T20:25:00+03:00"
     assert payload["fixer"] == "skip"
+
+
+def test_kie_billing_does_not_reject_the_story(tmp_path: Path, monkeypatch):
+    run = tmp_path / "R-bill"
+    run.mkdir()
+    write_json(run / "story.json", {"title": "Новость", "url": "https://t.me/x/9"})
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-11T15:00:00+03:00"})
+    write_json(run / "design.json", {"status": "fail", "flux_error": "Credits insufficient : balance isn’t enough"})
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(pipeline, "_release_picked", lambda story: None)
+    called = []
+    monkeypatch.setattr(pipeline, "_prepare_one", lambda slot: called.append(slot) or {})
+    monkeypatch.setattr(pipeline, "remember_story", lambda *args, **kwargs: called.append("remember"))
+    result = pipeline._replace_failed(str(run))
+    assert result["status"] == "billing"
+    assert called == []
