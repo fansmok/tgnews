@@ -245,6 +245,25 @@ def timeout_error(message: str) -> bool:
     return "timeout" in lowered or "timed out" in lowered
 
 
+def non_retryable_error(message: str) -> bool:
+    """Сбои биллинга и доступа не лечатся повтором в том же прогоне."""
+    lowered = message.lower()
+    tokens = (
+        "credit",
+        "balance",
+        "insufficient",
+        "top up",
+        "billing",
+        "payment",
+        "access denied",
+        "forbidden",
+        "invalid api",
+        "api key",
+        "kie_api_key is empty",
+    )
+    return any(token in lowered for token in tokens)
+
+
 RENDER_BUDGET = 420
 ATTEMPT_WAIT = 150
 
@@ -307,6 +326,8 @@ def render_infographic(photo: Path, reference: Path, prompt: str, dest: Path, si
             return _render_once(photo, reference, prompt, dest, size=side)
         except Exception as exc:  # noqa: BLE001
             error = exc
+            if non_retryable_error(str(exc)):
+                raise exc
             if attempt == 0:
                 time.sleep(5)
     raise error or FluxUnavailable("infographic redraw failed")
@@ -368,6 +389,8 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
             return {"task_id": task_id, "model": _model(), "aspect_ratio": aspect, "resolution": TRANSLATE_RESOLUTION}
         except Exception as exc:  # noqa: BLE001
             error = exc
+            if non_retryable_error(str(exc)):
+                raise exc
             if attempt == 0:
                 time.sleep(5)
     raise error or FluxUnavailable("translation budget exhausted")
@@ -385,6 +408,8 @@ def render_card(photo: Path, reference: Path | None, prompt: str, dest: Path, bu
             return _render_once(photo, reference, prompt, dest, wait_timeout=min(ATTEMPT_WAIT, remaining))
         except Exception as exc:  # noqa: BLE001
             error = exc
+            if non_retryable_error(str(exc)):
+                raise exc
             if attempt < 3:
                 time.sleep(5)
     raise error or FluxUnavailable("generation budget exhausted")

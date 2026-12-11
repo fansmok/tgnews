@@ -237,7 +237,8 @@ def main() -> int:
             }
         )
         write_json(run_dir / "design.json", meta)
-        print(f"DESIGN_FAILED {exc.__class__.__name__}")
+        err_text = (str(exc).strip() or exc.__class__.__name__)[:200]
+        print(f"DESIGN_FAILED {err_text}")
         return 1
     meta.update(
         {

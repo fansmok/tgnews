@@ -1,4 +1,11 @@
-from newsagent.flux import FluxUnavailable, build_prompt, infographic_prompt, render_card, timeout_error
+from newsagent.flux import (
+    FluxUnavailable,
+    build_prompt,
+    infographic_prompt,
+    non_retryable_error,
+    render_card,
+    timeout_error,
+)
 
 
 def test_prompt_uses_content_board_and_centers_the_news_photo():
@@ -70,6 +77,26 @@ def test_timeout_retries_the_card_once(tmp_path, monkeypatch):
     assert calls["n"] == 2
     assert result["task_id"] == "ok"
     assert timeout_error("generation timed out") is True
+
+
+def test_non_retryable_detects_billing_errors():
+    assert non_retryable_error("Credits insufficient : Please top up to continue.") is True
+    assert non_retryable_error("upload failed") is False
+
+
+def test_billing_errors_do_not_retry(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def fake(photo, reference, prompt, dest, **_kwargs):
+        calls["n"] += 1
+        raise FluxUnavailable("Credits insufficient : top up")
+
+    monkeypatch.setattr("newsagent.flux._render_once", fake)
+    try:
+        render_card(tmp_path / "photo.jpg", None, "prompt", tmp_path / "designed.jpg")
+    except FluxUnavailable:
+        pass
+    assert calls["n"] == 1
 
 
 def test_errors_are_retried_up_to_4_times_and_raise_on_fourth_failure(tmp_path, monkeypatch):

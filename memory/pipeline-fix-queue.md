@@ -1440,3 +1440,353 @@ category: other
 ### Fixer resolution
 - fixed
 - `engagement_line` отсекает «Как вам?» и похожие строки в keep_summary_fact и detach_quote. Пост из одного заголовка проходит bold_spans.
+
+## INC-20261211-0910-fn-design-other
+status: open
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-1720-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED цифры на перерисовке не совпали с исходником
+
+### How the agent recovered this run
+- новость-картинка: перерисовка через Kie с теми же цифрами
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- pending
+
+## INC-20261211-0920-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0921-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0921-fn-design-other
+status: needs-human
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED Credits insufficient : Your current balance isn’t enough to run this request. Please top up to continue.
+
+### How the agent recovered this run
+- новость-картинка: перерисовка через Kie с теми же цифрами
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- needs-human
+- Kie вернул Credits insufficient — пополнить баланс аккаунта. Код больше не тратит ретраи при этой ошибке.
+
+## INC-20261211-0922-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0923-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0923-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0924-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0924-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0925-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0926-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0927-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261211-0927-fn-design-other
+status: fixed
+run_date: 2026-12-11
+role: fn-design
+run_id: R-20261211-2025-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo: DESIGN_FAILED FluxUnavailable
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
