@@ -4,14 +4,15 @@
 
 Публикация в канал только при включённом секрете PUBLISH_ALLOW в Dashboard (scheduled/sent).
 
-Шаг 0 — реклама (только если во входящем webhook JSON есть поле context с непустым текстом поста канала рекламы):
+Шаг 0 — реклама (только если во входящем webhook JSON есть поле context с непустым текстом поста канала рекламы). `source=wake` — будильник слота, не пост рекламы: шаг 0 пропусти.
   python3 scripts/ingest_ad.py <<'EOF'
   <текст поста целиком>
   EOF
 Утро/cron без context — шаг 0 пропусти. Утро записывает расписание дня и заготавливает только первую новость, обычно в 10:00 МСК. Остальные обычные посты скрипт отдаёт за 30 минут до выхода, по свежей ленте. Перебития рекламы — за 30 минут до начала рекламы. Реклама после первой новости может быть в любой час. Если она накрывает 10:00 или её перебитие вышло бы раньше новости, pipeline сам сдвигает первую новость раньше (не раньше 8:00). Время слотов не переписывай. Готовить только slots. timetable — план, его не выпускать.
 
 Шаг 1 — python3 scripts/pipeline.py day
-  exit 2, status idle — сообщи next_prepare_at, next_publish_at, reason, moved, move_alerts и закончи. Task не запускай. Посты из timetable не готовь.
+  exit 2, status idle — сообщи next_prepare_at, next_publish_at, wakes, scheduler, reason, moved, move_alerts и закончи. Task не запускай. Посты из timetable не готовь.
+  scheduler=unarmed или failed — следующие посты сами не проснутся. Перескажи scheduler_detail. Не ставь cron каждые 15 минут.
   exit 1 — python3 scripts/pipeline.py finish если нужно по JSON, и конец.
   status batch — продолжай, только по slots. Перескажи moved, move_alerts, ads_warning, channel_warning если есть.
   Вебхук: если в timetable нет перебитий и moved пустой — реклама не применилась. Стоп. Обычную сетку заново не публикуй. Перечисли ads из ответа. Перебития только в timetable при пустых slots — ещё рано, это не ошибка.

@@ -482,26 +482,41 @@ def slots_due(now: datetime, pending: list[dict], ads: list) -> list[dict]:
     return due
 
 
-def next_prepare_at(now: datetime, pending: list[dict], ads: list) -> datetime | None:
-    """Когда в следующий раз пора заготавливать ещё не взятый слот."""
+def _wake_for(item: dict, ads_norm: list[dict], opener: datetime | None) -> datetime:
+    moment = item["publish_at"].astimezone(MSK).replace(microsecond=0)
+    options = [moment - PREPARE_LEAD]
+    if item["reason"] == "regular" and opener is not None and moment == opener:
+        options.append(datetime.combine(moment.date(), BATCH_FROM, tzinfo=MSK))
+    elif item["reason"] != "regular":
+        owner = _owning_ad(moment, ads_norm)
+        if owner is not None:
+            options.append(owner["time"].astimezone(MSK) - PREPARE_LEAD)
+    return min(options)
+
+
+def prepare_wakes(now: datetime, pending: list[dict], ads: list) -> list[datetime]:
+    """Все будущие минуты, когда агент должен проснуться и заготовить пост.
+
+    Утро (8:00) сюда не входит, если оно уже прошло: его будит один дневной cron.
+    Два перебития одной рекламы делят одну минуту пробуждения.
+    """
     now = now.astimezone(MSK)
     ads_norm = _normalize_ads(ads)
     opener = _opener_moment(now, ads)
-    wakes: list[datetime] = []
+    found: set[datetime] = set()
     for item in pending:
-        moment = item["publish_at"].astimezone(MSK).replace(microsecond=0)
-        options = [moment - PREPARE_LEAD]
-        if item["reason"] == "regular" and opener is not None and moment == opener:
-            options.append(datetime.combine(moment.date(), BATCH_FROM, tzinfo=MSK))
-        elif item["reason"] != "regular":
-            owner = _owning_ad(moment, ads_norm)
-            if owner is not None:
-                options.append(owner["time"].astimezone(MSK) - PREPARE_LEAD)
-        wake = min(options)
+        wake = _wake_for(item, ads_norm, opener).astimezone(MSK).replace(microsecond=0)
         if wake > now:
-            wakes.append(wake)
+            found.add(wake)
+    return sorted(found)
+
+
+def next_prepare_at(now: datetime, pending: list[dict], ads: list) -> datetime | None:
+    """Когда в следующий раз пора заготавливать ещё не взятый слот."""
+    now = now.astimezone(MSK)
+    wakes = prepare_wakes(now, pending, ads)
     if wakes:
-        return min(wakes)
+        return wakes[0]
     if now.timetz().replace(tzinfo=None) < BATCH_FROM:
         return datetime.combine(now.date(), BATCH_FROM, tzinfo=MSK)
     return None

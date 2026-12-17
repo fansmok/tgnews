@@ -9,6 +9,7 @@ from newsagent.schedule import (
     delivery_mode,
     next_prepare_at,
     next_publish,
+    prepare_wakes,
     regular_slot_window,
     slots_due,
 )
@@ -314,6 +315,7 @@ def test_morning_prepares_only_the_opening_post():
     assert due[0]["reason"] == "regular"
     later = next_prepare_at(morning, pending, [])
     assert later == baseline_slots(DAY)[1] - timedelta(minutes=30)
+    assert prepare_wakes(morning, pending, []) == [item - timedelta(minutes=30) for item in baseline_slots(DAY)[1:]]
 
 
 def test_later_regular_is_prepared_thirty_minutes_ahead():

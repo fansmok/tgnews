@@ -31,7 +31,7 @@ pipeline.py release   → publish всех PASS + общий finish → fixer=ne
 
 ## Секреты
 
-Только Cursor Dashboard Secrets или локальный `.env`: `TELEGRAM_BOT_TOKEN`, `NEWS_CHANNEL_ID`, `ADS_CHANNEL`, `PUBLISH_ALLOW` (yes/no), `PUBLISH_BACKEND` (bot/user), `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `KIE_API_KEY`, `KIE_MODEL`. В отчёты и handoff не писать.
+Только Cursor Dashboard Secrets или локальный `.env`: `TELEGRAM_BOT_TOKEN`, `NEWS_CHANNEL_ID`, `ADS_CHANNEL`, `PUBLISH_ALLOW` (yes/no), `PUBLISH_BACKEND` (bot/user), `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `KIE_API_KEY`, `KIE_MODEL`, `CURSOR_AUTOMATION_WEBHOOK_URL`, `CURSOR_AUTOMATION_WEBHOOK_TOKEN`, `QSTASH_TOKEN`. В отчёты и handoff не писать.
 
 ## Правила контента и сетки (подробно — в `shared/`)
 

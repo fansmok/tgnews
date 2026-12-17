@@ -48,8 +48,10 @@ from newsagent.schedule import (  # noqa: E402
     day_slots,
     next_prepare_at,
     next_publish,
+    prepare_wakes,
     slots_due,
 )
+from newsagent.wakes import arm_wakes  # noqa: E402
 
 HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
 DAY_PLAN = ROOT / "memory" / "day-plan.json"
@@ -178,6 +180,17 @@ def stage_day(args) -> int:
     wake = next_prepare_at(now, pending, ads)
     if wake is not None:
         extra["next_prepare_at"] = iso(wake)
+    try:
+        armed = arm_wakes(prepare_wakes(now, pending, ads))
+    except Exception as exc:  # noqa: BLE001
+        armed = {"scheduler": "failed", "detail": safe_error(exc)}
+    extra["scheduler"] = armed.get("scheduler")
+    if armed.get("wakes"):
+        extra["wakes"] = armed["wakes"]
+    if armed.get("detail"):
+        extra["scheduler_detail"] = armed["detail"]
+    if armed.get("failed"):
+        extra["wake_errors"] = armed["failed"]
     if alerts:
         extra["move_alerts"] = alerts
     if warning:
