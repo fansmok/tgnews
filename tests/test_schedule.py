@@ -7,8 +7,10 @@ from newsagent.schedule import (
     batch_slots,
     day_slots,
     delivery_mode,
+    next_prepare_at,
     next_publish,
     regular_slot_window,
+    slots_due,
 )
 from newsagent.replan import replan_pending
 
@@ -301,3 +303,62 @@ def test_occupied_slot_moves_forward():
     plan = next_publish(at(11, 10)["time"], [at(11, 0)], {at(12, 0)["time"]})
     assert plan["publish_at"] == at(12, 30)["time"]
     assert plan["reason"] == "ad_overwrite"
+
+
+def test_morning_prepares_only_the_opening_post():
+    morning = datetime(DAY.year, DAY.month, DAY.day, 8, 30, tzinfo=MSK)
+    pending = batch_slots(morning, [])
+    due = slots_due(morning, pending, [])
+    assert len(pending) == 4
+    assert [item["publish_at"] for item in due] == [datetime(DAY.year, DAY.month, DAY.day, 10, 0, tzinfo=MSK)]
+    assert due[0]["reason"] == "regular"
+    later = next_prepare_at(morning, pending, [])
+    assert later == baseline_slots(DAY)[1] - timedelta(minutes=30)
+
+
+def test_later_regular_is_prepared_thirty_minutes_ahead():
+    slots = baseline_slots(DAY)
+    occupied = {slots[0]}
+    second = slots[1]
+    early = second - timedelta(minutes=45)
+    pending = batch_slots(early, [], occupied)
+    assert all(item["publish_at"] != second for item in slots_due(early, pending, []))
+    assert next_prepare_at(early, pending, []) == second - timedelta(minutes=30)
+    ready = second - timedelta(minutes=30)
+    pending = batch_slots(ready, [], occupied)
+    assert [item["publish_at"] for item in slots_due(ready, pending, [])] == [second]
+
+
+def test_morning_leaves_a_later_ad_on_the_timetable():
+    morning = datetime(DAY.year, DAY.month, DAY.day, 8, 30, tzinfo=MSK)
+    ads = [at(15, 0)]
+    pending = batch_slots(morning, ads)
+    due = slots_due(morning, pending, ads)
+    assert [item["reason"] for item in due] == ["regular"]
+    assert due[0]["publish_at"] == datetime(DAY.year, DAY.month, DAY.day, 10, 0, tzinfo=MSK)
+    assert any(item["reason"] == "ad_overwrite" for item in pending)
+    second = next(item["publish_at"] for item in pending if item["reason"] == "regular" and item is not due[0])
+    assert next_prepare_at(morning, pending, ads) == min(second - timedelta(minutes=30), at(14, 30)["time"])
+
+
+def test_ad_overwrites_start_thirty_minutes_before_the_ad():
+    standing = set(baseline_slots(DAY))
+    ads = [at(22, 0)]
+    early = datetime(DAY.year, DAY.month, DAY.day, 18, 0, tzinfo=MSK)
+    pending = batch_slots(early, ads, standing)
+    assert slots_due(early, pending, ads) == []
+    assert next_prepare_at(early, pending, ads) == datetime(DAY.year, DAY.month, DAY.day, 21, 30, tzinfo=MSK)
+    hot = datetime(DAY.year, DAY.month, DAY.day, 21, 30, tzinfo=MSK)
+    pending = batch_slots(hot, ads, standing)
+    assert [item["publish_at"].strftime("%H:%M") for item in slots_due(hot, pending, ads)] == ["23:00", "23:30"]
+
+
+def test_broadcast_breaks_start_with_the_ad():
+    standing = set(baseline_slots(DAY))
+    ads = [at(21, 40, kind="broadcast")]
+    early = datetime(DAY.year, DAY.month, DAY.day, 21, 0, tzinfo=MSK)
+    pending = batch_slots(early, ads, standing)
+    assert slots_due(early, pending, ads) == []
+    hot = datetime(DAY.year, DAY.month, DAY.day, 21, 10, tzinfo=MSK)
+    pending = batch_slots(hot, ads, standing)
+    assert [item["publish_at"].strftime("%H:%M") for item in slots_due(hot, pending, ads)] == ["21:55", "22:10", "23:10"]

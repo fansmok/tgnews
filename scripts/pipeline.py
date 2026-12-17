@@ -7,7 +7,7 @@
   produce  текст/emoji/голос/caption и фото/карточка/ревью параллельно.
   rework   повтор после REWORK критика: --target fn-copy | fn-design.
   publish  validate --require-critic + publish.
-  prepare  все слоты из day одним вызовом: open_post + scout + produce + авто-rework машинного FAIL.
+  prepare  слоты из day, которым пора: open_post + scout + produce + авто-rework машинного FAIL.
   release  publish всех слотов с PASS критика + общий finish на пачку.
             Дубль и отказ критика не оставляют минуту пустой: другая новость, до 5 замен.
   replace  сюжет не вышел: он больше не берётся, на ту же минуту готовится другой.
@@ -41,7 +41,15 @@ from newsagent.flux import non_retryable_error  # noqa: E402
 from newsagent.memory import canonical_url, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
 from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
-from newsagent.schedule import BATCH_FROM, DAILY_REGULAR_POSTS, batch_slots, day_slots, next_publish  # noqa: E402
+from newsagent.schedule import (  # noqa: E402
+    BATCH_FROM,
+    DAILY_REGULAR_POSTS,
+    batch_slots,
+    day_slots,
+    next_prepare_at,
+    next_publish,
+    slots_due,
+)
 
 HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
 DAY_PLAN = ROOT / "memory" / "day-plan.json"
@@ -125,7 +133,7 @@ def _move_blocked(ads: list, reader: str) -> list[dict]:
 
 
 def stage_day(args) -> int:
-    """Один список всех постов, которые ещё надо поставить сегодня."""
+    """Расписание дня и только те посты, которые пора заготавливать сейчас."""
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "doctor.py")], cwd=str(ROOT), capture_output=True, text=True
     )
@@ -158,11 +166,18 @@ def stage_day(args) -> int:
     moved = _move_blocked(ads, ads_payload.get("reader") or "")
     alerts = [move for move in moved if move.get("status") != "moved"]
     now = now_msk()
-    slots = [
-        {"publish_at": iso(item["publish_at"]), "reason": item["reason"]}
-        for item in batch_slots(now, ads, occupied_slots(conn))
-    ]
-    extra = {"moved": moved}
+    pending = batch_slots(now, ads, occupied_slots(conn))
+    due = slots_due(now, pending, ads)
+
+    def pack(items: list[dict]) -> list[dict]:
+        return [{"publish_at": iso(item["publish_at"]), "reason": item["reason"]} for item in items]
+
+    timetable = pack(pending)
+    slots = pack(due)
+    extra = {"moved": moved, "timetable": timetable}
+    wake = next_prepare_at(now, pending, ads)
+    if wake is not None:
+        extra["next_prepare_at"] = iso(wake)
     if alerts:
         extra["move_alerts"] = alerts
     if warning:
@@ -178,7 +193,10 @@ def stage_day(args) -> int:
         extra["overwrites"] = sum(1 for _moment, reason in planned if reason != "regular")
         if extra["regulars"] < DAILY_REGULAR_POSTS:
             extra["grid_warning"] = f"обычных постов {extra['regulars']} из {DAILY_REGULAR_POSTS}"
-    write_json(DAY_PLAN, {"date": now.date().isoformat(), "slots": slots, "prepared": []})
+    write_json(
+        DAY_PLAN,
+        {"date": now.date().isoformat(), "timetable": timetable, "slots": slots, "prepared": []},
+    )
     if not slots:
         plan = next_publish(now, ads, occupied_slots(conn)) or {}
         return emit(
@@ -726,7 +744,7 @@ def _keep_rhythm(items: list[dict]) -> list[str]:
 
 
 def stage_prepare(args) -> int:
-    """Все слоты дня до критика одним вызовом: open_post + scout по очереди, produce параллельно."""
+    """Слоты, которым пора, до критика одним вызовом: open_post + scout по очереди, produce параллельно."""
     plan = _read_plan()
     slots = plan.get("slots") or []
     if args.skip_regular:

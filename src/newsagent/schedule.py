@@ -15,6 +15,10 @@ OPENING_FLOOR = time(8, 0)
 REGULAR_LEAD = timedelta(minutes=45)
 OVERWRITE_LEAD = timedelta(minutes=70)
 BROADCAST_LEAD = timedelta(minutes=25)
+# За сколько до выхода заготавливать пост. Утренний прогон берёт только первый
+# обычный пост, даже если до него больше этого запаса. Перебития стартуют,
+# когда до начала рекламы осталось столько же.
+PREPARE_LEAD = timedelta(minutes=30)
 SCHEDULE_BUFFER = timedelta(seconds=20)
 LATE_GRACE = timedelta(seconds=180)
 # Прошедшая минута перебития не добирается. Раньше окно было 20 минут, и каждый
@@ -26,7 +30,8 @@ OVERWRITE_MERGE = timedelta(minutes=15)
 REGULAR_STEP = timedelta(minutes=5)
 DAILY_REGULAR_POSTS = 4
 # Первый пост — ровно в 10:00. Остальные три окна: минута внутри окна стабильна на дату.
-# Утро готовит все сразу и ставит отложку.
+# Утро записывает расписание и заготавливает только первый пост.
+# Остальные обычные — за PREPARE_LEAD до выхода, перебития — за PREPARE_LEAD до рекламы.
 POST_BANDS: tuple[tuple[int, int, int, int], ...] = (
     (9, 30, 10, 30),
     (13, 30, 14, 30),
@@ -418,6 +423,88 @@ def batch_slots(
             continue
         pending.append({"publish_at": key, "reason": reason})
     return pending
+
+
+def _opener_moment(now: datetime, ads: list) -> datetime | None:
+    """Первый обычный пост сегодня. До 8:00 его ещё не заготавливают."""
+    now = now.astimezone(MSK)
+    if now.timetz().replace(tzinfo=None) < BATCH_FROM:
+        return None
+    for moment, reason in day_slots(now.date(), ads):
+        if reason == "regular":
+            return moment.astimezone(MSK).replace(microsecond=0)
+    return None
+
+
+def _owning_ad(moment: datetime, ads_norm: list[dict]) -> dict | None:
+    """Реклама, чьё перебитие ближе всего к этой минуте."""
+    moment = moment.astimezone(MSK).replace(second=0, microsecond=0)
+    best: dict | None = None
+    best_delta: timedelta | None = None
+    for ad in ads_norm:
+        for slot, _reason in overwrite_slots(ad):
+            delta = abs(slot.replace(second=0, microsecond=0) - moment)
+            if best_delta is None or delta < best_delta:
+                best = ad
+                best_delta = delta
+    if best is None or best_delta is None or best_delta > timedelta(minutes=90):
+        return None
+    return best
+
+
+def slots_due(now: datetime, pending: list[dict], ads: list) -> list[dict]:
+    """Какие слоты из уже составленного расписания готовить в этом прогоне.
+
+    Утро (с 8:00) берёт только первый обычный пост. Следующие обычные — когда до
+    выхода осталось не больше PREPARE_LEAD. Перебития — когда до рекламы осталось
+    не больше PREPARE_LEAD, либо когда до самой минуты перебития уже столько же.
+    """
+    now = now.astimezone(MSK)
+    ads_norm = _normalize_ads(ads)
+    opener = _opener_moment(now, ads)
+    due: list[dict] = []
+    seen: set[datetime] = set()
+    for item in pending:
+        moment = item["publish_at"].astimezone(MSK).replace(microsecond=0)
+        if moment in seen:
+            continue
+        reason = item["reason"]
+        take = moment - now <= PREPARE_LEAD
+        if not take and reason == "regular" and opener is not None and moment == opener:
+            take = True
+        if not take and reason != "regular":
+            owner = _owning_ad(moment, ads_norm)
+            if owner is not None and now >= owner["time"] - PREPARE_LEAD:
+                take = True
+        if take:
+            seen.add(moment)
+            due.append(item)
+    return due
+
+
+def next_prepare_at(now: datetime, pending: list[dict], ads: list) -> datetime | None:
+    """Когда в следующий раз пора заготавливать ещё не взятый слот."""
+    now = now.astimezone(MSK)
+    ads_norm = _normalize_ads(ads)
+    opener = _opener_moment(now, ads)
+    wakes: list[datetime] = []
+    for item in pending:
+        moment = item["publish_at"].astimezone(MSK).replace(microsecond=0)
+        options = [moment - PREPARE_LEAD]
+        if item["reason"] == "regular" and opener is not None and moment == opener:
+            options.append(datetime.combine(moment.date(), BATCH_FROM, tzinfo=MSK))
+        elif item["reason"] != "regular":
+            owner = _owning_ad(moment, ads_norm)
+            if owner is not None:
+                options.append(owner["time"].astimezone(MSK) - PREPARE_LEAD)
+        wake = min(options)
+        if wake > now:
+            wakes.append(wake)
+    if wakes:
+        return min(wakes)
+    if now.timetz().replace(tzinfo=None) < BATCH_FROM:
+        return datetime.combine(now.date(), BATCH_FROM, tzinfo=MSK)
+    return None
 
 
 def next_publish(
