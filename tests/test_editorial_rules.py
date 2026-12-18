@@ -13,6 +13,7 @@ def test_transfer_needs_a_whole_word():
     assert detect_action("The ideal design for a back four") == "news"
     assert detect_action("Кейн перейдёт в «Барселону»") == "transfer"
     assert detect_action("Liverpool sign Araujo") == "transfer"
+    assert detect_action("«Бавария» готова продать Карла за 60 млн евро") == "transfer"
 
 
 def test_card_says_news_when_transfer_is_doubtful():

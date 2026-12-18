@@ -8,7 +8,9 @@ from newsagent.copytext import (
     engagement_line,
     keep_summary_fact,
     list_teaser_without_names,
+    quote_off_plot,
     repeats_quote,
+    value_update_without_amount,
 )
 
 
@@ -141,6 +143,87 @@ def test_list_teaser_without_names_catches_la_liga_infographic():
         ["При подсчёте учитывается только 1 игрок от каждого клуба."],
         "Самые дорогие трансферы в истории клубов, которые играли в Ла Лиге.\n(В учет идёт только 1 игрок от каждого клуба)",
     )
+
+
+def test_a_quote_about_another_plot_is_dropped_whoever_speaks():
+    party = "Рождественская вечеринка «Баварии» прошла в напряжённой обстановке"
+    party_body = ["Мусиала и Олисе покинули командное мероприятие уже через 68 минут."]
+    assert quote_off_plot(party, party_body, {"text": "Моя реабилитация проходит очень хорошо!", "author": "Кейн"})
+    assert quote_off_plot(
+        "Мусиала пропустит матч с «Интером» из-за повреждения бедра",
+        ["Полузащитник «Баварии» выбыл на три недели."],
+        {"text": "Я уже обо всём договорился с новым клубом", "author": "Лаутаро"},
+    )
+    assert not quote_off_plot(
+        "Кейн рассказал, как идёт восстановление",
+        ["Нападающий «Баварии» доволен прогрессом."],
+        {"text": "Моя реабилитация проходит очень хорошо!", "author": "Кейн"},
+    )
+    assert not quote_off_plot(party, party_body, {"text": "Вечер вышел тяжёлым", "author": "Компани"})
+    assert not quote_off_plot(
+        "«Атлетико» обыграл «Севилью» в домашнем матче",
+        ["Победу принёс гол Гризманна."],
+        {"text": "Мы были сильнее в единоборствах", "author": "Симеоне"},
+    )
+
+
+def test_a_figure_story_without_a_figure_is_empty():
+    assert value_update_without_amount(
+        "Transfermarkt обновил рыночные стоимости игроков АПЛ",
+        ["Новую оценку получил защитник «Манчестер Сити» Абдукодир Хусанов."],
+    )
+    assert value_update_without_amount(
+        "Бомбардиры Серии A: таблица после 15 тура",
+        ["Лидером гонки стал Лаутаро Мартинес."],
+    )
+    assert value_update_without_amount(
+        "Сафонов установил рекорд стоимости среди россиян",
+        ["Голкипер ПСЖ обновил личную планку."],
+    )
+    assert not value_update_without_amount(
+        "Transfermarkt обновил рыночные стоимости игроков АПЛ",
+        ["Абдукодир Хусанов подорожал до 40 млн евро."],
+    )
+    assert not value_update_without_amount(
+        "Бомбардиры Серии A: таблица после 15 тура",
+        ["Лаутаро Мартинес забил 12 голов."],
+    )
+    assert not value_update_without_amount(
+        "«Наполи» объявило нового главного тренера",
+        ["Конте возглавит команду со следующего сезона."],
+    )
+
+
+def test_off_plot_quote_is_dropped_before_publish():
+    copy = _write_copy().normalize(
+        {
+            "title": "Рождественская вечеринка «Баварии» прошла в напряжённой обстановке",
+            "paragraphs": ["Мусиала и Олисе покинули командное мероприятие уже через 68 минут."],
+            "bold_spans": ["68"],
+            "quote_text": "Моя реабилитация проходит очень хорошо!",
+            "quote_author": "Кейн",
+        },
+        "source",
+    )
+    assert copy["quote"] is None
+    assert "68" in copy["paragraphs"][0]
+
+
+def test_copy_prompt_keeps_a_figure_from_the_value_board():
+    text = _write_copy().prompt(
+        {
+            "title": "Transfermarkt обновил рыночные стоимости игроков АПЛ",
+            "summary": "",
+            "url": "https://t.me/src/1",
+            "visual": "infographic",
+        },
+        "Transfermarkt обновил рыночные стоимости",
+        "policy",
+        kind={"facts": ["Хусанов — 40 млн евро"], "numbers": ["40", "25", "18"]},
+    )
+    assert "40 млн евро" in text
+    assert "хотя бы одна цифра" in text
+    assert "один сюжет" in text
 
 
 def test_list_teaser_allows_injury_list_with_surnames():

@@ -340,6 +340,72 @@ def test_same_fact_without_a_club_is_still_a_duplicate(tmp_path):
     assert is_duplicate(conn, pair) == (True, "player")
 
 
+def test_same_player_and_club_is_one_story_in_any_wording(tmp_path):
+    conn = connect(tmp_path / "news.db")
+    remember_story(
+        conn,
+        {
+            "url": "https://t.me/sportsru/910",
+            "title": "«Арсенал» готовит предложение по Мартину Зубарменди",
+            "summary": "Лондонцы изучают полузащитника «Реала Сосьедад»",
+            "event_key": "2026-12-17|transfer|arsenal",
+            "action": "transfer",
+            "clubs": ["arsenal"],
+        },
+        "sent",
+    )
+    other_wording = {
+        "url": "https://t.me/championat/911",
+        "title": "«Арсенал» хочет купить Зубарменди и готов торговаться",
+        "summary": "Сумма обсуждается",
+        "event_key": "2026-12-17|news|arsenal",
+        "action": "news",
+        "clubs": ["arsenal"],
+    }
+    assert is_duplicate(conn, other_wording) == (True, "player")
+    teammate = {
+        "url": "https://t.me/championat/912",
+        "title": "«Арсенал» продлит контракт с Сакой до 2030 года",
+        "event_key": "2026-12-17|contract|arsenal",
+        "action": "contract",
+        "clubs": ["arsenal"],
+    }
+    assert is_duplicate(conn, teammate)[0] is False
+
+
+def test_karl_angles_are_one_story(tmp_path):
+    conn = connect(tmp_path / "news.db")
+    remember_story(
+        conn,
+        {
+            "url": "https://t.me/sportsru/900",
+            "title": "«Бавария» готова рассмотреть предложения по трансферу Карла",
+            "summary": "Клуб выслушает оферты по вингеру",
+            "event_key": "2026-12-17|transfer|bayern",
+            "action": "transfer",
+            "clubs": ["bayern"],
+        },
+        "sent",
+    )
+    other = {
+        "url": "https://t.me/championat/901",
+        "title": "«Бавария» готова продать Карла за 60 млн евро из-за спада в игре",
+        "summary": "Сумма отсечки — 60 млн евро",
+        "event_key": "2026-12-17|news|bayern",
+        "action": "news",
+        "clubs": ["bayern"],
+    }
+    assert is_duplicate(conn, other) == (True, "player")
+    kane = {
+        "url": "https://t.me/championat/902",
+        "title": "Харри Кейн забил за «Баварию» в матче с «Арсеналом»",
+        "event_key": "2026-12-17|result|arsenal,bayern",
+        "action": "result",
+        "clubs": ["arsenal", "bayern"],
+    }
+    assert is_duplicate(conn, kane)[0] is False
+
+
 def test_post_duplicate_matches_channel_titles():
     from newsagent.memory import post_duplicate
 
@@ -374,4 +440,8 @@ def test_post_duplicate_matches_channel_titles():
     assert post_duplicate(
         "Стоимость Матвея Сафонова выросла до 35 млн евро",
         "Transfermarkt обновил рыночные стоимости игроков Лиги 1\nГолкипер ПСЖ Матвей Сафонов увеличил стоимость до 35 млн",
+    ) == "post_players"
+    assert post_duplicate(
+        "🇩🇪 «Бавария» готова рассмотреть предложения по трансферу Карла",
+        "🇩🇪 «Бавария» готова продать Карла за 60 млн евро из-за спада в игре",
     ) == "post_topic"

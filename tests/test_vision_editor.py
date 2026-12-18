@@ -33,6 +33,16 @@ def test_heuristic_needs_both_a_caption_cue_and_a_flat_image(tmp_path):
     assert heuristic(cue, _photo(tmp_path / "photo.jpg"))["kind"] == "photo"
     portrait = {"title": "Сафонов установил рекорд стоимости", "summary": "35 млн евро", "short_post": True}
     assert heuristic(portrait, _photo(tmp_path / "portrait.jpg"))["kind"] == "photo"
+    assert heuristic(portrait, _photo(tmp_path / "portrait.jpg"))["market_board"] is False
+    board = {
+        "title": "Бомбардиры Серии A: таблица после 15 тура",
+        "summary": "Лидером гонки стал Лаутаро",
+        "short_post": True,
+    }
+    listed = heuristic(board, table)
+    assert listed["market_board"] is True
+    assert listed["kind"] == "infographic"
+    assert is_infographic(listed)
 
 
 def test_vision_verdicts_and_labels():
@@ -46,7 +56,46 @@ def test_vision_verdicts_and_labels():
     assert is_infographic(
         {"kind": "infographic", "subtype": "stats", "news_in_image": True, "graphic_ratio": 0.8}
     )
+    assert is_infographic(
+        {
+            "kind": "screenshot",
+            "subtype": "other",
+            "news_in_image": True,
+            "graphic_ratio": 0.3,
+            "market_board": True,
+            "numbers": ["40", "25", "18"],
+        }
+    )
+    assert is_infographic(
+        {
+            "kind": "photo",
+            "subtype": "other",
+            "news_in_image": True,
+            "market_board": True,
+            "graphic_ratio": 0.28,
+        }
+    )
+    assert not is_infographic(
+        {
+            "kind": "photo",
+            "subtype": "other",
+            "news_in_image": False,
+            "market_board": True,
+            "graphic_ratio": 0.2,
+        }
+    )
     assert is_infographic({"kind": "infographic", "subtype": "standings", "news_in_image": True})
+    assert is_infographic(
+        {
+            "kind": "photo",
+            "subtype": "ranking",
+            "news_in_image": True,
+            "facts": ["1. Сафонов", "2. Кордоба", "3. Агкацев", "4. Батраков", "5. Глушенков"],
+        }
+    )
+    assert not is_infographic(
+        {"kind": "photo", "subtype": "ranking", "news_in_image": True, "facts": ["Сафонов"]}
+    )
     assert label_for({"subtype": "standings"}) == "ТАБЛИЦА"
     english = {"language": "en", "texts": [{"src": "Goals", "ru": "Голы"}]}
     assert needs_translation(english)

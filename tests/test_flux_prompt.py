@@ -1,9 +1,11 @@
 from newsagent.flux import (
     FluxUnavailable,
+    MODELS,
     build_prompt,
     infographic_prompt,
     non_retryable_error,
     render_card,
+    task_payload,
     timeout_error,
 )
 
@@ -20,10 +22,12 @@ def test_prompt_uses_content_board_and_centers_the_news_photo():
     assert "Image 2 — фото события" in text
     assert "апскейл" in text.lower()
     assert "фигуру с этого фото" in text
+    assert "инфографика" in text
+    assert "водяной знак" in text
     assert "шаблон «Цитата»" in text
     assert "по-русски" in text
     assert "Картинка строго без логотипов" in text
-    assert "В верхней шапке НЕ пиши GOL88.RU" in text
+    assert "В верхней шапке не пиши GOL88.RU" in text
     assert "GOL88.RU" in text
     assert "#D4BA5B" in text
     assert "плашку-капсулу" in text
@@ -63,20 +67,42 @@ def test_prompt_picks_result_transfer_or_plain_photo():
     assert "Это не трансферная карточка" in urgent
 
 
-def test_timeout_retries_the_card_once(tmp_path, monkeypatch):
+def test_card_models_request_1k_and_the_right_image_field():
+    urls = ["https://cdn.example/board.jpg", "https://cdn.example/photo.jpg"]
+    banana3, banana21, gpt = MODELS
+    first = task_payload(banana3, urls, "постер", resolution="4K")
+    second = task_payload(banana21, urls, "постер", resolution="2K")
+    third = task_payload(gpt, urls, "постер", resolution="4K")
+    assert first["model"] == "nano-banana-3"
+    assert first["input"]["resolution"] == "1K"
+    assert first["input"]["image_input"] == urls
+    assert "input_urls" not in first["input"]
+    assert second["model"] == "nano-banana-2-1"
+    assert second["input"]["resolution"] == "2K"
+    assert second["input"]["aspect_ratio"] == "1:1"
+    assert third["model"] == "gpt-image-2-6/economy-image-to-image"
+    assert "resolution" not in third["input"]
+    assert third["input"]["input_urls"] == urls
+    assert third["input"]["output_format"] == "png"
+    assert third["input"]["aspect_ratio"] == "1:1"
+    assert "image_input" not in third["input"]
+
+
+def test_timeout_does_not_start_a_second_card(tmp_path, monkeypatch):
     calls = {"n": 0}
 
     def fake(photo, reference, prompt, dest, **_kwargs):
         calls["n"] += 1
-        if calls["n"] == 1:
-            raise FluxUnavailable("generate task timeout")
-        return {"task_id": "ok", "width": 600, "height": 600, "model": "nano-banana-2-1", "resolution": "1K"}
+        raise FluxUnavailable("generation timed out")
 
     monkeypatch.setattr("newsagent.flux._render_once", fake)
-    result = render_card(tmp_path / "photo.jpg", None, "prompt", tmp_path / "designed.jpg")
-    assert calls["n"] == 2
-    assert result["task_id"] == "ok"
-    assert timeout_error("generation timed out") is True
+    try:
+        render_card(tmp_path / "photo.jpg", None, "prompt", tmp_path / "designed.jpg")
+    except FluxUnavailable as exc:
+        assert timeout_error(str(exc))
+    else:
+        raise AssertionError("timeout must surface")
+    assert calls["n"] == 1
 
 
 def test_non_retryable_detects_billing_errors():
@@ -182,10 +208,10 @@ def test_infographic_is_redrawn_only_when_numbers_match(tmp_path, monkeypatch):
     _infographic_run(tmp_path)
     calls = {"n": 0}
 
-    def fake_render(photo, reference, prompt, dest, side):
+    def fake_render(photo, reference, prompt, dest, side, model=None):
         calls["n"] += 1
         dest.write_bytes(b"redrawn")
-        return {"task_id": "card", "model": "nano-banana", "width": side, "height": side}
+        return {"task_id": "card", "model": "nano-banana", "model_label": "Nano Banana 2.1", "width": side, "height": side}
 
     monkeypatch.setattr("newsagent.flux.render_infographic", fake_render)
     monkeypatch.setattr("newsagent.vision.numbers_of", lambda path: ["9"])

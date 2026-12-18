@@ -20,8 +20,8 @@ UNTIL_AT = re.compile(r"(?<!\w)до\s+(\d{1,2})[:.](\d{2})", re.IGNORECASE)
 # «05.12», «5/12/2026». Месяц двумя цифрами: «1.5 часа топа» — не дата.
 DATE_IN_TEXT = re.compile(r"(?<![\d.,])(\d{1,2})[./](0[1-9]|1[0-2])(?:[./](\d{2,4}))?(?![\d.,]?\d)")
 CANCEL_PHRASES = ("без рекламы", "рекламы нет", "отмена рекламы")
-# «перекрываем в 22:55», «Перекрываем в 18:30»
-COVER_AT = re.compile(r"перекрыва\w*\s+(?:в\s+)?(\d{1,2})[:.-](\d{2})", re.IGNORECASE)
+# «перекрываем в 22:55», «завтра перекрываем эту рекламу в 09:00»
+COVER_AT = re.compile(r"перекрыва\w*.{0,40}?(\d{1,2})[:.-](\d{2})", re.IGNORECASE)
 # «(топ 20 минут)», «топ 15 мин», «1.5 часа топа», «2 ч топ»
 HOLD_AFTER_TOP = re.compile(r"топ\w*\s*(\d+(?:[.,]\d+)?)\s*(мин|час|ч)", re.IGNORECASE)
 HOLD_BEFORE_TOP = re.compile(r"(\d+(?:[.,]\d+)?)\s*(мин|час|ч)\w*\.?\s+топ", re.IGNORECASE)
@@ -64,7 +64,8 @@ def _line_times(line: str) -> list[tuple[int, int]]:
     for match in TIME_INLINE.finditer(clean):
         if start and match.start() == 0:
             continue
-        if COVER_PREFIX.search(clean[: match.start()]):
+        before = clean[: match.start()]
+        if COVER_PREFIX.search(before) or re.search(r"перекрыва", before, re.IGNORECASE):
             continue
         found.append((int(match.group(1)), int(match.group(2))))
     return [(hour, minute) for hour, minute in found if hour <= 23 and minute <= 59]
@@ -89,7 +90,8 @@ def looks_like_ad_post(text: str) -> bool:
 def _target_date(lines: list[str], message_dt: datetime):
     head = " ".join(TIME_START.sub("", _clean(line)) for line in lines[:3]).lower()
     base = message_dt.astimezone(MSK).date()
-    if "завтра" in head:
+    # «сегодня ночная, до 09:00 завтра» — старт сегодня. «Завтра» само по себе сдвигает день.
+    if "завтра" in head and "сегодня" not in head:
         return base + timedelta(days=1)
     match = DATE_IN_TEXT.search(head)
     if match:

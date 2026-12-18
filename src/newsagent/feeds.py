@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import feedparser
 
 from newsagent.lexicon import classify, event_key, load_lexicon
-from newsagent.memory import canonical_url, jaccard, shared_person_count, similar, title_norm, topic_overlap
+from newsagent.memory import canonical_url, jaccard, shared_amount, shared_person_count, similar, title_norm, topic_overlap
 from newsagent.runtime import iso
 from newsagent.tg_sources import stale_reason
 
@@ -25,7 +25,7 @@ SKIP_URL = re.compile(
 VIDEO_DIGEST = re.compile(r"\b(?:видео[\s-]?дайджест|video[\s-]+digest)\b", re.IGNORECASE)
 ACTION_BONUS = {"result": 6, "transfer": 6, "injury": 5, "sack": 5, "red-card": 3, "contract": 3}
 FRESH_ACTIONS = {"result", "lineup"}
-FRESH_SECONDS = 10 * 60
+FRESH_SECONDS = 30 * 60
 NOISE_PENALTY = 12
 STAR_BONUS = 4
 COVERAGE_BONUS = 5
@@ -101,8 +101,13 @@ def build_item(
     max_age_hours: float,
     lexicon: dict,
     extra: dict | None = None,
+    stale_at: datetime | None = None,
 ) -> dict | None:
-    """Одна карточка-кандидат для RSS и Telegram. None — новость не подходит."""
+    """Одна карточка-кандидат для RSS и Telegram. None — новость не подходит.
+
+    stale_at — минута слота. Итог матча и состав проверяются к ней, а не к моменту отбора:
+    свежий в 9:00 счёт нельзя ставить на вечер.
+    """
     if not title or not link or SKIP_URL.search(link) or VIDEO_DIGEST.search(title) or VIDEO_DIGEST.search(summary):
         return None
     age = None
@@ -113,10 +118,15 @@ def build_item(
     verdict = classify(title, summary, lexicon, link)
     if not verdict["keep"]:
         return None
-    if stale_reason(f"{title}\n{summary}", age, published=published, now=now):
+    moment_age = age
+    moment_now = now
+    if published is not None and stale_at is not None:
+        moment_age = (stale_at.astimezone(timezone.utc) - published.astimezone(timezone.utc)).total_seconds() / 3600
+        moment_now = stale_at
+    if stale_reason(f"{title}\n{summary}", moment_age, published=published, now=moment_now):
         return None
     if verdict["action"] in FRESH_ACTIONS:
-        if age is None or age * 3600 > FRESH_SECONDS:
+        if moment_age is None or moment_age * 3600 > FRESH_SECONDS:
             return None
     elif age is not None and age > max_age_hours:
         return None
@@ -160,7 +170,14 @@ def build_item(
     return item
 
 
-def parse_feed(payload: bytes | str, source: dict, now: datetime, max_age_hours: float, lexicon: dict | None = None) -> list[dict]:
+def parse_feed(
+    payload: bytes | str,
+    source: dict,
+    now: datetime,
+    max_age_hours: float,
+    lexicon: dict | None = None,
+    stale_at: datetime | None = None,
+) -> list[dict]:
     lexicon = lexicon or load_lexicon()
     parsed = feedparser.parse(payload)
     items: list[dict] = []
@@ -175,6 +192,7 @@ def parse_feed(payload: bytes | str, source: dict, now: datetime, max_age_hours:
             now=now,
             max_age_hours=max_age_hours,
             lexicon=lexicon,
+            stale_at=stale_at,
         )
         if item:
             items.append(item)
@@ -223,7 +241,10 @@ def same_story(left: dict, right: dict) -> bool:
     shared_stars = set(left.get("stars") or []) & set(right.get("stars") or [])
     if people >= 1 and topic_overlap(left_text, right_text):
         return True
-    if (shared_clubs or shared_stars) and left.get("action") == right.get("action") and people >= 1:
+    # Тот же человек того же клуба — один сюжет при любой формулировке.
+    if people >= 1 and (shared_clubs or shared_stars):
+        return True
+    if (shared_clubs or shared_stars) and shared_amount(left_text, right_text):
         return True
     return False
 

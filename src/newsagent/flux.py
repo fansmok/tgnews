@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -13,7 +14,20 @@ from newsagent.branding import badge_label, forbidden_badges
 
 API = "https://api.kie.ai"
 UPLOAD = "https://kieai.redpandaai.co"
-MODEL = "nano-banana-2-1"
+# Тест трёх карточек. Лишние выключаются списком KIE_MODELS или одним KIE_MODEL.
+MODELS = (
+    {"id": "nano-banana-3", "label": "Nano Banana 3", "images": "image_input", "format": "jpg"},
+    {"id": "nano-banana-2-1", "label": "Nano Banana 2.1", "images": "image_input", "format": "jpg"},
+    {
+        "id": "gpt-image-2-6/economy-image-to-image",
+        "label": "GPT Image 2.6",
+        "images": "input_urls",
+        "format": "png",
+        "resolution": False,
+    },
+)
+MODEL = MODELS[1]["id"]
+CARD_RESOLUTION = "1K"
 OUT = 600
 CARD_KIND = {
     "main": "премиальный фото-постер с коротким заголовком, шаблон «Главная карточка»",
@@ -40,8 +54,65 @@ def _key() -> str:
     return key
 
 
+def model_by_id(model_id: str) -> dict:
+    for spec in MODELS:
+        if spec["id"] == model_id or spec["label"].lower() == model_id.lower():
+            return spec
+    return {"id": model_id, "label": model_id, "images": "image_input", "format": "jpg"}
+
+
+def active_models() -> list[dict]:
+    """KIE_MODELS — несколько моделей на тест. Пусто: одна KIE_MODEL, иначе Nano Banana 2.1."""
+    raw = os.environ.get("KIE_MODELS", "").strip()
+    if raw:
+        found: list[dict] = []
+        for name in raw.split(","):
+            name = name.strip()
+            if not name:
+                continue
+            spec = model_by_id(name)
+            if spec not in found:
+                found.append(spec)
+        if found:
+            return found
+    pinned = os.environ.get("KIE_MODEL", "").strip()
+    if pinned:
+        return [model_by_id(pinned)]
+    return [MODELS[1]]
+
+
+def pick_model(key: str) -> dict:
+    catalog = active_models()
+    if len(catalog) == 1:
+        return catalog[0]
+    slot = int(hashlib.md5(key.encode()).hexdigest(), 16) % len(catalog)
+    return catalog[slot]
+
+
+def load_model(run_dir: Path, key: str = "") -> dict:
+    """Модель слота. Файл пишется один раз, чтобы подпись и карточка совпали."""
+    path = Path(run_dir) / "kie-model.json"
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data.get("id"):
+                spec = model_by_id(str(data["id"]))
+                if data.get("label"):
+                    return {**spec, "label": str(data["label"])}
+                return spec
+        except (OSError, ValueError):
+            pass
+    spec = pick_model(key or path.parent.name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"id": spec["id"], "label": spec["label"]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return spec
+
+
 def _model() -> str:
-    return os.environ.get("KIE_MODEL", "").strip() or MODEL
+    return pick_model("").get("id") or MODEL
 
 
 def _template_art(template: str, badge: str) -> str:
@@ -105,13 +176,13 @@ def build_prompt(story: dict, copy: dict, template: str, facts: dict) -> str:
         f"Нужная картинка: {kind}.",
         f"Смысл карточки должен совпадать с заголовком ниже. Не добавляй визуальные намёки на другой тип события (трансферные стрелки, табло счёта, кавычки), если этого нет в заданном шаблоне.",
         "Никаких логотипов: ни эмблем FC, ни эмблем клубов, ни значков СМИ. Картинка строго без логотипов.",
-        "Image 2 — фото события. Сделай апскейл. Выведи в центр кадра фигуру с этого фото. Сохрани лицо, форму и реальный момент. Не подменяй человека и не рисуй второго героя.",
+        "Image 2 — фото события. Сохрани этот кадр: лицо, форму, трофей и реальный момент. Сделай апскейл и поправь свет, фигуру с этого фото не подменяй и второго героя не рисуй.",
         "Визуальная подача: премиальный постер спортивной трансляции в палитре #0B5D28 (глубокий зелёный), #133F27 (тёмная плашка), #0B0B0D (чёрный) и #FFD100 (яркое золото). Деликатный золотисто-изумрудный контровой свет по контуру фигуры, мягкое боке прожекторов, тонкая золотая рамка с угловыми акцентами.",
         f"Композиция шаблона: {art}",
         f"Бейдж строго один и только с текстом «{badge}». Другие бейджи с контент-борда запрещены, в том числе {banned}.",
         "Собери одну квадратную карточку 1:1.",
         "Весь текст карточки только по-русски и дословно. Ничего не переводи и не перефразируй. Шрифт плотный геометрический гротеск как Montserrat ExtraBold, идеальная резкость букв без искажений.",
-        "В верхней шапке НЕ пиши GOL88.RU и не ставь никаких плашек — верх оставь абсолютно чистым.",
+        "В верхней шапке не пиши GOL88.RU и не добавляй новую плашку. Плашки, цифры и схему, которые уже есть на исходном фото, оставь.",
         "Ссылка на бренд: в нижней части карточки по центру размести аккуратную компактную тёмную плашку-капсулу с надписью «GOL88.RU»: Montserrat Bold, цвет #D4BA5B. Нигде больше GOL88.RU не дублируй.",
         "Не пиши просмотры, дату и время.",
         f"Заголовок дословно: {headline}",
@@ -131,6 +202,11 @@ def build_prompt(story: dict, copy: dict, template: str, facts: dict) -> str:
         lines.append("Цитату, счёт и сумму не придумывай.")
     if template != "transfer":
         lines.append("Это не трансферная карточка: не ставь бейдж «ТРАНСФЕР», стрелки обмена и HUD-рамку перехода.")
+    lines.append(
+        "Если на исходном фото уже есть инфографика, список, плашка, цифры или схема, композиция портрета отменяется. "
+        "Оставь фото и эту графику, переложи их в стиль канала, факты, числа и имена сохрани дословно. "
+        "Голым портретом такую графику не заменяй. Убери водяной знак, логотип, юзернейм и плашку чужого канала."
+    )
     return "\n".join(lines)
 
 
@@ -158,20 +234,39 @@ def upload_image(path: Path) -> str:
     return str(url)
 
 
-def _create_task(image_urls: list[str], prompt: str, aspect_ratio: str = "1:1", resolution: str = "1K") -> str:
+def task_payload(
+    spec: dict,
+    image_urls: list[str],
+    prompt: str,
+    aspect_ratio: str = "1:1",
+    resolution: str = CARD_RESOLUTION,
+) -> dict:
+    """Карточки Nano Banana запрашиваются в 1K. Economy у GPT Image 2.6 и так только 1K, поле resolution ей не передаём."""
+    payload = {
+        "prompt": prompt[:20000],
+        spec["images"]: image_urls,
+        "aspect_ratio": aspect_ratio,
+        "output_format": spec.get("format") or "jpg",
+    }
+    if spec.get("resolution", True):
+        if spec["id"] != MODEL or resolution not in {"1K", "2K", "4K"}:
+            resolution = CARD_RESOLUTION
+        payload["resolution"] = resolution
+    return {"model": spec["id"], "input": payload}
+
+
+def _create_task(
+    image_urls: list[str],
+    prompt: str,
+    aspect_ratio: str = "1:1",
+    resolution: str = CARD_RESOLUTION,
+    model: dict | None = None,
+) -> str:
+    spec = model or pick_model(prompt[:80])
     response = httpx.post(
         f"{API}/api/v1/jobs/createTask",
         headers={**_auth(), "Content-Type": "application/json"},
-        json={
-            "model": _model(),
-            "input": {
-                "prompt": prompt[:20000],
-                "image_input": image_urls,
-                "aspect_ratio": aspect_ratio,
-                "resolution": resolution,
-                "output_format": "jpg",
-            },
-        },
+        json=task_payload(spec, image_urls, prompt, aspect_ratio, resolution),
         timeout=60,
     )
     response.raise_for_status()
@@ -275,12 +370,14 @@ def _render_once(
     dest: Path,
     wait_timeout: float = ATTEMPT_WAIT,
     size: int = OUT,
+    model: dict | None = None,
 ) -> dict:
+    spec = model or pick_model(str(photo))
     urls = []
     if reference is not None:
         urls.append(upload_reference_cached(reference))
     urls.append(upload_image(photo))
-    task_id = _create_task(urls, prompt)
+    task_id = _create_task(urls, prompt, model=spec)
     result_url = _wait(task_id, timeout=wait_timeout)
     response = httpx.get(result_url, timeout=60, follow_redirects=True)
     response.raise_for_status()
@@ -291,7 +388,14 @@ def _render_once(
     dest.parent.mkdir(parents=True, exist_ok=True)
     fitted.save(dest, quality=92, subsampling=0)
     raw.unlink(missing_ok=True)
-    return {"task_id": task_id, "width": size, "height": size, "model": _model(), "resolution": "1K"}
+    return {
+        "task_id": task_id,
+        "width": size,
+        "height": size,
+        "model": spec["id"],
+        "model_label": spec["label"],
+        "resolution": CARD_RESOLUTION,
+    }
 
 
 def infographic_prompt(kind: dict, headline: str) -> str:
@@ -318,12 +422,19 @@ def infographic_prompt(kind: dict, headline: str) -> str:
     return "\n".join(lines)
 
 
-def render_infographic(photo: Path, reference: Path, prompt: str, dest: Path, side: int) -> dict:
+def render_infographic(
+    photo: Path,
+    reference: Path,
+    prompt: str,
+    dest: Path,
+    side: int,
+    model: dict | None = None,
+) -> dict:
     """Одна перерисовка инфографики. Повтор при обрыве сети, не при неверных цифрах."""
     error: Exception | None = None
     for attempt in range(2):
         try:
-            return _render_once(photo, reference, prompt, dest, size=side)
+            return _render_once(photo, reference, prompt, dest, size=side, model=model)
         except Exception as exc:  # noqa: BLE001
             error = exc
             if non_retryable_error(str(exc)):
@@ -380,13 +491,19 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
         if remaining < 30:
             break
         try:
-            task_id = _create_task([upload_image(photo)], prompt, aspect_ratio=aspect, resolution=TRANSLATE_RESOLUTION)
+            task_id = _create_task(
+                [upload_image(photo)],
+                prompt,
+                aspect_ratio=aspect,
+                resolution=TRANSLATE_RESOLUTION,
+                model=model_by_id(MODEL),
+            )
             result_url = _wait(task_id, timeout=min(ATTEMPT_WAIT * 1.5, remaining))
             response = httpx.get(result_url, timeout=60, follow_redirects=True)
             response.raise_for_status()
             dest.parent.mkdir(parents=True, exist_ok=True)
             Image.open(io.BytesIO(response.content)).convert("RGB").save(dest, quality=94, subsampling=0)
-            return {"task_id": task_id, "model": _model(), "aspect_ratio": aspect, "resolution": TRANSLATE_RESOLUTION}
+            return {"task_id": task_id, "model": MODEL, "aspect_ratio": aspect, "resolution": TRANSLATE_RESOLUTION}
         except Exception as exc:  # noqa: BLE001
             error = exc
             if non_retryable_error(str(exc)):
@@ -396,8 +513,18 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
     raise error or FluxUnavailable("translation budget exhausted")
 
 
-def render_card(photo: Path, reference: Path | None, prompt: str, dest: Path, budget: float = RENDER_BUDGET) -> dict:
-    """До 4 попыток Nano Banana в общем бюджете времени. Не уложились — исключение, карточка не публикуется."""
+def render_card(
+    photo: Path,
+    reference: Path | None,
+    prompt: str,
+    dest: Path,
+    budget: float = RENDER_BUDGET,
+    model: dict | None = None,
+) -> dict:
+    """Одна задача на карточку. Таймаут не открывает вторую: первая на Kie может ещё дорисоваться.
+
+    Повтор — только если задача не создалась или модель сама вернула ошибку, не больше трёх раз.
+    """
     deadline = time.monotonic() + budget
     error: Exception | None = None
     for attempt in range(4):
@@ -405,10 +532,10 @@ def render_card(photo: Path, reference: Path | None, prompt: str, dest: Path, bu
         if remaining < 20:
             break
         try:
-            return _render_once(photo, reference, prompt, dest, wait_timeout=min(ATTEMPT_WAIT, remaining))
+            return _render_once(photo, reference, prompt, dest, wait_timeout=remaining, model=model)
         except Exception as exc:  # noqa: BLE001
             error = exc
-            if non_retryable_error(str(exc)):
+            if non_retryable_error(str(exc)) or timeout_error(str(exc)):
                 raise exc
             if attempt < 3:
                 time.sleep(5)

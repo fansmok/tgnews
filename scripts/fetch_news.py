@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.channels import fetch_public_posts  # noqa: E402
 from newsagent.feeds import apply_views, dedupe_batch, parse_feed  # noqa: E402
 from newsagent.lexicon import load_lexicon  # noqa: E402
-from newsagent.runtime import load_dotenv, now_msk, repo_root, write_json  # noqa: E402
+from newsagent.runtime import load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.telegram_news import channel_items  # noqa: E402
 
 CACHE_TTL = 10 * 60
@@ -126,18 +126,25 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
     return posts, errors
 
 
-def collect(sources: dict, payloads: dict[str, bytes], posts: dict[str, list[dict]], now, max_age: float) -> list[dict]:
+def collect(
+    sources: dict,
+    payloads: dict[str, bytes],
+    posts: dict[str, list[dict]],
+    now,
+    max_age: float,
+    stale_at: datetime | None = None,
+) -> list[dict]:
     items: list[dict] = []
     lexicon = load_lexicon()
     for source in active_feeds(sources):
         payload = payloads.get(source["id"])
         if payload:
-            items.extend(parse_feed(payload, {**source, "kind": "rss"}, now, max_age, lexicon=lexicon))
+            items.extend(parse_feed(payload, {**source, "kind": "rss"}, now, max_age, lexicon=lexicon, stale_at=stale_at))
     for channel in enabled(sources.get("telegram_channels") or []):
         rows = posts.get(channel["id"])
         if rows:
             source = {**channel, "kind": "telegram", "lang": "ru"}
-            items.extend(channel_items(rows, source, now, max_age, lexicon))
+            items.extend(channel_items(rows, source, now, max_age, lexicon, stale_at=stale_at))
     return apply_views(items)
 
 
@@ -151,6 +158,12 @@ def main() -> int:
         run_dir = repo_root() / run_dir
     sources = json.loads((repo_root() / "shared" / "sources.json").read_text(encoding="utf-8"))
     now = now_msk()
+    stale_at = now
+    plan_path = run_dir / "slot-plan.json"
+    if plan_path.exists():
+        raw = read_json(plan_path).get("publish_at")
+        if raw:
+            stale_at = parse_iso(raw)
     if active_feeds(sources):
         with ThreadPoolExecutor(max_workers=2) as pool:
             rss_future = pool.submit(fetch_payloads, sources)
@@ -162,12 +175,12 @@ def main() -> int:
         posts, tg_errors = fetch_channels(sources)
     errors = rss_errors + tg_errors
     fresh_window = float(sources["max_age_hours"])
-    fresh = dedupe_batch(collect(sources, payloads, posts, now, fresh_window))
+    fresh = dedupe_batch(collect(sources, payloads, posts, now, fresh_window, stale_at))
     if len(fresh) < int(sources.get("min_candidates", 1)):
         fresh_window = float(sources["expand_age_hours"])
-        fresh = dedupe_batch(collect(sources, payloads, posts, now, fresh_window))
+        fresh = dedupe_batch(collect(sources, payloads, posts, now, fresh_window, stale_at))
     deeper_window = max(fresh_window, float(sources.get("deeper_age_hours") or sources["expand_age_hours"]))
-    wider = dedupe_batch(collect(sources, payloads, posts, now, deeper_window))
+    wider = dedupe_batch(collect(sources, payloads, posts, now, deeper_window, stale_at))
     items = stack_candidates(
         fresh,
         wider,

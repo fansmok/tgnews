@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from bs4 import BeautifulSoup
 
-from newsagent.copytext import strip_emoji, list_teaser_without_names
+from newsagent.copytext import is_channel_plug, list_teaser_without_names, strip_emoji
 from newsagent.lexicon import classify, event_key, find_ids, load_lexicon
 from newsagent.memory import jaccard, person_skeletons, title_norm, _same_person
 from newsagent.runtime import iso, parse_iso, read_json, repo_root, write_json
@@ -29,15 +29,14 @@ AD_LINE = re.compile(
     r"(?<!\w)(?:кф|кэфф?|экспресс\w*|ставк\w*|став(?:ь|ьте|им|лю)|букмекер\w*|фрибет\w*|промокод\w*"
     r"|казино|депозит\w*|разда(?:м|ю|ём|ем)|vip|вип|erid|реклама|в лс|пиши(?:те)? мне|переходи(?:те)?"
     r"|жми(?:те)?|вас упомянул\w*|забрать\s+(?:деньги|этот|экспресс|бонус|приз)\w*"
-    r"|1\s*win|1вин|поставить\s+на)(?!\w)",
+        r"|1\s*win|1вин|winline|фонбет|1xbet|1хбет|поставить\s+на)(?!\w)",
     re.IGNORECASE,
 )
-SIGNATURE_LINE = re.compile(r"^[\s|]*(?:наши каналы|мы в max|подпис\w*|ссылка:?\s*$)", re.IGNORECASE)
 URL_LINE = re.compile(r"^\s*(?:https?://|t\.me/)\S+\s*$", re.IGNORECASE)
 URL_ANY = re.compile(r"https?://|t\.me/", re.IGNORECASE)
 DASH_LINE = re.compile(r"^\s*[—–-]\s*\S")
 SCORE = re.compile(r"(?<![\d:.,])(\d{1,2})\s?:\s?(\d{1,2})(?![\d:])")
-# Уже сыгранный матч: такой текст не выпускаем ни утром, ни через час после финального свистка.
+# Уже сыгранный матч. Свежий итог можно выпустить, пока источнику не больше MOMENT_HOURS.
 FINAL_RESULT = re.compile(
     r"(?<!\w)(?:обыграл\w*|разгромил\w*|победил[аи]?|проиграл[аи]?|уступил[аи]?|сыграл[аи]? вничью"
     r"|одержал[аи]? победу|вырвал[аи]? победу|камбэк\w*|итоги тура|хет-трик\w*|оформил[аи]? дубль"
@@ -60,13 +59,29 @@ LIVE_RESULT = re.compile(
     r"|гол(?:а|у|ом|е)?)(?!\w)",
     re.IGNORECASE,
 )
-# Пост со счётом или итогом старше этого окна — уже не «в моменте».
-MOMENT_HOURS = 1.5
-# Анонс «главный матч вечера» и стартовый состав живут только пока старт ещё впереди.
-PREVIEW_MAX_HOURS = 6
+# Пост со счётом, итогом или стартовым составом старше этого окна — уже не «в моменте».
+MOMENT_HOURS = 0.5
+# Раунд плей-офф: «1/8 финала» не совпадает с голым «финал», поэтому перечислен отдельно.
+_ROUND = (
+    r"(?:1\s*/\s*(?:2|4|8|16|32)(?:\s+финал\w*)?"
+    r"|полуфинал\w*|четвертьфинал\w*|финал\w*"
+    r"|плей-офф\w*|следующ\w+\s+раунд\w*)"
+)
+# «Вышел в 1/8», «оформил выход», победа, которая оборвала серию: итог матча без счёта в тексте.
+OUTCOME = re.compile(
+    rf"(?<!\w)(?:выш(?:ел|ла|ли)\s+в\s+{_ROUND}"
+    rf"|прош(?:ёл|ел|ла|ли)\s+в\s+{_ROUND}"
+    r"|оформил[аи]?\s+выход"
+    r"|победа\s+позволил\w*"
+    r"|прерва(?:л|ла|ли|ло)\s+серию"
+    r"|сери\w+\s+из\s+\S+\s+матч\w*\s+без\s+побед)(?!\w)",
+    re.IGNORECASE,
+)
+# Анонс «главный матч вечера» и стартовый состав — то же окно, что и итог матча.
+PREVIEW_MAX_HOURS = MOMENT_HOURS
 DAY_WORD = re.compile(r"(?<!\w)(?:сегодня|сегодняшн\w*|этим вечером|завтра|завтрашн\w*)(?!\w)", re.IGNORECASE)
 MATCH_WORD = re.compile(r"(?<!\w)(?:матч\w*|игр[аеуы]|встреч\w*|победит|сыграет|против|соперник\w*)(?!\w)", re.IGNORECASE)
-PREVIEW = re.compile(
+PREVIEW_CUE = re.compile(
     r"(?<!\w)(?:готов\w*\s+к\s+главн\w+\s+матч\w*|главн\w+\s+матч\w*(?:\s+\S+){0,3}\s+вечера"
     r"|стартов\w+\s+состав\w*|начн[её]т\s+матч\w*|на\s+скамейке\s+запасн\w*)(?!\w)",
     re.IGNORECASE,
@@ -90,7 +105,7 @@ def has_score(text: str) -> bool:
 
 def match_preview(text: str) -> bool:
     """Анонс конкретного ближайшего матча: составы, «начнёт матч», главный матч вечера."""
-    return PREVIEW.search(text) is not None
+    return PREVIEW_CUE.search(text) is not None
 
 
 def stale_reason(
@@ -100,16 +115,16 @@ def stale_reason(
     published: datetime | None = None,
     now: datetime | None = None,
 ) -> str:
-    """Итог сыгранного матча не публикуем. Счёт и гол «только что» живут MOMENT_HOURS.
+    """Итог сыгранного матча и стартовый состав живут MOMENT_HOURS.
 
     Анонс матча и повтор трансляции — не новость на завтра: состав «на вечер» со вчерашнего поста
-    уже описывает сыгранный матч.
+    уже описывает сыгранный матч. Возраст считается до минуты слота, не до момента отбора.
     """
     if REPLAY.search(text):
         return "replay"
-    if FINAL_RESULT.search(text):
-        return "result"
     moment = age_hours is not None and 0 <= age_hours <= MOMENT_HOURS
+    if FINAL_RESULT.search(text) or OUTCOME.search(text):
+        return "" if moment else "result"
     scored = has_score(text)
     live = LIVE_RESULT.search(text) is not None
     if moment and (scored or live):
@@ -183,7 +198,7 @@ def clean_post(text: str, strip_lines: list[str] | None = None) -> tuple[str, st
         line
         for line in lines
         if line.lower() not in blocked
-        and not SIGNATURE_LINE.search(line)
+        and not is_channel_plug(line)
         and not URL_LINE.match(line)
         and not URL_ANY.search(line)
     ]
@@ -270,7 +285,7 @@ def story_from_message(message: dict, channel: dict, now: datetime, lexicon: dic
     verdict = classify(title, summary, lexicon, "")
     if not verdict["keep"]:
         return None, verdict["drop_reason"]
-    if verdict["action"] == "lineup" or (verdict["action"] == "result" and age > MOMENT_HOURS):
+    if verdict["action"] in {"lineup", "result"} and (age is None or age > MOMENT_HOURS):
         return None, verdict["action"]
     clubs = find_ids(title, lexicon["clubs"]) or verdict["clubs"][:2]
     day = published.astimezone(MSK).date().isoformat()

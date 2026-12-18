@@ -6,6 +6,7 @@ HTTP-вызов до unix-времени и тогда будит тот же в
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import urllib.error
@@ -16,8 +17,12 @@ from newsagent.runtime import iso, now_msk
 from newsagent.sender import safe_error
 
 QSTASH_PUBLISH = "https://qstash.upstash.io/v2/publish/"
+QSTASH_LOGS = "https://qstash.upstash.io/v2/logs?count=100"
 # Ближе этого запаса откладывать незачем: текущий прогон уже идёт.
 ARM_GAP = timedelta(seconds=30)
+# Дедуп QStash живёт 10 минут. Прогон через полчаса снова публикует ту же минуту,
+# и в срок приходит пачка одинаковых вебхуков. Уже ждущее сообщение не дублируем.
+_PENDING_STATES = {"CREATED", "ACTIVE"}
 
 
 def arm_wakes(moments: list[datetime]) -> dict:
@@ -36,9 +41,16 @@ def arm_wakes(moments: list[datetime]) -> dict:
             "wakes": planned,
             "detail": "нет QSTASH_TOKEN или вебхука Automation: следующие посты сами не проснутся",
         }
+    try:
+        waiting = _pending_stamps(qstash)
+    except Exception:
+        waiting = set()
     armed: list[str] = []
     failed: list[dict] = []
     for moment in future:
+        if _stamp(moment) in waiting:
+            armed.append(iso(moment))
+            continue
         try:
             _publish(qstash, webhook, hook_token, moment)
         except Exception as exc:  # noqa: BLE001
@@ -55,6 +67,51 @@ def arm_wakes(moments: list[datetime]) -> dict:
     if failed:
         payload["failed"] = failed
     return payload
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(now_msk().tzinfo).strftime("%Y%m%dT%H%M")
+
+
+def _body_stamp(body: object) -> str:
+    raw = body
+    if isinstance(raw, str):
+        try:
+            raw = base64.b64decode(raw)
+        except Exception:
+            raw = raw.encode("utf-8")
+    if not isinstance(raw, (bytes, bytearray)):
+        return ""
+    try:
+        payload = json.loads(raw)
+        moment = datetime.fromisoformat(str(payload.get("prepare_at") or ""))
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return ""
+    return _stamp(moment)
+
+
+def _pending_stamps(qstash: str) -> set[str]:
+    """Минуты, на которые сообщение ещё не доставлено и не отменено."""
+    request = urllib.request.Request(QSTASH_LOGS, headers={"Authorization": f"Bearer {qstash}"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        payload = json.loads(response.read().decode())
+    latest: dict[str, dict] = {}
+    for row in payload.get("events") or []:
+        message_id = str(row.get("messageId") or "")
+        if message_id and message_id not in latest:
+            latest[message_id] = row
+    now_ms = int(now_msk().timestamp() * 1000)
+    found: set[str] = set()
+    for row in latest.values():
+        if row.get("state") not in _PENDING_STATES:
+            continue
+        due = int(row.get("nextDeliveryTime") or 0)
+        if due and due < now_ms - 120_000:
+            continue
+        stamp = _body_stamp(row.get("body"))
+        if stamp:
+            found.add(stamp)
+    return found
 
 
 def _publish(qstash: str, webhook: str, hook_token: str, moment: datetime) -> None:

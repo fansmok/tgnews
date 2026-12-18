@@ -1,9 +1,27 @@
+import base64
+import json
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from newsagent.runtime import iso
 from newsagent.wakes import arm_wakes
 
 MSK = ZoneInfo("Europe/Moscow")
+
+
+class _Response:
+    def __init__(self, body: bytes, status: int = 202):
+        self.status = status
+        self._body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return self._body
 
 
 def test_missing_secrets_do_not_call_the_network(monkeypatch):
@@ -26,29 +44,54 @@ def test_each_future_minute_is_published_once(monkeypatch):
     moment = (datetime.now(MSK) + timedelta(hours=4)).replace(second=0, microsecond=0)
     seen = []
 
-    class Response:
-        status = 202
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def read(self):
-            return b"{}"
-
     def fake_open(request, timeout=0):
         seen.append(request)
-        return Response()
+        if request.get_method() == "GET":
+            return _Response(b'{"events":[]}', status=200)
+        return _Response(b"{}")
 
     monkeypatch.setattr("newsagent.wakes.urllib.request.urlopen", fake_open)
     result = arm_wakes([moment, moment])
+    posts = [item for item in seen if item.get_method() == "POST"]
     assert result["scheduler"] == "armed"
-    assert len(seen) == 1
-    request = seen[0]
+    assert len(posts) == 1
+    request = posts[0]
     assert request.get_header("Upstash-not-before") == str(int(moment.timestamp()))
     assert request.get_header("Upstash-deduplication-id") == moment.strftime("news-wake-%Y%m%dT%H%M")
     assert request.full_url == "https://qstash.upstash.io/v2/publish/https://example.test/hook"
     assert b"hook-secret" not in request.data
     assert b"qstash-secret" not in request.data
+
+
+def test_a_wake_already_waiting_is_not_published_again(monkeypatch):
+    monkeypatch.setenv("QSTASH_TOKEN", "qstash-secret")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_TOKEN", "hook-secret")
+    moment = (datetime.now(MSK) + timedelta(hours=2)).replace(second=0, microsecond=0)
+    body = base64.b64encode(json.dumps({"source": "wake", "prepare_at": iso(moment)}).encode())
+    logs = {
+        "events": [
+            {
+                "messageId": "msg-old",
+                "state": "DELIVERED",
+                "body": body.decode(),
+            },
+            {
+                "messageId": "msg-wait",
+                "state": "CREATED",
+                "nextDeliveryTime": int(moment.timestamp() * 1000),
+                "body": body.decode(),
+            },
+        ]
+    }
+    seen = []
+
+    def fake_open(request, timeout=0):
+        seen.append(request)
+        return _Response(json.dumps(logs).encode(), status=200)
+
+    monkeypatch.setattr("newsagent.wakes.urllib.request.urlopen", fake_open)
+    result = arm_wakes([moment])
+    assert result["scheduler"] == "armed"
+    assert result["armed"] == [iso(moment)]
+    assert [item.get_method() for item in seen] == ["GET"]

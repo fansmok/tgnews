@@ -94,9 +94,50 @@ _GENERIC_NAMES = {
     "официально",
     "срочно",
     "трансфер",
+    "трансфера",
     "трансферы",
     "эксклюзив",
     "transfermarkt",
+    "матч",
+    "матча",
+    "матче",
+    "матчу",
+    "матчи",
+    "кубок",
+    "кубка",
+    "кубке",
+    "кубку",
+    "финал",
+    "финала",
+    "финале",
+    "сезон",
+    "сезона",
+    "сезоне",
+    "клуб",
+    "клуба",
+    "клубе",
+    "клубу",
+    "лига",
+    "лиги",
+    "лиге",
+    "лигу",
+    "гол",
+    "гола",
+    "голе",
+    "голу",
+    "евро",
+    "счет",
+    "счета",
+    "счету",
+    "игра",
+    "игры",
+    "игре",
+    "игру",
+    "тура",
+    "туре",
+    "туру",
+    "состав",
+    "состава",
     "голкипер",
     "голкипера",
     "вингера",
@@ -138,13 +179,43 @@ def _club_skeletons() -> set[str]:
 
 def _skeleton_close(left: str, right: str) -> bool:
     short, long = (left, right) if len(left) <= len(right) else (right, left)
+    # Короткая фамилия (Кейн, Карл) совпадает только целиком: «Карл» не равен «Карлос».
     if len(short) < 4:
-        return len(short) == 2 and short == long
+        return short == long and len(short) >= 2
     return long.startswith(short) and len(long) - len(short) <= 2
 
 
 def _is_club_skeleton(skeleton: str, blocked: set[str]) -> bool:
     return any(_skeleton_close(skeleton, club) for club in blocked)
+
+
+_CLUB_HEADS: set[str] | None = None
+
+
+def _club_heads() -> set[str]:
+    """Первые четыре буквы алиаса клуба. Короткий скелет «Карл» и «Крылья» совпадает, слово — нет."""
+    global _CLUB_HEADS
+    if _CLUB_HEADS is None:
+        from newsagent.lexicon import load_lexicon
+
+        heads: set[str] = set()
+        for club in load_lexicon().get("clubs") or []:
+            for alias in club.get("aliases") or []:
+                plain = alias.replace("*", "").lower().replace("ё", "е")
+                for part in re.findall(r"[a-zа-яе]{4,}", plain):
+                    heads.add(part[:4])
+        _CLUB_HEADS = heads
+    return _CLUB_HEADS
+
+
+def _token_is_club(token: str) -> bool:
+    skeleton = consonant_skeleton(token)
+    if len(skeleton) >= 4:
+        return _is_club_skeleton(skeleton, _club_skeletons())
+    folded = token.lower().replace("ё", "е")
+    if len(folded) < 4:
+        return _is_club_skeleton(skeleton, _club_skeletons())
+    return folded[:4] in _club_heads()
 
 
 _SLUG_GLUE = {
@@ -208,13 +279,14 @@ def slug_person_skeletons(url: str) -> set[str]:
     """Фамилия из пары имя-фамилия в последнем куске URL, даже если заголовок её не содержит."""
     slug = urlsplit(url or "").path.lower().replace("ё", "е").rstrip("/").split("/")[-1]
     raw = [token for token in re.split(r"[-_]+", slug) if re.fullmatch(r"[a-z]{4,}", token)]
-    blocked = _club_skeletons()
     kept: dict[int, str] = {}
     for index, token in enumerate(raw):
         if token in _GENERIC_NAMES or token in _SLUG_GLUE:
             continue
+        if _token_is_club(token):
+            continue
         skeleton = consonant_skeleton(token)
-        if len(skeleton) < 4 or _is_club_skeleton(skeleton, blocked):
+        if len(skeleton) < 3:
             continue
         kept[index] = skeleton
     return {skeleton for index, skeleton in kept.items() if index - 1 in kept}
@@ -225,16 +297,16 @@ def _story_names(title: str, url: str) -> set[str]:
 
 
 def person_skeletons(title: str) -> set[str]:
-    blocked = _club_skeletons()
     found: set[str] = set()
     for token in _NAME.findall(title or ""):
         if token.lower().replace("ё", "е") in _GENERIC_NAMES:
             continue
         skeleton = consonant_skeleton(token)
-        short_surname = len(skeleton) == 2 and token[:1].isupper()
+        # «Карл», «Салах», «Мусиала»: три согласных. Две — «Кейн», «Дис».
+        short_surname = len(skeleton) in {2, 3} and token[:1].isupper()
         if not (len(skeleton) >= 4 or short_surname):
             continue
-        if _is_club_skeleton(skeleton, blocked):
+        if _token_is_club(token):
             continue
         found.add(skeleton)
     return found
@@ -255,19 +327,41 @@ def shared_person_count(left: str, right: str, *, left_url: str = "", right_url:
     return sum(1 for name in names if _same_person({name}, other))
 
 
-_TOPIC = re.compile(
-    r"рекорд|стоимост|отел|трансфер|контракт|травм|скамейк|состав|увол|отставк|оценк|рыночн|повтор",
-    re.IGNORECASE,
+# Один и тот же тип события, какими бы словами его ни пересказали.
+# «продать», «оферта» и «следит» — сделка. «реабилитация» и «травма» — здоровье.
+_ACTS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("deal", re.compile(r"трансфер|прода|оферт|предложен|покуп|аренда|переход(?!н)|подпиш|интересу|следит|борьб", re.I)),
+    ("body", re.compile(r"травм|поврежд|реабилитац|восстанов|выбыл", re.I)),
+    ("contract", re.compile(r"контракт|продл", re.I)),
+    ("job", re.compile(r"увол|отставк", re.I)),
+    ("value", re.compile(r"стоимост|рыночн|оценк", re.I)),
+    ("record", re.compile(r"(?<!\w)рекорд(?!\w)", re.I)),
+    ("hotel", re.compile(r"отел", re.I)),
+    ("bench", re.compile(r"скамейк|состав", re.I)),
+    ("replay", re.compile(r"повтор", re.I)),
 )
 
 
 def topic_overlap(left: str, right: str) -> bool:
-    """Общий предмет двух заголовков: рекорд, отель, контракт. Одно только имя героя сюжетом не считается."""
+    """Общий тип события, а не общее слово. Одно только имя героя сюжетом не считается."""
 
-    def stems(text: str) -> set[str]:
-        return {item.lower().replace("ё", "е") for item in _TOPIC.findall(text or "")}
+    def acts(text: str) -> set[str]:
+        return {name for name, pattern in _ACTS if pattern.search(text or "")}
 
-    return bool(stems(left) & stems(right))
+    return bool(acts(left) & acts(right))
+
+
+def shared_amount(left: str, right: str) -> bool:
+    """Общая крупная цифра: 60 млн в двух пересказах. Год и мелкий счёт не считаются."""
+
+    def amounts(text: str) -> set[str]:
+        found = set()
+        for item in re.findall(r"\d+", text or ""):
+            if len(item) >= 2 and not item.startswith(("19", "20")) and int(item) >= 10:
+                found.add(item)
+        return found
+
+    return bool(amounts(left) & amounts(right))
 
 
 def _day_clubs(event_key: str) -> tuple[str, set[str]]:
@@ -530,8 +624,12 @@ def is_duplicate(conn: sqlite3.Connection, item: dict, *, own: bool = False) -> 
             left_url=item.get("url") or "",
             right_url=previous["url"] or "",
         )
-        club_hit = bool(event_clubs & prev_clubs) or bool(set(clubs) & _post_clubs(prev_blob))
-        if people >= 2 or (people >= 1 and (club_hit or topic_overlap(blob, prev_blob))):
+        text_clubs = _post_clubs(blob)
+        prev_text_clubs = _post_clubs(prev_blob)
+        club_hit = bool(event_clubs & prev_clubs) or bool(set(clubs) & prev_text_clubs) or bool(text_clubs & prev_text_clubs)
+        same_fact = people >= 2 or (people >= 1 and (club_hit or topic_overlap(blob, prev_blob)))
+        same_number = club_hit and shared_amount(blob, prev_blob)
+        if same_fact or same_number:
             return True, "player"
     return False, ""
 
@@ -662,8 +760,11 @@ def post_duplicate(title: str, previous: str) -> str:
         return "post_players"
     if people >= 1 and topic_overlap(title or "", previous or ""):
         return "post_topic"
-    if people >= 1 and (_post_clubs(title or "") & _post_clubs(previous or "")):
+    clubs_hit = _post_clubs(title or "") & _post_clubs(previous or "")
+    if people >= 1 and clubs_hit:
         return "post_player"
+    if clubs_hit and shared_amount(title or "", previous or ""):
+        return "post_topic"
     return ""
 
 

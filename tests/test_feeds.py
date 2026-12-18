@@ -93,6 +93,31 @@ def test_stale_result_and_lineup_are_skipped_for_todays_story():
     assert "https://example.com/deal" in urls
 
 
+def test_fresh_result_is_kept_for_a_near_slot_and_dropped_for_an_evening_one():
+    now = datetime(2026, 10, 22, 9, 0, tzinfo=timezone.utc)
+    published = format_datetime(now - timedelta(minutes=10))
+    payload = f"""
+    <rss version="2.0"><channel>
+      <item>
+        <title>Como beat Man Utd 4-0</title>
+        <link>https://example.com/live-result</link>
+        <pubDate>{published}</pubDate>
+      </item>
+      <item>
+        <title>Man Utd agree a deal for a midfielder</title>
+        <link>https://example.com/deal</link>
+        <pubDate>{published}</pubDate>
+      </item>
+    </channel></rss>
+    """.encode()
+    source = {"id": "bbc", "weight": 10, "lang": "en"}
+    near = parse_feed(payload, source, now, 12, stale_at=now + timedelta(minutes=20))
+    evening = parse_feed(payload, source, now, 12, stale_at=now + timedelta(hours=3))
+    assert "https://example.com/live-result" in [item["url"] for item in near]
+    assert "https://example.com/live-result" not in [item["url"] for item in evening]
+    assert "https://example.com/deal" in [item["url"] for item in evening]
+
+
 def test_video_sportsru_and_video_digests_are_skipped():
     now = datetime(2026, 10, 23, 10, 0, tzinfo=timezone.utc)
     published = format_datetime(now - timedelta(minutes=15))

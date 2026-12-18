@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 
 from newsagent.caption import mostly_cyrillic
-from newsagent.copytext import strip_emoji
+from newsagent.copytext import is_channel_plug, strip_emoji
 from newsagent.feeds import build_item
 
 AD_MARK = re.compile(
@@ -13,7 +13,7 @@ AD_MARK = re.compile(
     re.IGNORECASE,
 )
 TAIL_LINE = re.compile(
-    r"^(?:наш канал|подпис|📲|➡️|👉|@\w+$|https?://|t\.me/|смотрите|читайте|источник|фото:|видео:)",
+    r"^(?:наш канал|наши каналы|соцсет|подпис|📲|➡️|👉|@\w+$|https?://|t\.me/|смотрите|читайте|источник|фото:|видео:)",
     re.IGNORECASE,
 )
 SIGNATURE = re.compile(r"(?:\s*[|•]\s*)?@\w{4,}\s*$")
@@ -28,7 +28,7 @@ def clean_post(text: str) -> str:
         if not line:
             continue
         plain = strip_emoji(line)
-        if not plain or TAIL_LINE.match(plain) or TAIL_LINE.match(line):
+        if not plain or TAIL_LINE.match(plain) or TAIL_LINE.match(line) or is_channel_plug(plain):
             continue
         plain = SIGNATURE.sub("", plain).strip()
         plain = re.sub(r"https?://\S+", "", plain).strip()
@@ -50,7 +50,14 @@ def headline_of(text: str) -> tuple[str, str]:
     return first.strip().rstrip(":").strip(), rest.strip()
 
 
-def post_to_item(post: dict, source: dict, now: datetime, max_age_hours: float, lexicon: dict) -> dict | None:
+def post_to_item(
+    post: dict,
+    source: dict,
+    now: datetime,
+    max_age_hours: float,
+    lexicon: dict,
+    stale_at: datetime | None = None,
+) -> dict | None:
     raw = post.get("text") or ""
     if post.get("forwarded") or AD_MARK.search(raw):
         return None
@@ -72,6 +79,7 @@ def post_to_item(post: dict, source: dict, now: datetime, max_age_hours: float, 
         now=now,
         max_age_hours=max_age_hours,
         lexicon=lexicon,
+        stale_at=stale_at,
         extra={
             "source_kind": "telegram",
             "views": int(post.get("views") or 0),
@@ -81,10 +89,17 @@ def post_to_item(post: dict, source: dict, now: datetime, max_age_hours: float, 
     )
 
 
-def channel_items(posts: list[dict], source: dict, now: datetime, max_age_hours: float, lexicon: dict) -> list[dict]:
+def channel_items(
+    posts: list[dict],
+    source: dict,
+    now: datetime,
+    max_age_hours: float,
+    lexicon: dict,
+    stale_at: datetime | None = None,
+) -> list[dict]:
     items: list[dict] = []
     for post in posts:
-        item = post_to_item(post, source, now, max_age_hours, lexicon)
+        item = post_to_item(post, source, now, max_age_hours, lexicon, stale_at=stale_at)
         if item:
             items.append(item)
     return items

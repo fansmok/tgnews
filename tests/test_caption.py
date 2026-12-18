@@ -28,6 +28,16 @@ def test_caption_uses_bold_custom_emoji_and_instagram_quote():
     assert "«Мы показали характер»" in rendered["html"]
     assert "— Пеп Гвардиола" in rendered["html"]
     assert rendered["html"].rstrip().endswith("</i>")
+    credited = render_post(
+        {
+            "title": "Холанд оформил хет-трик",
+            "paragraphs": ["Манчестер Сити обыграл Реал со счётом 4:2."],
+            "comment": "Город снова не оставил интриги.",
+            "image_credit": "Nano Banana 3",
+        }
+    )
+    assert credited["plain"].rstrip().endswith("Nano Banana 3")
+    assert credited["plain"].index("интриги") < credited["plain"].index("Nano Banana 3")
     bold = next(item for item in rendered["entities"] if item["type"] == "bold")
     assert bold["offset"] == utf16_len("⚽ ")
     assert rendered["visible_length"] <= 1000

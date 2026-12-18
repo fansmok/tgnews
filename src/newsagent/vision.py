@@ -13,7 +13,7 @@ from newsagent.gemini import GeminiUnavailable, generate_json, image_part
 INFO_CUES = re.compile(
     r"таблиц|статистик|в цифрах|цифры|рейтинг|топ-?\s?\d|лучши[ехм]|самы[ехм]|претендент|номинант|шорт-?лист|"
     r"символическ|сборная (?:тура|сезона|года)|\bxg\b|расклад|сетк[аи]|жеребь[её]вк|итоги|рекорд|бомбардир|"
-    r"ассистент|стоимост|кто (?:лучше|больше)|сравнени|инфографик|список",
+    r"ассистент|стоимост|кто (?:лучше|больше)|сравнени|инфографик|список|голосова|бюллетен",
     re.IGNORECASE,
 )
 # Эти слова значат, что новость нарисована на картинке. «Стоимость» и «рекорд» сами по себе — текст про игрока.
@@ -88,19 +88,26 @@ def heuristic(story: dict, path: Path) -> dict:
     text = f"{story.get('title') or ''}\n{story.get('summary') or ''}"
     with Image.open(path) as image:
         ratio = graphic_ratio(image)
+    from newsagent.copytext import BOARD_CAPTION
+
     cue = bool(INFO_CUES.search(text))
     structural = bool(STRUCTURAL_CUES.search(text))
+    # Любая доска с несколькими строками: таблица, рейтинг, список сумм, гонка бомбардиров.
+    # Один рекорд на портрете сюда не входит.
+    market_board = bool(BOARD_CAPTION.search(text))
     short = bool(story.get("short_post")) or len(text) <= 260
     flat = short and ratio >= 0.35
     # Брендированные фото-карточки СМИ тоже «плоские», поэтому одного цвета мало: нужна подпись-подсказка.
     # «Рекорд» и «стоимость» не делают портрет таблицей: рамка только у настоящей графики.
-    infographic = structural and short and ratio >= 0.40
+    # Список рыночных стоимостей плоский чуть слабее: на карточке есть лица, но новость — цифры.
+    infographic = short and ((structural and ratio >= 0.40) or (market_board and ratio >= 0.32))
     return {
         "engine": "heuristic",
         "kind": "infographic" if infographic else "photo",
         "news_in_image": infographic,
-        "subtype": "standings" if infographic and "таблиц" in text.lower() else ("stats" if infographic else "other"),
-        "structural": structural,
+        "subtype": "standings" if infographic and "таблиц" in text.lower() else ("ranking" if infographic and market_board else ("stats" if infographic else "other")),
+        "structural": structural or (market_board and infographic),
+        "market_board": market_board,
         "language": "unknown",
         "summary_ru": "",
         "facts": [],
@@ -121,8 +128,8 @@ def _prompt(story: dict) -> str:
 {(story.get('summary') or '')[:300]}
 
 Определи:
-- kind: photo — обычное фото людей/матча; infographic — таблица, статистика, рейтинг, список, турнирная сетка, претенденты, составы, графика с цифрами; poster — афиша/постер с крупным текстом; screenshot — скриншот текста/соцсети.
-- news_in_image: true, если суть новости передаёт сама картинка (без неё новость не понять: таблица, топ, претенденты, цифры). Для фото игрока с подписью — false.
+- kind: photo — обычное фото людей/матча; infographic — таблица, статистика, рейтинг, список, турнирная сетка, претенденты, составы, графика с цифрами, карточка Transfermarkt со списком рыночных стоимостей; poster — афиша/постер с крупным текстом; screenshot — скриншот текста/соцсети.
+- news_in_image: true, если суть новости передаёт сама картинка (без неё новость не понять: таблица, топ, претенденты, цифры, список новых рыночных стоимостей нескольких игроков). Для фото одного игрока с подписью — false. Список оценок с несколькими суммами — всегда true, даже если на карточке есть портреты.
 - subtype: standings — турнирная таблица; stats — статистика игрока/команды; ranking — топ/рейтинг; nominees — претенденты/номинанты; lineup — состав; fixtures — календарь; results — результаты; draw — жеребьёвка; comparison — сравнение; quote — цитата; other.
 - language: язык надписей на картинке (ru, en, es, it, de, fr, pt...) или none.
 - summary_ru: 1–2 предложения по-русски, что сообщает картинка. Только то, что на ней написано.
@@ -145,6 +152,7 @@ def analyze(story: dict, path: Path) -> dict:
         return {**guess, "detail": str(exc)}
     data["engine"] = model
     data["graphic_ratio"] = guess["graphic_ratio"]
+    data["market_board"] = guess.get("market_board")
     data["watermark_share"] = max(0.0, min(0.2, float(data.get("watermark_share") or 0)))
     return data
 
@@ -154,15 +162,29 @@ DATA_SUBTYPES = {"standings", "ranking", "nominees", "fixtures", "draw", "compar
 _FLAT_GRAPHIC = 0.55
 
 
+def _listed(analysis: dict) -> bool:
+    numbers = [str(item).strip() for item in (analysis.get("numbers") or []) if str(item).strip()]
+    facts = [str(item).strip() for item in (analysis.get("facts") or []) if str(item).strip()]
+    return len(numbers) >= 3 or len(facts) >= 3
+
+
 def is_infographic(analysis: dict) -> bool:
-    """Таблица, рейтинг и сетка идут в перерисовку Kie. Фото человека — обычная карточка."""
+    """Таблица, рейтинг, сетка и любой список цифр идут в перерисовку Kie. Фото человека — обычная карточка."""
     kind = analysis.get("kind")
-    if kind == "photo":
-        return False
     subtype = str(analysis.get("subtype") or "")
+    news = analysis.get("news_in_image")
     if subtype in {"quote", "lineup"}:
         return False
-    news = analysis.get("news_in_image")
+    # Доска с цифрами остаётся доской, даже если на ней портреты и модель назвала кадр фото.
+    if (analysis.get("roster") or analysis.get("market_board")) and news is True:
+        return True
+    # Бюллетень и топ с крупным портретом сбоку: новость — список, а не лицо.
+    if subtype in DATA_SUBTYPES and news is True and _listed(analysis):
+        return True
+    if kind == "photo":
+        return False
+    if _listed(analysis) and news is True and kind in {"infographic", "screenshot", "poster"}:
+        return True
     if analysis.get("structural") and kind == "infographic":
         return True
     if subtype == "stats":

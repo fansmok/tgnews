@@ -165,7 +165,8 @@ def test_critic_brief_reads_a_single_title_emoji_object(tmp_path: Path):
     assert "Клубы сюжета: man-utd, man-city" in brief
     assert "Цифры источника: 12, 9" in brief
     assert "Сити выше" in brief
-    assert "Сомнение в смысле" in brief
+    assert "сначала смысл" in brief
+    assert "из поста неясно, что случилось" in brief
 
 
 def test_replace_prepares_another_story_once(tmp_path: Path, monkeypatch):

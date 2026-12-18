@@ -10,10 +10,12 @@ from newsagent.caption import contains_ad, looks_like_audience_poll, longest_com
 from newsagent.copytext import (
     invented_persons,
     list_teaser_without_names,
+    quote_off_plot,
     reaction_missing_words,
     repeats_quote,
     restates_title,
     statement_missing_content,
+    value_update_without_amount,
 )
 from newsagent.emoji_sync import ALLOWED_PACKS
 from newsagent.reactions import has_foreign_emoji, mismatched_reaction
@@ -104,6 +106,10 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "subject", "list or ranking without player or coach names in text")
     else:
         _ok(checks, "paragraphs", str(len(paragraphs)))
+    if value_update_without_amount(title, paragraphs, (copy.get("quote") or {}).get("text") or ""):
+        _fail(checks, "figures", "новость из цифр без самой цифры")
+    else:
+        _ok(checks, "figures")
 
     quote_body = (copy.get("quote") or {}).get("text") or ""
     quote_author = (copy.get("quote") or {}).get("author") or ""
@@ -120,13 +126,12 @@ def machine_check(run_dir: Path) -> dict:
     else:
         _ok(checks, "people", "source not russian")
     published = parse_iso(story["published_at"]) if story.get("published_at") else None
-    age = story.get("age_hours")
-    stale = stale_reason(
-        rewritten,
-        age if isinstance(age, (int, float)) else None,
-        published=published,
-        now=now_msk(),
-    )
+    slot_at = parse_iso(plan["publish_at"]) if plan.get("publish_at") else now_msk()
+    ages = [float(story["age_hours"])] if isinstance(story.get("age_hours"), (int, float)) else []
+    if published is not None:
+        ages.append((slot_at - published).total_seconds() / 3600)
+    age = max(ages) if ages else None
+    stale = stale_reason(rewritten, age, published=published, now=slot_at)
     if stale:
         _fail(checks, "stale", stale)
     else:
@@ -176,7 +181,9 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "reaction", "заявление без содержания: не сказано, что заявлено")
     else:
         _ok(checks, "reaction")
-    if quote:
+    if quote and quote_off_plot(title, paragraphs, quote if isinstance(quote, dict) else None):
+        _fail(checks, "quote", "цитата не про этот сюжет")
+    elif quote:
         text = quote_text.strip()
         if not text or text[0] in "\"“”":
             _fail(checks, "quote", "quote must use guillemets at render time and have text")
@@ -279,6 +286,9 @@ def machine_check(run_dir: Path) -> dict:
             else:
                 _ok(checks, f"paragraph_emoji_{index}")
 
+    credit = ""
+    if design.get("status") == "ok" and design.get("fallback") != "source":
+        credit = str(design.get("model_label") or "")
     post = {
         "title": title,
         "paragraphs": paragraphs,
@@ -287,6 +297,7 @@ def machine_check(run_dir: Path) -> dict:
         "comment": voice.get("comment"),
         "title_emoji": raw_title_emoji,
         "paragraph_emoji": emoji.get("paragraph_emoji") or [],
+        "image_credit": credit,
     }
     rendered = render_post(post)
     expected_title = f"<b>{html_lib.escape(title)}</b>"

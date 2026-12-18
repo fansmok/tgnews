@@ -174,6 +174,38 @@ def test_machine_rejects_a_person_the_source_does_not_name(tmp_path):
     assert "Доннарумой" in report["checks"]["comment"]["detail"]
 
 
+def test_machine_rejects_an_off_plot_quote_and_a_valueless_market_update(tmp_path):
+    _ready_run(tmp_path)
+    write_json(
+        tmp_path / "copy.json",
+        {
+            "title": "Рождественская вечеринка «Баварии» прошла в напряжённой обстановке",
+            "paragraphs": ["Мусиала и Олисе покинули командное мероприятие уже через 68 минут."],
+            "bold_spans": ["68"],
+            "quote": {"text": "Моя реабилитация проходит очень хорошо!", "author": "Кейн"},
+            "source_text": "Рождественская вечеринка «Баварии» прошла в напряжённой обстановке",
+        },
+    )
+    report = machine_check(tmp_path)
+    assert report["status"] == "FAIL"
+    assert report["checks"]["quote"]["detail"] == "цитата не про этот сюжет"
+
+    _ready_run(tmp_path)
+    write_json(
+        tmp_path / "copy.json",
+        {
+            "title": "Transfermarkt обновил рыночные стоимости игроков АПЛ",
+            "paragraphs": ["Новую оценку получил защитник «Манчестер Сити» Абдукодир Хусанов."],
+            "bold_spans": ["Абдукодир Хусанов"],
+            "quote": None,
+            "source_text": "Transfermarkt обновил рыночные стоимости игроков АПЛ",
+        },
+    )
+    report = machine_check(tmp_path)
+    assert report["status"] == "FAIL"
+    assert report["checks"]["figures"]["status"] == "FAIL"
+
+
 def test_machine_rejects_list_teaser_without_names(tmp_path):
     _ready_run(tmp_path)
     write_json(

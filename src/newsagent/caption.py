@@ -4,6 +4,7 @@ import html
 import re
 from dataclasses import dataclass
 
+from newsagent.copytext import is_channel_plug
 from newsagent.reactions import split_comment
 
 AD_PATTERNS = [
@@ -21,6 +22,7 @@ AD_PATTERNS = [
     r"подписывай",
     r"читай(?:те)? также",
     r"наш канал",
+    r"^соцсет",
     r"ставки на спорт",
     r"1\s*win",
     r"1вин",
@@ -45,7 +47,7 @@ def utf16_len(text: str) -> int:
 def strip_ads(text: str) -> str:
     kept: list[str] = []
     for line in text.splitlines():
-        if AD_RE.search(line):
+        if AD_RE.search(line) or is_channel_plug(line):
             continue
         kept.append(line)
     return "\n".join(kept).strip()
@@ -136,7 +138,11 @@ def _quote_text(text: str) -> str:
 
 def render_post(post: dict) -> dict:
     title = (post.get("title") or "").strip()
-    paragraphs = [part.strip() for part in post.get("paragraphs") or [] if part and part.strip()]
+    paragraphs = []
+    for part in post.get("paragraphs") or []:
+        cleaned = strip_ads(str(part)).strip()
+        if cleaned:
+            paragraphs.append(cleaned)
     spans = [span for span in post.get("bold_spans") or [] if span]
     title_emoji = post.get("title_emoji") or None
     paragraph_emoji = post.get("paragraph_emoji") or []
@@ -232,6 +238,13 @@ def render_post(post: dict) -> dict:
             add(part["text"], [{"type": "italic"}])
         if italic:
             html_parts.append("</i>")
+
+    credit = (post.get("image_credit") or "").strip()
+    if credit:
+        add("\n\n")
+        html_parts.append("\n\n")
+        html_parts.append(html.escape(credit))
+        add(credit)
 
     plain = "".join(plain_parts)
     caption_html = "".join(html_parts)

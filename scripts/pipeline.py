@@ -37,7 +37,7 @@ from newsagent.sender import safe_error  # noqa: E402
 from newsagent.channels import normalize_messages, read_inbox  # noqa: E402
 from newsagent.design_review import extreme_design_issues  # noqa: E402
 from newsagent.difficulties import EXPECTED, collect_difficulties, report_difficulty  # noqa: E402
-from newsagent.flux import non_retryable_error  # noqa: E402
+from newsagent.flux import load_model, non_retryable_error  # noqa: E402
 from newsagent.memory import canonical_url, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
 from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
@@ -345,7 +345,13 @@ def design_chain(
     return result
 
 
+def _refresh_caption(run_dir: Path) -> None:
+    if (run_dir / "copy.json").exists() and (run_dir / "emoji.json").exists():
+        run("render_caption.py", "--run-dir", str(run_dir))
+
+
 def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
+    _refresh_caption(run_dir)
     payload: dict = {"stage": "produce"}
     if copy is not None:
         payload["copy"] = "needs_llm" if copy.get("needs_llm_copy") else ("ok" if not copy["problems"] else "issues")
@@ -418,11 +424,16 @@ def write_critic_brief(run_dir: Path) -> Path:
         f"Источник вышел: {story.get('published_at') or 'неизвестно'}, возраст {story.get('age_hours', '?')} ч",
         f"Цифры источника: {', '.join(numbers) or 'на картинке чисел нет'}",
     ]
+    if story.get("visual") == "infographic":
+        lines.append(
+            "Картинка источника — инфографика (таблица, рейтинг или список стоимостей). "
+            "На карточке канала те же строки и цифры. Портрет вместо списка — REWORK fn-design «чужая инфографика»."
+        )
     if facts:
         lines.append("Факты картинки источника, они же должны быть на готовой карточке:")
         lines.extend(f"- {item}" for item in facts[:12])
     lines += [
-        "Решение: PASS только если событие понятно, это футбольная новость и она совпадает с источником. Сомнение в смысле, в том, сыгран ли матч, и в том, новость ли это — REJECT. Сомнение в пальцах и свете карточки — PASS.",
+        "Решение: сначала смысл. Читатель источник не видел. Из заголовка, абзаца и слов на карточке должно быть ясно, что произошло, с кем и почему это новость. Обрывок, панчлайн, кличка или «он тоже за клуб» без события — не пост. Сомнение в смысле — REJECT. Факт есть в источнике или в «Фактах картинки», но в пост не попал — REWORK fn-copy «в посте не сказано, что случилось». Факта нет нигде — REJECT «из поста неясно, что случилось», не выдумывай. Совпадение заголовка с источником смысл не заменяет. Сомнение в пальцах и свете карточки — PASS.",
         "",
         "## Готовый пост",
         "",
@@ -458,6 +469,9 @@ def reject_empty_reaction(run_dir: Path, payload: dict) -> bool:
 
 def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     run_dir = resolve(run_dir_rel)
+    plan_path = run_dir / "slot-plan.json"
+    slot_key = str(read_json(plan_path).get("publish_at") or "") if plan_path.exists() else ""
+    load_model(run_dir, slot_key or run_dir.name)
     copy_ready = threading.Event()
     photo_ready = threading.Event()
     with ThreadPoolExecutor(max_workers=2) as pool:

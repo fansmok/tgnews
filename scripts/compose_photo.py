@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.branding import brand_spec, infographic_side, pick_template, pillow_footer  # noqa: E402
-from newsagent.flux import FluxUnavailable, build_prompt, infographic_prompt, non_retryable_error, render_card, render_infographic  # noqa: E402
+from newsagent.flux import FluxUnavailable, build_prompt, infographic_prompt, load_model, non_retryable_error, render_card, render_infographic  # noqa: E402
 from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.vision import is_infographic, numbers_of, same_numbers  # noqa: E402
 
@@ -99,7 +99,9 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
     kind = read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").exists() else {}
     out = run_dir / "designed.jpg"
     design_path = run_dir / "design.json"
+    spec = load_model(run_dir, str(story.get("url") or run_dir.name))
     fingerprint = hashlib.sha256((run_dir / photo["file"]).read_bytes())
+    fingerprint.update(spec["id"].encode())
     fingerprint.update(json.dumps(kind, sort_keys=True, ensure_ascii=False).encode())
     input_hash = fingerprint.hexdigest()
     if design_path.exists() and out.exists() and not force:
@@ -136,7 +138,7 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
         try:
             if not reference.exists():
                 raise FluxUnavailable("channel style reference is missing")
-            flux = render_infographic(run_dir / photo["file"], reference, prompt, out, side)
+            flux = render_infographic(run_dir / photo["file"], reference, prompt, out, side, model=spec)
             if not out.exists():
                 raise FluxUnavailable("redraw file was not saved")
             after = numbers_of(out)
@@ -153,6 +155,7 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
                 {
                     "status": "ok",
                     "engine": flux.get("model") or "infographic",
+                    "model_label": flux.get("model_label") or spec["label"],
                     "template": "infographic",
                     "file": "designed.jpg",
                     "width": side,
@@ -233,6 +236,8 @@ def main() -> int:
     fingerprint.update((run_dir / photo["file"]).read_bytes())
     if reference.exists():
         fingerprint.update(reference.read_bytes())
+    spec = load_model(run_dir, str(story.get("url") or run_dir.name))
+    fingerprint.update(spec["id"].encode())
     input_hash = fingerprint.hexdigest()
     if design_path.exists() and out.exists() and not args.force:
         previous = read_json(design_path)
@@ -256,8 +261,10 @@ def main() -> int:
             reference,
             build_prompt(story, copy, template, facts),
             out,
+            model=spec,
         )
         meta["engine"] = flux["model"]
+        meta["model_label"] = flux.get("model_label") or spec["label"]
         meta["task_id"] = flux["task_id"]
         meta["resolution"] = flux["resolution"]
     except Exception as exc:  # noqa: BLE001

@@ -25,6 +25,17 @@ def test_cancel_post_clears_the_day():
     assert select_ads([latest, earlier]) == []
 
 
+def test_tonight_ad_that_mentions_tomorrow_morning_stays_tonight():
+    text = (
+        "❗️Еще будет сегодня ночная реклама\n\n"
+        "Выход в 23:00 и топ до 09:00 утра завтрашнего дня :\n\n"
+        "Соответственно завтра перекрываем эту рекламу в 09:00 утра"
+    )
+    parsed = parse_ad_post(text, datetime(2026, 12, 16, 18, 35, tzinfo=MSK))
+    assert [item["time"] for item in parsed["items"]] == ["2026-12-16T23:00:00+03:00"]
+    assert parsed["items"][0]["cover"] == "2026-12-17T09:00:00+03:00"
+
+
 def test_tomorrow_header_uses_the_next_date():
     posted = datetime(2026, 10, 22, 18, 0, tzinfo=MSK)
     parsed = parse_ad_post("Реклама завтра\n10:30 слот\n", posted)

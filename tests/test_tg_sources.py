@@ -113,6 +113,46 @@ def test_betting_and_giveaway_posts_are_dropped_whole():
         assert clean_post(body) == ("", "ad")
 
 
+def test_every_kind_of_channel_plug_is_removed():
+    news = "Фермин протёр сиденье для Рафиньи. В «Барсе» тоже завёлся диктатор"
+    tails = [
+        "Наш канал в MAX",
+        "соцсети officialsportytv",
+        "officialsportytv",
+        "«Совспорт» в Telegram | MAX",
+        "Подписывайтесь на ТАСС / Спорт в \"Максе\"",
+        "@sportexpress",
+        "Чемпионат: Telegram | MAX",
+        "Подпишись на нас в МАХ",
+        "Все рекорды сезона – в приложении ГОЛ",
+        "YouTube | VK Видео",
+        "VK Видео",
+        "Бустани наш канал",
+        "Видео: NHL Goals/X",
+    ]
+    for tail in tails:
+        cleaned, reason = clean_post(f"{news}\n{tail}")
+        assert reason == "", tail
+        assert cleaned == news, tail
+    kept, reason = clean_post("Моуринью заявил, что Эндрик не уйдёт из «Реала» в ближайшее трансферное окно")
+    assert reason == ""
+    assert "Моуринью" in kept
+    asked, reason = clean_post("Игрок попросил подписчиков подождать с выводами о трансфере до конца недели")
+    assert reason == ""
+    assert "подписчиков" in asked
+
+
+def test_max_channel_plug_is_not_a_fact():
+    body = (
+        "Фермин протёр сиденье для Рафиньи. В «Барсе» тоже завёлся диктатор\n"
+        "Наш канал в MAX\n"
+        "соцсети officialsportytv"
+    )
+    cleaned, reason = clean_post(body)
+    assert reason == ""
+    assert cleaned == "Фермин протёр сиденье для Рафиньи. В «Барсе» тоже завёлся диктатор"
+
+
 def test_channel_signature_lines_are_removed():
     text = "«Манчестер Юнайтед» может рассмотреть продажу Бруну Фернандеша следующим летом\nКонтракт истекает в июне\nGOALTIME\nНаши каналы | Мы в Max"
     cleaned, _ = clean_post(text, ["GOALTIME"])
@@ -127,6 +167,7 @@ def test_overnight_recaps_are_stale_and_a_live_score_is_not():
     recap = "А вот и результаты остальных матчей вторника в Лиге чемпионов, сенсации игрового дня"
     club = "В руководстве «Галатасарая» оценили влияние Батракова на результаты клуба в этом сезоне"
     assert stale_reason(live, 0.4) == ""
+    assert stale_reason(live, 0.6) == "result"
     assert stale_reason(live, 8) == "result"
     assert stale_reason("Хапоэль в шоке от такого быстрого гола", 0.4) == ""
     assert stale_reason("Эхатор сразу вывел «Ювентус» вперёд", 17) == "result"
@@ -168,6 +209,17 @@ def test_live_score_stays_in_the_feed_and_overnight_recap_does_not():
 def test_scores_results_and_tonight_previews_are_stale():
     assert stale_reason("«Барсу» массово тролят после 6:1 с «Алавесом»") == "score"
     assert stale_reason("«Ливерпуль» разгромил «Вест Хэм» на «Энфилде»") == "result"
+    assert stale_reason("«Ливерпуль» разгромил «Вест Хэм» на «Энфилде»", 0.2) == ""
+    cup = "«Ливерпуль» вышел в полуфинал Кубка английской лиги\nПобеда позволила мерсисайдцам прервать серию из трех матчей без побед."
+    assert stale_reason(cup, 0.2) == ""
+    assert stale_reason(cup, 2) == "result"
+    assert stale_reason(cup) == "result"
+    real = "«Реал» вышел в 1/8 финала Кубка Испании. У Мбаппе, Джуда и Гюлера был выходной."
+    assert stale_reason(real, 0.2) == ""
+    assert stale_reason(real, 12) == "result"
+    assert stale_reason("«Реал» оформил выход в 1/8 Кубка Испании", 12) == "result"
+    assert stale_reason("«Реал» прошёл в 1/16 финала Кубка Испании", 3) == "result"
+    assert stale_reason("В 1/8 Кубка Испании «Реалу» досталась «Европа»", 12) == ""
     assert stale_reason("Если ПСЖ победит сегодня «Вильярреал», это станет 10-й победой подряд") == "today_match"
     assert stale_reason("Матч начнётся в 22:00, сбор команды в 19:30") == ""
     assert stale_reason("Арсенал — 68,2%, Сити — 18,9% по версии суперкомпьютера") == ""
@@ -179,9 +231,10 @@ def test_old_fixture_preview_and_broadcast_replay_are_not_news():
     replay = "Весь чемпионат мира начнут повторять завтра\nВ повторе — Месси и Испания"
     assert stale_reason(arsenal, 20) == "preview"
     assert stale_reason(lineup, 18) == "preview"
-    assert stale_reason(arsenal, 1) == ""
+    assert stale_reason(arsenal, 0.4) == ""
+    assert stale_reason(arsenal, 1) == "preview"
     assert stale_reason(replay, 1) == "replay"
-    # 21:00 МСК предыдущих суток, даже если до выпуска прошло меньше шести часов.
+    # 21:00 МСК предыдущих суток, даже если до выпуска прошло меньше получаса.
     evening = datetime(2026, 11, 2, 18, tzinfo=timezone.utc)
     assert stale_reason(arsenal, 4, published=evening, now=NOW) == "preview"
 

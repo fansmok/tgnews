@@ -7,7 +7,7 @@ from pathlib import Path
 from newsagent.runtime import repo_root
 
 ACTION_RULES: list[tuple[str, list[str]]] = [
-    ("transfer", ["transfer", "signing", "signs", "sign ", "deal", "трансфер", "переход", "подписал", "подпишет", "аренда", "купил", "купит"]),
+    ("transfer", ["transfer", "signing", "signs", "sign ", "deal", "трансфер", "переход", "подписал", "подпишет", "аренда", "купил", "купит", "прода"]),
     ("injury", ["injur", "травм", "поврежд", "выбыл", "limps off"]),
     ("sack", ["sack", "fired", "dismiss", "увол", "отставк"]),
     ("red-card", ["red card", "sent off", "красную карточ", "удален", "удалён"]),
