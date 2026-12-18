@@ -167,6 +167,8 @@ def test_critic_brief_reads_a_single_title_emoji_object(tmp_path: Path):
     assert "Сити выше" in brief
     assert "сначала смысл" in brief
     assert "из поста неясно, что случилось" in brief
+    assert "Итог матча решай по смыслу" in brief
+    assert "Порог итога матча: 0.5 ч." in brief
 
 
 def test_replace_prepares_another_story_once(tmp_path: Path, monkeypatch):

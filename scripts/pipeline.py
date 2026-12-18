@@ -383,6 +383,26 @@ def machine_issues(run_dir: Path) -> list[str]:
     ]
 
 
+def _slot_age_line(story: dict, run_dir: Path) -> str:
+    """Возраст источника к минуте слота: по нему критик решает, жив ли ещё итог матча."""
+    plan = read_json(run_dir / "slot-plan.json") if (run_dir / "slot-plan.json").exists() else {}
+    published = parse_iso(story["published_at"]) if story.get("published_at") else None
+    slot_at = parse_iso(plan["publish_at"]) if plan.get("publish_at") else None
+    if published is not None and slot_at is not None:
+        hours = (slot_at - published).total_seconds() / 3600
+        return f"Возраст источника к минуте слота: {hours:.1f} ч. Порог итога матча: 0.5 ч."
+    raw = story.get("age_hours")
+    if isinstance(raw, (int, float)):
+        return (
+            f"Возраст источника к минуте слота: {float(raw):.1f} ч "
+            "(к отбору, минута слота не указана). Порог итога матча: 0.5 ч."
+        )
+    return (
+        "Возраст источника к минуте слота: неизвестен. Порог итога матча: 0.5 ч. "
+        "Итог матча при неизвестном возрасте — REJECT."
+    )
+
+
 def write_critic_brief(run_dir: Path) -> Path:
     """Всё, что нужно критику, одним коротким файлом: без id custom emoji и служебных полей."""
     story = read_json(run_dir / "story.json")
@@ -422,6 +442,7 @@ def write_critic_brief(run_dir: Path) -> Path:
         f"Значки в начале заголовка (теги): {', '.join(crests) or 'нет'}",
         f"Клубы сюжета: {', '.join(story.get('clubs') or []) or 'не определены'}",
         f"Источник вышел: {story.get('published_at') or 'неизвестно'}, возраст {story.get('age_hours', '?')} ч",
+        _slot_age_line(story, run_dir),
         f"Цифры источника: {', '.join(numbers) or 'на картинке чисел нет'}",
     ]
     if story.get("visual") == "infographic":
@@ -434,6 +455,7 @@ def write_critic_brief(run_dir: Path) -> Path:
         lines.extend(f"- {item}" for item in facts[:12])
     lines += [
         "Решение: сначала смысл. Читатель источник не видел. Из заголовка, абзаца и слов на карточке должно быть ясно, что произошло, с кем и почему это новость. Обрывок, панчлайн, кличка или «он тоже за клуб» без события — не пост. Сомнение в смысле — REJECT. Факт есть в источнике или в «Фактах картинки», но в пост не попал — REWORK fn-copy «в посте не сказано, что случилось». Факта нет нигде — REJECT «из поста неясно, что случилось», не выдумывай. Совпадение заголовка с источником смысл не заменяет. Сомнение в пальцах и свете карточки — PASS.",
+        "Итог матча решай по смыслу поста и картинки, не по списку слов. Счёт, гол, победа, ничья, поражение, серия пенальти, выход или вылет на любой стадии, табло на картинке — это итог. Если возраст к минуте слота больше 0.5 ч или неизвестен — REJECT «матч уже не в моменте», не REWORK. Жеребьёвка «достался соперник» итогом не является.",
         "",
         "## Готовый пост",
         "",
