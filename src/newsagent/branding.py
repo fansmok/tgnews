@@ -5,15 +5,28 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from newsagent.channel import file as channel_file
+from newsagent.channel import footer as channel_footer
 from newsagent.runtime import read_json, repo_root
 
-GREEN = (11, 93, 40, 255)
-YELLOW = (255, 209, 0, 255)
-BLACK = (11, 11, 13, 255)
-WHITE = (255, 255, 255, 255)
-RED = (225, 6, 0, 255)
-INSIDER = (31, 175, 56, 255)
-PANEL = (19, 63, 39, 255)
+
+def _hex_rgba(value: str) -> tuple[int, int, int, int]:
+    raw = str(value).lstrip("#")
+    return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16), 255)
+
+
+def brand_spec() -> dict:
+    return read_json(channel_file("brand"))
+
+
+_colors = brand_spec()["colors"]
+GREEN = _hex_rgba(_colors["green"])
+YELLOW = _hex_rgba(_colors["yellow"])
+BLACK = _hex_rgba(_colors["black"])
+WHITE = _hex_rgba(_colors["white"])
+RED = _hex_rgba(_colors["red"])
+INSIDER = _hex_rgba(_colors["insider"])
+PANEL = _hex_rgba(_colors["panel"])
 SOFT = (214, 216, 214, 255)
 LIGHT = (232, 232, 232, 255)
 
@@ -33,13 +46,9 @@ PHOTO_LED = {"main", "urgent", "transfer", "insider", "scandal", "meme"}
 STRIPED = {"main", "transfer", "insider", "meme"}
 
 
-def brand_spec() -> dict:
-    return read_json(repo_root() / "shared" / "brand.json")
-
-
 def pillow_footer(_story: dict | None = None) -> str:
-    """Запасная карточка Pillow подписывается брендом, а не id источника."""
-    return "GOL88.RU"
+    """Запасная карточка Pillow подписывается брендом канала, а не id источника."""
+    return channel_footer()
 
 
 def font(role: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -393,7 +402,7 @@ def draw_wordmark(width: int = 1200) -> Image.Image:
     image = Image.new("RGBA", (width, int(width * 0.42)), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     bottom = font("display", int(width * 0.2))
-    draw.text((0, int(width * 0.12)), "GOL88.RU", font=bottom, fill=YELLOW)
+    draw.text((0, int(width * 0.12)), channel_footer(), font=bottom, fill=YELLOW)
     return image
 
 
@@ -668,8 +677,9 @@ def crop_watermark(source: Image.Image, edge: str, share: float) -> Image.Image:
     return source.crop((0, 0, source.width, source.height - cut))
 
 
-def compose_infographic(source: Image.Image, *, label: str, footer: str = "GOL88.RU") -> tuple[Image.Image, dict]:
+def compose_infographic(source: Image.Image, *, label: str, footer: str | None = None) -> tuple[Image.Image, dict]:
     """Картинка-новость целиком в фирменной рамке: без кадрирования, без перерисовки, только масштаб."""
+    footer = footer or channel_footer()
     side = infographic_side()
     margin = max(20, side // 34)
     badge_h = max(38, side // 17)

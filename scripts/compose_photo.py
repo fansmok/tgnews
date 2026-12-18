@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.branding import brand_spec, infographic_side, pick_template, pillow_footer  # noqa: E402
+from newsagent.channel import reference_image  # noqa: E402
 from newsagent.flux import FluxUnavailable, build_prompt, infographic_prompt, load_model, non_retryable_error, render_card, render_infographic  # noqa: E402
-from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import load_dotenv, parse_iso, read_json, write_json  # noqa: E402
 from newsagent.vision import is_infographic, numbers_of, same_numbers  # noqa: E402
 
 
@@ -111,7 +112,7 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
             return 0
     side = infographic_side()
     headline = (read_json(run_dir / "copy.json").get("title") or story.get("title") or "").strip()
-    reference = repo_root() / "assets" / "brand" / "reference" / "channel-style.jpg"
+    reference = reference_image()
     prompt = infographic_prompt(kind, headline)
     try:
         before = _source_numbers(run_dir, photo["file"], kind)
@@ -228,7 +229,7 @@ def main() -> int:
     footer = pillow_footer(story)
     facts = _facts(story, copy)
     out = run_dir / "designed.jpg"
-    reference = repo_root() / "assets" / "brand" / "reference" / "channel-style.jpg"
+    reference = reference_image()
     fingerprint = hashlib.sha256()
     fingerprint.update(json.dumps(story, sort_keys=True, ensure_ascii=False).encode())
     fingerprint.update(json.dumps(copy, sort_keys=True, ensure_ascii=False).encode())

@@ -1,0 +1,41 @@
+{
+  "id": "football",
+  "name": "Футбольный канал",
+  "topic": "мировой клубный футбол",
+  "language": "ru",
+  "files": {
+    "sources": "shared/sources.json",
+    "editorial": "shared/editorial-policy.md",
+    "voice": "shared/voice.md",
+    "lexicon": "shared/football_lexicon.json",
+    "photo": "shared/photo-design.md",
+    "brand": "shared/brand.json",
+    "schedule": "shared/schedule-policy.md"
+  },
+  "visual": {
+    "reference": "assets/brand/reference/channel-style.jpg",
+    "footer": "GOL88.RU",
+    "footer_color": "#D4BA5B",
+    "look": "премиальный постер спортивной трансляции. Деликатный золотисто-изумрудный контровой свет по контуру фигуры, мягкое боке прожекторов, тонкая золотая рамка с угловыми акцентами",
+    "color_roles": [
+      ["green", "глубокий зелёный"],
+      ["panel", "тёмная плашка"],
+      ["black", "чёрный"],
+      ["yellow", "яркое золото"]
+    ]
+  },
+  "gates": {
+    "moment_hours": 0.5
+  },
+  "grid": {
+    "daily_posts": 4,
+    "opening": [10, 0],
+    "earliest": [8, 0],
+    "bands": [
+      [9, 30, 10, 30],
+      [13, 30, 14, 30],
+      [16, 30, 17, 30],
+      [19, 30, 20, 30]
+    ]
+  }
+}

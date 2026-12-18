@@ -12,6 +12,8 @@ from bs4 import BeautifulSoup
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.channel import file as channel_file  # noqa: E402
+from newsagent.channel import topic as channel_topic  # noqa: E402
 from newsagent.copytext import (  # noqa: E402
     BOLD_SPAN_RULE,
     MENU_FACT_RULE,
@@ -115,7 +117,8 @@ def prompt(story: dict, source: str, policy: str, *, page_is_menu: bool = False,
         )
     source_rule = TELEGRAM_RULE if from_telegram(story) else SITE_RULE
     picture = image_note(story, kind)
-    return f"""Ты готовишь подпись футбольной новости для Telegram.
+    return f"""Ты готовишь подпись новости для Telegram.
+Тема канала: {channel_topic()}.
 Язык ответа: русский.
 
 {policy}
@@ -180,7 +183,7 @@ def main() -> int:
     args = parser.parse_args()
     run_dir = Path(args.run_dir)
     story = read_json(run_dir / "story.json")
-    policy = (ROOT / "shared" / "editorial-policy.md").read_text(encoding="utf-8")
+    policy = channel_file("editorial").read_text(encoding="utf-8")
     page = "" if from_telegram(story) else article_text(str(story.get("url") or ""), run_dir / "source-page.html")
     source, page_is_menu = source_for_copy(
         str(story.get("title") or ""),

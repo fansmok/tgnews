@@ -8,7 +8,7 @@ is_background: false
 
 Язык: русский. Тебя зовут только когда `write_copy.py` вернул код 3 (Gemini недоступен).
 
-Прочитай `story.json`, `shared/editorial-policy.md`, а если есть — `rework.json` (замечания критика).
+Прочитай `story.json`, файл стиля из `shared/channel.json` (сейчас `shared/editorial-policy.md`) и тему канала оттуда же. Если есть `rework.json` — это замечания критика.
 
 Запиши `copy.json`:
 

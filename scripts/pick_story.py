@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.channel import file as channel_file  # noqa: E402
 from newsagent.editor import cached_ratings, final_score  # noqa: E402
 from newsagent.memory import connect, is_duplicate, pick_story_record, recent_titles  # noqa: E402
 from newsagent.runtime import iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
@@ -17,7 +18,7 @@ BATCH_URLS = "memory/batch-urls.json"
 
 
 def shortlist_size() -> int:
-    sources = json.loads((repo_root() / "shared" / "sources.json").read_text(encoding="utf-8"))
+    sources = json.loads(channel_file("sources").read_text(encoding="utf-8"))
     return int(sources.get("editor_shortlist", 8))
 
 

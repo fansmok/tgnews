@@ -13,6 +13,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.channel import file as channel_file  # noqa: E402
 from newsagent.channels import fetch_public_posts  # noqa: E402
 from newsagent.feeds import apply_views, dedupe_batch, parse_feed  # noqa: E402
 from newsagent.lexicon import load_lexicon  # noqa: E402
@@ -156,7 +157,7 @@ def main() -> int:
     run_dir = Path(sys.argv[2])
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
-    sources = json.loads((repo_root() / "shared" / "sources.json").read_text(encoding="utf-8"))
+    sources = json.loads(channel_file("sources").read_text(encoding="utf-8"))
     now = now_msk()
     stale_at = now
     plan_path = run_dir / "slot-plan.json"

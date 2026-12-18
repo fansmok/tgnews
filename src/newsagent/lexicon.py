@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from newsagent.runtime import repo_root
+from newsagent.channel import file as channel_file
 
 ACTION_RULES: list[tuple[str, list[str]]] = [
     ("transfer", ["transfer", "signing", "signs", "sign ", "deal", "трансфер", "переход", "подписал", "подпишет", "аренда", "купил", "купит", "прода"]),
@@ -30,7 +30,7 @@ _DIGEST = re.compile(
 
 
 def load_lexicon(path: Path | None = None) -> dict:
-    file_path = path or (repo_root() / "shared" / "football_lexicon.json")
+    file_path = path or channel_file("lexicon")
     return json.loads(file_path.read_text(encoding="utf-8"))
 
 

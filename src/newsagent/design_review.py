@@ -27,8 +27,14 @@ EXTREME_MARKERS = (
 
 
 def _mentions_house_mark(text: str) -> bool:
-    compact = text.replace(" ", "").replace(".", "")
-    return "gol88" in compact or "гол88" in compact
+    from newsagent.channel import footer
+
+    compact = text.casefold().replace(" ", "").replace(".", "")
+    marks = ["gol88", "гол88"]
+    house = footer().casefold().replace(" ", "").replace(".", "")
+    if house:
+        marks.append(house)
+    return any(mark in compact for mark in marks)
 
 
 def extreme_design_issues(issues: list[str]) -> list[str]:

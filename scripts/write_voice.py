@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.channel import file as channel_file  # noqa: E402
 from newsagent.copytext import invented_persons  # noqa: E402
 from newsagent.gemini import GeminiUnavailable, generate_json  # noqa: E402
 from newsagent.reactions import ALLOWED_REACTIONS, clean_comment  # noqa: E402
@@ -108,7 +109,7 @@ def main() -> int:
     run_dir = Path(args.run_dir)
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
-    soul = (ROOT / "shared" / "voice.md").read_text(encoding="utf-8")
+    soul = channel_file("voice").read_text(encoding="utf-8")
     if "STATUS: ready" not in soul:
         write_json(run_dir / "voice.json", {"comment": None, "reason": "voice_not_configured", "engine": "gemini"})
         print("voice skipped")

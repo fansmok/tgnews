@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from bs4 import BeautifulSoup
 
+from newsagent.channel import moment_hours as _moment_hours
 from newsagent.copytext import is_channel_plug, list_teaser_without_names, strip_emoji
 from newsagent.lexicon import classify, event_key, find_ids, load_lexicon
 from newsagent.memory import jaccard, person_skeletons, title_norm, _same_person
@@ -70,7 +71,8 @@ LIVE_RESULT = re.compile(
     re.IGNORECASE,
 )
 # Пост со счётом, итогом или стартовым составом старше этого окна — уже не «в моменте».
-MOMENT_HOURS = 0.5
+# Число берётся из shared/channel.json, поле gates.moment_hours.
+MOMENT_HOURS = _moment_hours()
 # Любая стадия, не конкретный раунд: 1/32, 1/8, полуфинал, финал, плей-офф, группа.
 _STAGE = (
     r"(?:1\s*/\s*\d+(?:\s+финал\w*)?"

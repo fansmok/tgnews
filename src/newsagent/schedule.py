@@ -4,14 +4,13 @@ import random
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from newsagent.channel import grid as channel_grid
 from newsagent.runtime import parse_iso
 
 MSK = ZoneInfo("Europe/Moscow")
 SLOT = timedelta(minutes=30)
 AD_HOLD = timedelta(hours=1)
 BROADCAST_HOLD = timedelta(minutes=15)
-OPENING_AT = time(10, 0)
-OPENING_FLOOR = time(8, 0)
 REGULAR_LEAD = timedelta(minutes=45)
 OVERWRITE_LEAD = timedelta(minutes=70)
 BROADCAST_LEAD = timedelta(minutes=25)
@@ -28,15 +27,21 @@ OVERWRITE_LATE = SCHEDULE_BUFFER
 MIN_GAP = timedelta(minutes=45)
 OVERWRITE_MERGE = timedelta(minutes=15)
 REGULAR_STEP = timedelta(minutes=5)
-DAILY_REGULAR_POSTS = 4
-# Первый пост — ровно в 10:00. Остальные три окна: минута внутри окна стабильна на дату.
-# Утро записывает расписание и заготавливает только первый пост.
-# Остальные обычные — за PREPARE_LEAD до выхода, перебития — за PREPARE_LEAD до рекламы.
-POST_BANDS: tuple[tuple[int, int, int, int], ...] = (
-    (9, 30, 10, 30),
-    (13, 30, 14, 30),
-    (16, 30, 17, 30),
-    (19, 30, 20, 30),
+# Первый пост, число постов и окна дня — shared/channel.json, объект grid.
+_GRID = channel_grid()
+_opening = _GRID.get("opening") or [10, 0]
+_floor = _GRID.get("earliest") or [8, 0]
+OPENING_AT = time(int(_opening[0]), int(_opening[1]))
+OPENING_FLOOR = time(int(_floor[0]), int(_floor[1]))
+DAILY_REGULAR_POSTS = int(_GRID.get("daily_posts") or 4)
+_raw_bands = _GRID.get("bands") or [
+    [9, 30, 10, 30],
+    [13, 30, 14, 30],
+    [16, 30, 17, 30],
+    [19, 30, 20, 30],
+]
+POST_BANDS: tuple[tuple[int, int, int, int], ...] = tuple(
+    (int(band[0]), int(band[1]), int(band[2]), int(band[3])) for band in _raw_bands
 )
 BATCH_FROM = time(8, 0)
 
