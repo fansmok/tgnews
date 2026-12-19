@@ -27,10 +27,17 @@ def test_same_story_keeps_the_same_emoji():
     assert first["title_emoji"]["custom_emoji_id"] == second["title_emoji"]["custom_emoji_id"]
 
 
-def test_plain_news_emoji_is_tagged_for_the_story_gate():
-    picked = pick_custom({"url": "https://example.com/news", "action": "news", "clubs": ["bayern"]}, {}, "main", CATALOG)
-    assert picked["title_emoji"]["tags"] == ["news"]
-    assert picked["title_emoji"]["fallback"] == "⚽️"
+def test_single_club_without_crest_gets_unicode_ball_on_title():
+    picked = pick_custom(
+        {"url": "https://example.com/news", "action": "news", "clubs": ["bayern"]},
+        {"paragraphs": ["Бавария готовится к матчу."]},
+        "main",
+        CATALOG,
+    )
+    assert picked["title_emoji"]["set_name"] == "unicode_fallback"
+    assert picked["title_emoji"]["tags"] == ["bayern"]
+    assert picked["title_emoji"]["fallback"] == "⚽"
+    assert picked["paragraph_emoji"][0]["tags"] == ["news"]
 
 
 def test_both_club_crests_go_on_the_title_when_story_has_two_clubs():
