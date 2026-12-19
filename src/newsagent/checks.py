@@ -286,9 +286,6 @@ def machine_check(run_dir: Path) -> dict:
             else:
                 _ok(checks, f"paragraph_emoji_{index}")
 
-    credit = ""
-    if design.get("status") == "ok" and design.get("fallback") != "source":
-        credit = str(design.get("model_label") or "")
     post = {
         "title": title,
         "paragraphs": paragraphs,
@@ -297,7 +294,7 @@ def machine_check(run_dir: Path) -> dict:
         "comment": voice.get("comment"),
         "title_emoji": raw_title_emoji,
         "paragraph_emoji": emoji.get("paragraph_emoji") or [],
-        "image_credit": credit,
+        "image_credit": "",
     }
     rendered = render_post(post)
     expected_title = f"<b>{html_lib.escape(title)}</b>"

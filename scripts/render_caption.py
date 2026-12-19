@@ -12,17 +12,8 @@ from newsagent.caption import render_post  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
 
 
-def _image_credit(run_dir: Path) -> str:
-    """Подпись модели внизу поста. Исходное фото без Kie не подписываем."""
-    design_path = run_dir / "design.json"
-    if design_path.exists():
-        design = read_json(design_path)
-        if design.get("fallback") == "source" or design.get("status") != "ok":
-            return ""
-        return str(design.get("model_label") or "")
-    model_path = run_dir / "kie-model.json"
-    if model_path.exists():
-        return str(read_json(model_path).get("label") or "")
+def _image_credit(_run_dir: Path) -> str:
+    """Модель Kie фиксируется в design.json; в текст поста не входит (editorial-policy)."""
     return ""
 
 
