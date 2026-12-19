@@ -1790,3 +1790,29 @@ category: other
 ### Fixer resolution
 - fixed
 - compose_photo печатал только FluxUnavailable, хотя design.json уже содержал текст Kie. В stdout идёт сообщение API. Неповторяемые сбои биллинга в flux.py больше не крутят 4 ретрая на замену.
+
+## INC-20261219-0836-fn-copy-other
+status: open
+run_date: 2026-12-19
+role: fn-copy
+run_id: R-20261219-1000-reg
+severity: medium
+category: other
+
+### What went wrong
+- REWORK: убрать из поста постороннюю строку «Nano Banana 2.1» — это не часть новости и не из источника; Gemini не написал текст: gemini_unavailable gemini-2.5-flash-lite 402
+
+### How the agent recovered this run
+- текст переписан Gemini
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `none`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- pending
