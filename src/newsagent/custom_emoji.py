@@ -175,6 +175,18 @@ def pick_custom(story: dict, copy: dict, template: str, catalog: dict) -> dict:
             else:
                 paragraph_emoji.append(None)
         return {"title_emoji": title, "paragraph_emoji": paragraph_emoji}
+    fee_story = template == (story or {}).get("action") and template in TOPIC_FALLBACKS
+    if len(club_keys) == 1 and not logos and not fee_story:
+        title = _title_logos(items, club_keys)[0]
+        second = _entry(chosen, topic) if chosen and chosen["custom_emoji_id"] != title.get("custom_emoji_id") else None
+        paragraphs = [part for part in (copy or {}).get("paragraphs") or [] if part and part.strip()]
+        paragraph_emoji: list[dict | None] = []
+        for index, _paragraph in enumerate(paragraphs):
+            if index == 0 and second:
+                paragraph_emoji.append(second)
+            else:
+                paragraph_emoji.append(None)
+        return {"title_emoji": title, "paragraph_emoji": paragraph_emoji}
     if not chosen:
         raise LookupError("no custom emoji in the allowed packs")
     extra = [symbol for symbol in symbols if _plain(symbol) != _plain(chosen.get("fallback") or "")]
