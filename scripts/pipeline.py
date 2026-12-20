@@ -1049,7 +1049,8 @@ def stage_release(args) -> int:
         if verdict != "PASS":
             if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
-            if read_json(run_dir / "machine.json").get("status") == "PASS":
+            machine_path = run_dir / "machine.json"
+            if machine_path.exists() and read_json(machine_path).get("status") == "PASS":
                 run("lock_slot.py", "--run-dir", run_dir_rel, "--status", "skipped")
                 _remember_unfilled(posts, unfilled, plan, f"critic_{verdict.lower()}")
             else:
