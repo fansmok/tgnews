@@ -26,7 +26,7 @@
 Шаг 2b — needs_copy: на каждый run_dir Task fn-copy, затем python3 scripts/pipeline.py after_copy --run-dir <run_dir>.
 
 Шаг 3 — Task fn-critic на каждый run_dir со статусом ready после prepare/after_copy. Все критики в одном ходе, параллельно. Промпт Task — ровно 2 строки: fn-critic и run_dir.
-  REWORK → pipeline.py rework --run-dir … --target … и снова fn-critic того же run_dir, не больше 2 раз. Если rework вернул machine не PASS, критика этого прогона больше не звать. Замену вручную не искать.
+  REWORK → pipeline.py rework --run-dir … --target … и снова fn-critic того же run_dir, не больше 2 раз. Карточку Kie rework не перерисовывает: status=rejected у дизайна — критика этого run_dir больше не звать. Если rework вернул machine не PASS, критика этого прогона больше не звать. Замену вручную не искать.
 
 Шаг 4 — python3 scripts/pipeline.py release
   Обязательство: на каждую минуту слота выходит пост. Если критик не пропустил сюжет или публикация вернула duplicate, скрипт сам ищет другую новость на ту же минуту, сначала свежую, потом чуть старше (до 12 замен). Пусто только если и более старый слой каналов пуст.

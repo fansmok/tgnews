@@ -17,6 +17,8 @@ def test_now_msk_adds_measured_offset(monkeypatch):
 
 def test_small_skew_is_ignored(monkeypatch):
     monkeypatch.setattr(runtime, "utc_now", lambda: datetime(2026, 10, 22, 10, 0, tzinfo=timezone.utc))
+    monkeypatch.setattr(runtime, "_OFFSET", None)
+    monkeypatch.setattr(runtime, "_CLOCK_STATUS", "unverified")
 
     class Response:
         headers = {"date": "Thu, 22 Oct 2026 10:00:20 GMT"}
@@ -28,6 +30,8 @@ def test_small_skew_is_ignored(monkeypatch):
 
 def test_large_skew_is_kept(monkeypatch):
     monkeypatch.setattr(runtime, "utc_now", lambda: datetime(2026, 10, 22, 6, 0, tzinfo=timezone.utc))
+    monkeypatch.setattr(runtime, "_OFFSET", None)
+    monkeypatch.setattr(runtime, "_CLOCK_STATUS", "unverified")
 
     class Response:
         headers = {"date": "Thu, 22 Oct 2026 10:00:00 GMT"}

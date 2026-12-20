@@ -125,7 +125,7 @@ def test_billing_errors_do_not_retry(tmp_path, monkeypatch):
     assert calls["n"] == 1
 
 
-def test_errors_are_retried_up_to_4_times_and_raise_on_fourth_failure(tmp_path, monkeypatch):
+def test_card_errors_are_not_retried(tmp_path, monkeypatch):
     calls = {"n": 0}
 
     def fake(photo, reference, prompt, dest, **_kwargs):
@@ -139,7 +139,34 @@ def test_errors_are_retried_up_to_4_times_and_raise_on_fourth_failure(tmp_path, 
     except FluxUnavailable:
         failed = True
     assert failed is True
-    assert calls["n"] == 4
+    assert calls["n"] == 1
+
+
+def test_pending_task_is_resumed_without_a_second_create(tmp_path, monkeypatch):
+    from newsagent import flux
+
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(b"jpeg-bytes")
+    dest = tmp_path / "designed.jpg"
+    spec = {"id": "nano-banana-2-1", "label": "Nano Banana 2.1"}
+    key = flux._input_key(photo, "prompt", spec, 600)
+    (tmp_path / "kie-job.json").write_text(
+        '{"task_id": "task-1", "input_key": "%s", "status": "pending"}' % key,
+        encoding="utf-8",
+    )
+    created = {"n": 0}
+
+    def no_create(*_args, **_kwargs):
+        created["n"] += 1
+        raise AssertionError("second Kie task")
+
+    monkeypatch.setattr(flux, "_create_task", no_create)
+    monkeypatch.setattr(flux, "_wait", lambda task_id, timeout=0: "https://example.test/card.jpg")
+    monkeypatch.setattr(flux, "_save_card", lambda *_args, **_kwargs: dest.write_bytes(b"card"))
+    meta = flux._render_once(photo, None, "prompt", dest, model=spec)
+    assert created["n"] == 0
+    assert meta["task_id"] == "task-1"
+    assert dest.exists()
 
 
 def test_fallback_publishes_the_source_photo_unchanged(tmp_path, monkeypatch):
@@ -222,7 +249,7 @@ def test_infographic_is_redrawn_only_when_numbers_match(tmp_path, monkeypatch):
     monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["9"])
     monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
     assert compose_photo.main() == 1
-    assert calls["n"] == 2
+    assert calls["n"] == 1
     design = read_json(tmp_path / "design.json")
     assert design["status"] == "fail"
     assert design["numbers_ok"] is False
@@ -230,11 +257,35 @@ def test_infographic_is_redrawn_only_when_numbers_match(tmp_path, monkeypatch):
 
     calls["n"] = 0
     monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["4", "2"])
+    assert compose_photo.main() == 1
+    assert calls["n"] == 0
+    design = read_json(tmp_path / "design.json")
+    assert design["status"] == "fail"
+    assert not (tmp_path / "designed.jpg").exists()
+
+
+def test_infographic_redraw_succeeds_when_numbers_match(tmp_path, monkeypatch):
+    import sys
+    from newsagent.runtime import read_json, repo_root
+
+    _infographic_run(tmp_path)
+    calls = {"n": 0}
+
+    def fake_render(photo, reference, prompt, dest, side, model=None):
+        calls["n"] += 1
+        dest.write_bytes(b"redrawn")
+        return {"task_id": "card", "model": "nano-banana", "model_label": "Nano Banana 2.1", "width": side, "height": side}
+
+    sys.path.insert(0, str(repo_root() / "scripts"))
+    import compose_photo
+
+    monkeypatch.setattr(compose_photo, "render_infographic", fake_render)
+    monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["4", "2"])
+    monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
     assert compose_photo.main() == 0
     assert calls["n"] == 1
     design = read_json(tmp_path / "design.json")
     assert design["status"] == "ok"
-    assert design["template"] == "infographic"
     assert design["numbers_ok"] is True
-    assert design["engine"] == "nano-banana"
-    assert (tmp_path / "designed.jpg").exists()
+    assert compose_photo.main() == 0
+    assert calls["n"] == 1

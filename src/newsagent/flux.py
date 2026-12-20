@@ -368,22 +368,36 @@ RENDER_BUDGET = 420
 ATTEMPT_WAIT = 150
 
 
-def _render_once(
-    photo: Path,
-    reference: Path | None,
-    prompt: str,
-    dest: Path,
-    wait_timeout: float = ATTEMPT_WAIT,
-    size: int = OUT,
-    model: dict | None = None,
-) -> dict:
-    spec = model or pick_model(str(photo))
-    urls = []
-    if reference is not None:
-        urls.append(upload_reference_cached(reference))
-    urls.append(upload_image(photo))
-    task_id = _create_task(urls, prompt, model=spec)
-    result_url = _wait(task_id, timeout=wait_timeout)
+def _job_path(dest: Path) -> Path:
+    return dest.parent / "kie-job.json"
+
+
+def _read_job(dest: Path) -> dict:
+    path = _job_path(dest)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_job(dest: Path, payload: dict) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _job_path(dest).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _input_key(photo: Path, prompt: str, spec: dict, size: int) -> str:
+    digest = hashlib.sha256()
+    digest.update(photo.read_bytes())
+    digest.update(prompt.encode())
+    digest.update(str(spec.get("id") or "").encode())
+    digest.update(str(size).encode())
+    return digest.hexdigest()
+
+
+def _save_card(result_url: str, dest: Path, size: int) -> None:
     response = httpx.get(result_url, timeout=60, follow_redirects=True)
     response.raise_for_status()
     raw = dest.with_suffix(".flux.jpg")
@@ -393,14 +407,78 @@ def _render_once(
     dest.parent.mkdir(parents=True, exist_ok=True)
     fitted.save(dest, quality=92, subsampling=0)
     raw.unlink(missing_ok=True)
-    return {
-        "task_id": task_id,
+
+
+def _render_once(
+    photo: Path,
+    reference: Path | None,
+    prompt: str,
+    dest: Path,
+    wait_timeout: float = ATTEMPT_WAIT,
+    size: int = OUT,
+    model: dict | None = None,
+) -> dict:
+    """Одна платная задача Kie на этот файл. Повтор только дожидается уже созданный task_id."""
+    spec = model or pick_model(str(photo))
+    key = _input_key(photo, prompt, spec, size)
+    job = _read_job(dest)
+    meta = {
         "width": size,
         "height": size,
         "model": spec["id"],
         "model_label": spec["label"],
         "resolution": CARD_RESOLUTION,
     }
+    if job.get("input_key") == key and job.get("status") == "success" and dest.exists() and job.get("task_id"):
+        return {**meta, "task_id": str(job["task_id"])}
+    if job.get("input_key") == key and job.get("status") == "fail" and job.get("task_id"):
+        raise FluxUnavailable(str(job.get("error") or "generation failed"))
+    task_id = str(job.get("task_id") or "") if job.get("input_key") == key else ""
+    if not task_id:
+        urls = []
+        if reference is not None:
+            urls.append(upload_reference_cached(reference))
+        urls.append(upload_image(photo))
+        task_id = _create_task(urls, prompt, model=spec)
+        _write_job(
+            dest,
+            {
+                "task_id": task_id,
+                "input_key": key,
+                "status": "pending",
+                "model": spec["id"],
+                "model_label": spec["label"],
+            },
+        )
+    try:
+        result_url = _wait(task_id, timeout=wait_timeout)
+        _save_card(result_url, dest, size)
+    except Exception as exc:
+        if timeout_error(str(exc)):
+            raise
+        _write_job(
+            dest,
+            {
+                "task_id": task_id,
+                "input_key": key,
+                "status": "fail",
+                "error": str(exc)[:300],
+                "model": spec["id"],
+                "model_label": spec["label"],
+            },
+        )
+        raise
+    _write_job(
+        dest,
+        {
+            "task_id": task_id,
+            "input_key": key,
+            "status": "success",
+            "model": spec["id"],
+            "model_label": spec["label"],
+        },
+    )
+    return {**meta, "task_id": task_id}
 
 
 def infographic_prompt(kind: dict, headline: str) -> str:
@@ -435,18 +513,8 @@ def render_infographic(
     side: int,
     model: dict | None = None,
 ) -> dict:
-    """Одна перерисовка инфографики. Повтор при обрыве сети, не при неверных цифрах."""
-    error: Exception | None = None
-    for attempt in range(2):
-        try:
-            return _render_once(photo, reference, prompt, dest, size=side, model=model)
-        except Exception as exc:  # noqa: BLE001
-            error = exc
-            if non_retryable_error(str(exc)):
-                raise exc
-            if attempt == 0:
-                time.sleep(5)
-    raise error or FluxUnavailable("infographic redraw failed")
+    """Одна перерисовка инфографики. Второй платный вызов на ту же картинку не открывается."""
+    return _render_once(photo, reference, prompt, dest, size=side, model=model)
 
 
 ASPECTS = {
@@ -489,33 +557,36 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
         width, height = image.size
     aspect = nearest_aspect(width, height)
     prompt = translation_prompt(pairs)
-    deadline = time.monotonic() + budget
-    error: Exception | None = None
-    for attempt in range(2):
-        remaining = deadline - time.monotonic()
-        if remaining < 30:
-            break
-        try:
-            task_id = _create_task(
-                [upload_image(photo)],
-                prompt,
-                aspect_ratio=aspect,
-                resolution=TRANSLATE_RESOLUTION,
-                model=model_by_id(MODEL),
-            )
-            result_url = _wait(task_id, timeout=min(ATTEMPT_WAIT * 1.5, remaining))
-            response = httpx.get(result_url, timeout=60, follow_redirects=True)
-            response.raise_for_status()
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            Image.open(io.BytesIO(response.content)).convert("RGB").save(dest, quality=94, subsampling=0)
-            return {"task_id": task_id, "model": MODEL, "aspect_ratio": aspect, "resolution": TRANSLATE_RESOLUTION}
-        except Exception as exc:  # noqa: BLE001
-            error = exc
-            if non_retryable_error(str(exc)):
-                raise exc
-            if attempt == 0:
-                time.sleep(5)
-    raise error or FluxUnavailable("translation budget exhausted")
+    remaining = budget
+    if remaining < 30:
+        raise FluxUnavailable("translation budget exhausted")
+    spec = model_by_id(MODEL)
+    key = _input_key(photo, prompt, spec, 0)
+    job = _read_job(dest)
+    task_id = str(job.get("task_id") or "") if job.get("input_key") == key else ""
+    if job.get("input_key") == key and job.get("status") == "fail" and task_id:
+        raise FluxUnavailable(str(job.get("error") or "translation failed"))
+    if not task_id:
+        task_id = _create_task(
+            [upload_image(photo)],
+            prompt,
+            aspect_ratio=aspect,
+            resolution=TRANSLATE_RESOLUTION,
+            model=spec,
+        )
+        _write_job(dest, {"task_id": task_id, "input_key": key, "status": "pending", "model": spec["id"]})
+    try:
+        result_url = _wait(task_id, timeout=min(ATTEMPT_WAIT * 1.5, remaining))
+        response = httpx.get(result_url, timeout=60, follow_redirects=True)
+        response.raise_for_status()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        Image.open(io.BytesIO(response.content)).convert("RGB").save(dest, quality=94, subsampling=0)
+    except Exception as exc:
+        if not timeout_error(str(exc)):
+            _write_job(dest, {"task_id": task_id, "input_key": key, "status": "fail", "error": str(exc)[:300], "model": spec["id"]})
+        raise
+    _write_job(dest, {"task_id": task_id, "input_key": key, "status": "success", "model": spec["id"]})
+    return {"task_id": task_id, "model": MODEL, "aspect_ratio": aspect, "resolution": TRANSLATE_RESOLUTION}
 
 
 def render_card(
@@ -526,22 +597,8 @@ def render_card(
     budget: float = RENDER_BUDGET,
     model: dict | None = None,
 ) -> dict:
-    """Одна задача на карточку. Таймаут не открывает вторую: первая на Kie может ещё дорисоваться.
-
-    Повтор — только если задача не создалась или модель сама вернула ошибку, не больше трёх раз.
-    """
-    deadline = time.monotonic() + budget
-    error: Exception | None = None
-    for attempt in range(4):
-        remaining = deadline - time.monotonic()
-        if remaining < 20:
-            break
-        try:
-            return _render_once(photo, reference, prompt, dest, wait_timeout=remaining, model=model)
-        except Exception as exc:  # noqa: BLE001
-            error = exc
-            if non_retryable_error(str(exc)) or timeout_error(str(exc)):
-                raise exc
-            if attempt < 3:
-                time.sleep(5)
-    raise error or FluxUnavailable("generation budget exhausted")
+    """Одна задача на карточку. Таймаут не открывает вторую: первая на Kie может ещё дорисоваться."""
+    remaining = budget
+    if remaining < 20:
+        raise FluxUnavailable("generation budget exhausted")
+    return _render_once(photo, reference, prompt, dest, wait_timeout=remaining, model=model)

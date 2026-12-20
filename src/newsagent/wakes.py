@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -22,7 +23,8 @@ QSTASH_LOGS = "https://qstash.upstash.io/v2/logs?count=100"
 ARM_GAP = timedelta(seconds=30)
 # Дедуп QStash живёт 10 минут. Прогон через полчаса снова публикует ту же минуту,
 # и в срок приходит пачка одинаковых вебхуков. Уже ждущее сообщение не дублируем.
-_PENDING_STATES = {"CREATED", "ACTIVE"}
+_PENDING_STATES = {"CREATED", "ACTIVE", "RETRY"}
+_LOG_PAGES = 20
 
 
 def arm_wakes(moments: list[datetime]) -> dict:
@@ -43,8 +45,12 @@ def arm_wakes(moments: list[datetime]) -> dict:
         }
     try:
         waiting = _pending_stamps(qstash)
-    except Exception:
-        waiting = set()
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "scheduler": "failed",
+            "wakes": planned,
+            "detail": f"журнал QStash не прочитан, повторно будильники не ставлю: {_public_error(exc)}",
+        }
     armed: list[str] = []
     failed: list[dict] = []
     for moment in future:
@@ -90,13 +96,29 @@ def _body_stamp(body: object) -> str:
     return _stamp(moment)
 
 
+def _log_rows(qstash: str) -> list[dict]:
+    """Все страницы журнала: первая сотня событий не покрывает утренние CREATED."""
+    rows: list[dict] = []
+    cursor = ""
+    for _ in range(_LOG_PAGES):
+        url = QSTASH_LOGS
+        if cursor:
+            url += "&cursor=" + urllib.parse.quote(cursor)
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {qstash}"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read().decode())
+        batch = payload.get("events") or payload.get("logs") or []
+        rows.extend(item for item in batch if isinstance(item, dict))
+        cursor = str(payload.get("cursor") or "")
+        if not batch or not cursor:
+            break
+    return rows
+
+
 def _pending_stamps(qstash: str) -> set[str]:
     """Минуты, на которые сообщение ещё не доставлено и не отменено."""
-    request = urllib.request.Request(QSTASH_LOGS, headers={"Authorization": f"Bearer {qstash}"})
-    with urllib.request.urlopen(request, timeout=20) as response:
-        payload = json.loads(response.read().decode())
     latest: dict[str, dict] = {}
-    for row in payload.get("events") or []:
+    for row in _log_rows(qstash):
         message_id = str(row.get("messageId") or "")
         if message_id and message_id not in latest:
             latest[message_id] = row

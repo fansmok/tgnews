@@ -64,6 +64,10 @@ def main() -> int:
     run_dir = Path(args.run_dir)
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
+    if (run_dir / "story.json").exists():
+        story = read_json(run_dir / "story.json")
+        print(f"story reused {story.get('url') or ''}".strip())
+        return 0
     payload = read_json(run_dir / "candidates.json")
     exclude = set()
     exclude_path = run_dir / "exclude.json"

@@ -95,3 +95,56 @@ def test_a_wake_already_waiting_is_not_published_again(monkeypatch):
     assert result["scheduler"] == "armed"
     assert result["armed"] == [iso(moment)]
     assert [item.get_method() for item in seen] == ["GET"]
+
+
+def test_unreadable_qstash_log_does_not_publish_again(monkeypatch):
+    monkeypatch.setenv("QSTASH_TOKEN", "qstash-secret")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_TOKEN", "hook-secret")
+    moment = (datetime.now(MSK) + timedelta(hours=2)).replace(second=0, microsecond=0)
+    seen = []
+
+    def fake_open(request, timeout=0):
+        seen.append(request)
+        raise OSError("logs down")
+
+    monkeypatch.setattr("newsagent.wakes.urllib.request.urlopen", fake_open)
+    result = arm_wakes([moment])
+    assert result["scheduler"] == "failed"
+    assert [item.get_method() for item in seen] == ["GET"]
+
+
+def test_pending_wake_on_the_second_log_page_is_kept(monkeypatch):
+    monkeypatch.setenv("QSTASH_TOKEN", "qstash-secret")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_TOKEN", "hook-secret")
+    moment = (datetime.now(MSK) + timedelta(hours=3)).replace(second=0, microsecond=0)
+    body = base64.b64encode(json.dumps({"source": "wake", "prepare_at": iso(moment)}).encode()).decode()
+    pages = {
+        "": {
+            "cursor": "page-2",
+            "events": [{"messageId": "msg-done", "state": "DELIVERED", "body": body}],
+        },
+        "page-2": {
+            "events": [
+                {
+                    "messageId": "msg-wait",
+                    "state": "CREATED",
+                    "nextDeliveryTime": int(moment.timestamp() * 1000),
+                    "body": body,
+                }
+            ]
+        },
+    }
+    seen = []
+
+    def fake_open(request, timeout=0):
+        seen.append(request)
+        url = request.full_url
+        cursor = "page-2" if "cursor=page-2" in url else ""
+        return _Response(json.dumps(pages[cursor]).encode(), status=200)
+
+    monkeypatch.setattr("newsagent.wakes.urllib.request.urlopen", fake_open)
+    result = arm_wakes([moment])
+    assert result["scheduler"] == "armed"
+    assert [item.get_method() for item in seen] == ["GET", "GET"]

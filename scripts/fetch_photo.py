@@ -31,6 +31,11 @@ def main() -> int:
     run_dir = Path(args.run_dir)
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
+    photo_meta = run_dir / "photo.json"
+    photo_file = run_dir / "photo.jpg"
+    if photo_meta.exists() and photo_file.exists() and read_json(photo_meta).get("status") == "ok":
+        print("photo reused")
+        return 0
     story = read_json(run_dir / "story.json")
     urls = list(story.get("image_urls") or [])
     headers = {"User-Agent": "Mozilla/5.0"}

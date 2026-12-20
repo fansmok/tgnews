@@ -105,17 +105,22 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
     fingerprint.update(spec["id"].encode())
     fingerprint.update(json.dumps(kind, sort_keys=True, ensure_ascii=False).encode())
     input_hash = fingerprint.hexdigest()
-    if design_path.exists() and out.exists() and not force:
+    if design_path.exists():
         previous = read_json(design_path)
-        if previous.get("status") == "ok" and previous.get("input_hash") == input_hash and previous.get("numbers_ok"):
+        same_story = previous.get("story_url") == story.get("url")
+        if out.exists() and previous.get("status") == "ok" and same_story and previous.get("numbers_ok"):
             print(f"reused infographic {previous.get('width')}x{previous.get('height')}")
             return 0
+        if previous.get("status") == "fail" and same_story:
+            print(f"DESIGN_FAILED {previous.get('flux_error') or 'already failed'}")
+            return 1
     side = infographic_side()
     headline = (read_json(run_dir / "copy.json").get("title") or story.get("title") or "").strip()
     reference = reference_image()
     prompt = infographic_prompt(kind, headline)
+    listed = [str(item) for item in (kind.get("numbers") or []) if str(item).strip()]
     try:
-        before = _source_numbers(run_dir, photo["file"], kind)
+        before = listed or _source_numbers(run_dir, photo["file"], kind)
     except Exception as exc:  # noqa: BLE001
         out.unlink(missing_ok=True)
         write_json(
@@ -127,6 +132,7 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
                 "file": "",
                 "flux_error": f"цифры исходника не прочитаны: {exc}"[:300],
                 "input_hash": input_hash,
+                "story_url": story.get("url"),
             },
         )
         print("DESIGN_FAILED numbers")
@@ -135,19 +141,18 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
     last_exc: BaseException | None = None
     flux: dict = {}
     after: list[str] = []
-    for _attempt in range(2):
-        try:
-            if not reference.exists():
-                raise FluxUnavailable("channel style reference is missing")
-            flux = render_infographic(run_dir / photo["file"], reference, prompt, out, side, model=spec)
-            if not out.exists():
-                raise FluxUnavailable("redraw file was not saved")
-            after = numbers_of(out)
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
-            last_error = str(exc)[:300]
-            out.unlink(missing_ok=True)
-            continue
+    try:
+        if not reference.exists():
+            raise FluxUnavailable("channel style reference is missing")
+        flux = render_infographic(run_dir / photo["file"], reference, prompt, out, side, model=spec)
+        if not out.exists():
+            raise FluxUnavailable("redraw file was not saved")
+        after = numbers_of(out)
+    except Exception as exc:  # noqa: BLE001
+        last_exc = exc
+        last_error = str(exc)[:300]
+        out.unlink(missing_ok=True)
+    else:
         if (not before and not after) or same_numbers(before, after):
             with Image.open(run_dir / photo["file"]) as original:
                 source_width, source_height = original.size
@@ -188,6 +193,7 @@ def compose_infographic_card(run_dir: Path, story: dict, photo: dict, force: boo
             "file": "",
             "flux_error": last_error,
             "input_hash": input_hash,
+            "story_url": story.get("url"),
             "numbers_ok": False,
             "numbers_before": before[:40],
             "numbers_after": after[:40],
@@ -240,11 +246,17 @@ def main() -> int:
     spec = load_model(run_dir, str(story.get("url") or run_dir.name))
     fingerprint.update(spec["id"].encode())
     input_hash = fingerprint.hexdigest()
-    if design_path.exists() and out.exists() and not args.force:
+    if design_path.exists() and out.exists():
         previous = read_json(design_path)
-        if previous.get("status") == "ok" and previous.get("input_hash") == input_hash:
+        same_story = previous.get("story_url") == story.get("url")
+        if previous.get("status") == "ok" and same_story:
             print(f"reused {previous.get('engine', 'design')} template={template} 600x600")
             return 0
+    if design_path.exists():
+        previous = read_json(design_path)
+        if previous.get("status") == "fail" and previous.get("story_url") == story.get("url"):
+            print(f"DESIGN_FAILED {previous.get('flux_error') or 'already failed'}")
+            return 1
     meta = {
         "template": template,
         "story_url": story.get("url"),

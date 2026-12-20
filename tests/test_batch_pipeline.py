@@ -145,7 +145,7 @@ def test_prepare_can_skip_regular_slots(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
     monkeypatch.setattr(pipeline, "note", lambda *args: None)
     seen = []
-    monkeypatch.setattr(pipeline, "_prepare_one", lambda slot: seen.append(slot["reason"]) or {**slot, "status": "no_news"})
+    monkeypatch.setattr(pipeline, "_prepare_one", lambda slot, fresh=False: seen.append(slot["reason"]) or {**slot, "status": "no_news"})
     code = pipeline.stage_prepare(Namespace(skip_regular=True, workers=2))
     assert code == 2
     assert seen == ["ad_overwrite"]
@@ -180,8 +180,9 @@ def test_replace_prepares_another_story_once(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(pipeline, "remember_story", lambda conn, story, status: rejected.append((story["url"], status)))
     monkeypatch.setattr(pipeline, "connect", lambda path: None)
 
-    def prepare(slot):
+    def prepare(slot, fresh=False):
         assert slot["publish_at"] == "2026-12-07T00:00:00+03:00"
+        assert fresh is True
         new = tmp_path / "R-new"
         new.mkdir()
         return {"publish_at": slot["publish_at"], "reason": slot["reason"], "run_dir": str(new), "title": "Новый сюжет"}

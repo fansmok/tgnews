@@ -127,14 +127,10 @@ def generate_json(
     }
     _key()
     _check_down()
-    models = model_order()
-    listed = False
+    models = model_order()[:2]
     last = "no model"
-    index = 0
-    while index < len(models):
-        model = models[index]
-        index += 1
-        for attempt in range(3):
+    for model in models:
+        for attempt in range(2):
             try:
                 response = httpx.post(
                     f"{ROOT}/models/{model}:generateContent",
@@ -154,13 +150,6 @@ def generate_json(
                 raise _mark_down(f"auth {response.status_code}")
             if response.status_code == 400 and _fatal_400(response):
                 raise _mark_down(f"{model} 400 location/key")
-            if response.status_code == 404 and not listed:
-                listed = True
-                for name in list_flash_models():
-                    if name not in models:
-                        models.append(name)
-                last = f"{model} 404"
-                break
             if response.status_code >= 400:
                 last = f"{model} {response.status_code}"
                 break

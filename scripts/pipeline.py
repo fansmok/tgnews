@@ -324,17 +324,13 @@ def design_chain(
     if not (run_dir / "copy.json").exists():
         result["problems"].append("карточка не собрана: нет copy.json")
         return result
-    code, out = run("compose_photo.py", "--run-dir", run_dir_rel, *(["--force"] if force else []))
+    code, out = run("compose_photo.py", "--run-dir", run_dir_rel)
     if code != 0:
         result["problems"].append(f"compose_photo: {out}")
         return result
     code, out = run("review_photo.py", "--run-dir", run_dir_rel)
-    if code == 2 and not force:
-        run("compose_photo.py", "--run-dir", run_dir_rel, "--force")
-        code, out = run("review_photo.py", "--run-dir", run_dir_rel)
-        result["notes"].append("карточка пересобрана после машинного ревью")
-        if code == 2:
-            result["problems"].append("карточка не прошла машинное ревью дважды")
+    if code == 2:
+        result["problems"].append("карточка не прошла машинное ревью")
     design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
     if design.get("fallback") == "source":
         result["notes"].append("Kie недоступна, в пост ушло исходное фото без обработки")
@@ -578,15 +574,27 @@ def stage_rework(args) -> int:
                 {"stage": "rework", "status": "kept", "target": "fn-design", "reason": "card_usable"},
                 0,
             )
-        result = design_chain(args.run_dir, force=True)
+        write_json(
+            run_dir / "critic.json",
+            {"verdict": "REJECT", "target": "fn-design", "issues": extreme},
+        )
         report(
             run_dir,
             "fn-design",
-            ["REWORK критика: " + "; ".join(extreme)] + result["problems"],
-            recovered="карточка пересобрана",
-            kind="" if result["problems"] else "rework_design",
+            ["REWORK критика: " + "; ".join(extreme)],
+            recovered="повторная генерация Kie не запускалась, слот возьмёт другую новость",
+            kind="rework_design",
         )
-        payload = summary(run_dir, None, result)
+        return emit(
+            {
+                "stage": "rework",
+                "status": "rejected",
+                "target": "fn-design",
+                "reason": "one_card",
+                "machine": "PASS",
+            },
+            0,
+        )
     payload["stage"] = "rework"
     (run_dir / "critic.json").unlink(missing_ok=True)
     return emit(payload, 0 if payload["machine"] == "PASS" else 1)
@@ -710,9 +718,8 @@ def _auto_rework(run_dir_rel: str, payload: dict, code: int) -> tuple[dict, int]
             break
         run_dir = resolve(run_dir_rel)
         if failed <= DESIGN_CHECKS:
-            result = design_chain(run_dir_rel, force=True)
-            payload = summary(run_dir, None, result)
-            kind = "rework_design"
+            # Карточка уже один раз ушла в Kie. Повтор той же новости кредиты не тратит.
+            break
         else:
             write_json(run_dir / "rework.json", {"issues": machine_issues(run_dir)})
             result = copy_chain(run_dir_rel)
@@ -735,9 +742,19 @@ def _auto_rework(run_dir_rel: str, payload: dict, code: int) -> tuple[dict, int]
     return payload, code
 
 
-def _prepare_one(slot: dict) -> dict:
+def _prepare_one(slot: dict, fresh: bool = False) -> dict:
+    command = [
+        sys.executable,
+        str(ROOT / "scripts" / "open_post.py"),
+        "--publish-at",
+        slot["publish_at"],
+        "--reason",
+        slot["reason"],
+    ]
+    if fresh:
+        command.append("--fresh")
     proc = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "open_post.py"), "--publish-at", slot["publish_at"], "--reason", slot["reason"]],
+        command,
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -746,6 +763,11 @@ def _prepare_one(slot: dict) -> dict:
     item = {"publish_at": slot["publish_at"], "reason": slot["reason"], "run_dir": run_dir_rel}
     if not run_dir_rel:
         item["status"] = "open_error"
+        return item
+    reused = any(line.strip() == "reused=1" for line in proc.stdout.splitlines())
+    story_path = resolve(run_dir_rel) / "story.json"
+    if reused and story_path.exists():
+        item["title"] = read_json(story_path).get("title")
         return item
     scout, code = scout_run(run_dir_rel)
     if code != 0:
@@ -899,7 +921,7 @@ def _replace_failed(run_dir_rel: str) -> dict:
         remember_story(connect(repo_root() / "memory" / "news.db"), story, "rejected")
     slot = {"publish_at": plan["publish_at"], "reason": plan.get("reason") or "regular"}
     previous = {"title": story.get("title") or "", "url": story.get("url") or "", "attempt": attempt}
-    item = _prepare_one(slot)
+    item = _prepare_one(slot, fresh=True)
     new_rel = item.get("run_dir") or ""
     if new_rel:
         write_json(resolve(new_rel) / "replaced.json", previous)

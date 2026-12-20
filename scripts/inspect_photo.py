@@ -25,6 +25,10 @@ def main() -> int:
     if photo.get("status") != "ok":
         print("skip no photo")
         return 0
+    if (run_dir / "photo-kind.json").exists() and (run_dir / "story.json").exists():
+        kind = read_json(run_dir / "photo-kind.json")
+        print(f"visual={kind.get('visual') or 'photo'} engine=reused translate={kind.get('translate')}")
+        return 0
     story = read_json(run_dir / "story.json")
     analysis = analyze(story, run_dir / photo["file"])
     visual = "infographic" if is_infographic(analysis) else "photo"

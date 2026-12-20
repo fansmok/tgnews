@@ -19,6 +19,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--publish-at", required=True)
     parser.add_argument("--reason", default="regular")
+    parser.add_argument("--fresh", action="store_true")
     args = parser.parse_args()
     root = repo_root()
     moment = parse_iso(args.publish_at)
@@ -27,8 +28,14 @@ def main() -> int:
     run_dir = root / "memory" / "runs" / run_id
     result_path = run_dir / "publish-result.json"
     published = result_path.exists() and read_json(result_path).get("status") in {"sent", "scheduled"}
+    if run_dir.exists() and not published and not args.fresh and (run_dir / "story.json").exists():
+        # Повторный prepare той же минуты не стирает уже выбранную новость и её карточку.
+        print(f"run_dir={run_dir.relative_to(root)}")
+        print(f"publish_at={iso(moment)} reason={args.reason}")
+        print("reused=1")
+        return 0
     if run_dir.exists() and not published:
-        # Новая попытка слота: design.json, critic.json и фото прошлого сюжета не должны в неё попасть.
+        # Замена сюжета: design.json, critic.json и фото прошлого сюжета не должны попасть в новую попытку.
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     now = now_msk()

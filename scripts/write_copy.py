@@ -182,6 +182,10 @@ def main() -> int:
     parser.add_argument("--run-dir", required=True)
     args = parser.parse_args()
     run_dir = Path(args.run_dir)
+    rework_path = run_dir / "rework.json"
+    if (run_dir / "copy.json").exists() and not rework_path.exists():
+        print("copy reused")
+        return 0
     story = read_json(run_dir / "story.json")
     policy = channel_file("editorial").read_text(encoding="utf-8")
     page = "" if from_telegram(story) else article_text(str(story.get("url") or ""), run_dir / "source-page.html")
@@ -193,7 +197,6 @@ def main() -> int:
     kind_path = run_dir / "photo-kind.json"
     kind = read_json(kind_path) if kind_path.exists() else {}
     request = prompt(story, source, policy, page_is_menu=page_is_menu, kind=kind)
-    rework_path = run_dir / "rework.json"
     if rework_path.exists():
         issues = [str(item) for item in read_json(rework_path).get("issues") or [] if item]
         if issues:

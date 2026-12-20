@@ -70,14 +70,17 @@ def test_ads_forwards_and_text_without_photo_are_skipped():
     assert post_to_item(_post(base, forwarded=True), SOURCE, NOW, 8, lexicon) is None
     assert post_to_item(_post(base, photos=[]), SOURCE, NOW, 8, lexicon) is None
     resigned = post_to_item(_post("Тренер Ромы подал в отставку после поражения от Интера в Серии А."), SOURCE, NOW, 8, lexicon)
-    assert resigned is not None
+    assert resigned is None
+    sack = post_to_item(_post("Тренер Ромы подал в отставку, клуб уже ищет замену на скамейке."), SOURCE, NOW, 8, lexicon)
+    assert sack is not None
 
 
 def test_finished_match_recap_never_becomes_a_candidate():
     lexicon = load_lexicon()
     recap = "«Барселона» снова обыграла «Сити». Для каталонцев это уже девятая победа подряд."
     assert post_to_item(_post(recap, message_at=NOW - timedelta(hours=10)), SOURCE, NOW, 24, lexicon) is None
-    assert post_to_item(_post(recap, message_at=NOW - timedelta(minutes=20)), SOURCE, NOW, 24, lexicon) is None
+    assert post_to_item(_post(recap, message_at=NOW - timedelta(minutes=20)), SOURCE, NOW, 24, lexicon) is not None
+    assert post_to_item(_post(recap, message_at=NOW - timedelta(minutes=40)), SOURCE, NOW, 24, lexicon) is None
     live = "«Барселона» ведёт 1:0. Фермин забил на 12-й минуте домашнего матча."
     assert post_to_item(_post(live, message_at=NOW - timedelta(minutes=8)), SOURCE, NOW, 24, lexicon) is not None
     lineups = "СОСТАВЫ НА СУПЕРМАТЧ «БАРСЫ» И «СИТИ»\nВратари и защитники уже названы официально клубами."

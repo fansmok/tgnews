@@ -114,6 +114,9 @@ def main() -> int:
         write_json(run_dir / "voice.json", {"comment": None, "reason": "voice_not_configured", "engine": "gemini"})
         print("voice skipped")
         return 0
+    if (run_dir / "voice.json").exists() and not (run_dir / "rework.json").exists():
+        print("voice reused")
+        return 0
     copy = read_json(run_dir / "copy.json")
     quote = copy.get("quote") or {}
     known = "\n".join(
