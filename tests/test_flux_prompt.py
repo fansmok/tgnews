@@ -167,6 +167,28 @@ def test_pending_task_is_resumed_without_a_second_create(tmp_path, monkeypatch):
     assert created["n"] == 0
     assert meta["task_id"] == "task-1"
     assert dest.exists()
+    dest.unlink()
+    try:
+        flux._render_once(photo, None, "другой промпт", dest, model=spec)
+    except AssertionError:
+        raise
+    assert created["n"] == 0
+
+
+def test_unrecorded_kie_task_does_not_create_another(tmp_path, monkeypatch):
+    from newsagent import flux
+
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(b"jpeg-bytes")
+    dest = tmp_path / "designed.jpg"
+    (tmp_path / "kie-job.json").write_text('{"status": "creating"}', encoding="utf-8")
+    monkeypatch.setattr(flux, "_create_task", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("second Kie task")))
+    try:
+        flux._render_once(photo, None, "prompt", dest, model={"id": "nano-banana-2-1", "label": "Nano Banana 2.1"})
+    except flux.FluxUnavailable as exc:
+        assert "not recorded" in str(exc)
+    else:
+        raise AssertionError("creating job must not open a second task")
 
 
 def test_fallback_publishes_the_source_photo_unchanged(tmp_path, monkeypatch):

@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -485,10 +485,25 @@ def reject_empty_reaction(run_dir: Path, payload: dict) -> bool:
     return True
 
 
+def _channel_taken_minutes() -> set[datetime]:
+    """Минуты, на которые в канале уже стоит отложка или пост. preparing сюда не входит: это свой текущий слот."""
+    try:
+        adopt_channel()
+    except Exception:
+        pass
+    conn = connect(repo_root() / "memory" / "news.db")
+    taken: set[datetime] = set()
+    for row in conn.execute("SELECT publish_at FROM slots WHERE status IN ('scheduled', 'queued', 'sent')"):
+        taken.add(parse_iso(row["publish_at"]).replace(microsecond=0))
+    return taken
+
+
 def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     run_dir = resolve(run_dir_rel)
     plan_path = run_dir / "slot-plan.json"
     slot_key = str(read_json(plan_path).get("publish_at") or "") if plan_path.exists() else ""
+    if slot_key and parse_iso(slot_key).replace(microsecond=0) in _channel_taken_minutes():
+        return {"stage": "produce", "status": "slot_busy", "detail": "на эту минуту в канале уже есть пост"}, 2
     load_model(run_dir, slot_key or run_dir.name)
     copy_ready = threading.Event()
     photo_ready = threading.Event()
@@ -779,6 +794,10 @@ def _prepare_one(slot: dict, fresh: bool = False) -> dict:
 
 def _produce_one(item: dict) -> dict:
     payload, code = produce_run(item["run_dir"])
+    if payload.get("status") == "slot_busy":
+        item["status"] = "slot_busy"
+        item["detail"] = payload.get("detail") or ""
+        return item
     payload, code = _auto_rework(item["run_dir"], payload, code)
     if code == 0:
         item["status"] = "ready"
@@ -817,11 +836,19 @@ def _keep_rhythm(items: list[dict]) -> list[str]:
 def stage_prepare(args) -> int:
     """Слоты, которым пора, до критика одним вызовом: open_post + scout по очереди, produce параллельно."""
     plan = _read_plan()
+    if not plan:
+        return emit({"stage": "prepare", "status": "no_plan", "detail": "нет слотов: сначала pipeline.py day"}, 1)
     slots = plan.get("slots") or []
     if args.skip_regular:
         slots = [slot for slot in slots if slot["reason"] != "regular"]
+    try:
+        adopt_channel()
+    except Exception:
+        pass
+    taken = {moment.replace(microsecond=0) for moment in occupied_slots(connect(repo_root() / "memory" / "news.db"))}
+    slots = [slot for slot in slots if parse_iso(slot["publish_at"]).replace(microsecond=0) not in taken]
     if not slots:
-        return emit({"stage": "prepare", "status": "no_plan", "detail": "нет слотов: сначала pipeline.py day"}, 1)
+        return emit({"stage": "prepare", "status": "empty", "detail": "свободных слотов нет"}, 2)
     items = [_prepare_one(slot) for slot in slots]
     opened = [item for item in items if item.get("title")]
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
@@ -876,7 +903,7 @@ def _release_picked(story: dict) -> None:
 def _produce_or_replace(item: dict) -> dict:
     """Машинный брак не оставляет минуту пустой: берём следующий сюжет с каналов."""
     item = _produce_one(item)
-    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "open_error", "exhausted", "billing"} and item.get("title"):
+    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "open_error", "exhausted", "billing", "slot_busy"} and item.get("title"):
         replaced = _replace_failed(item["run_dir"])
         if replaced.get("status") == "billing":
             item["status"] = "billing"

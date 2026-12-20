@@ -429,12 +429,24 @@ def _render_once(
         "model_label": spec["label"],
         "resolution": CARD_RESOLUTION,
     }
-    if job.get("input_key") == key and job.get("status") == "success" and dest.exists() and job.get("task_id"):
+    # Один run_dir — одна платная задача, даже если промпт чуть изменился.
+    if job.get("task_id") and job.get("status") == "success" and dest.exists():
         return {**meta, "task_id": str(job["task_id"])}
-    if job.get("input_key") == key and job.get("status") == "fail" and job.get("task_id"):
+    if job.get("task_id") and job.get("status") == "fail":
         raise FluxUnavailable(str(job.get("error") or "generation failed"))
-    task_id = str(job.get("task_id") or "") if job.get("input_key") == key else ""
+    if job.get("status") == "creating" and not job.get("task_id"):
+        raise FluxUnavailable("previous Kie task was not recorded")
+    task_id = str(job.get("task_id") or "")
     if not task_id:
+        _write_job(
+            dest,
+            {
+                "status": "creating",
+                "input_key": key,
+                "model": spec["id"],
+                "model_label": spec["label"],
+            },
+        )
         urls = []
         if reference is not None:
             urls.append(upload_reference_cached(reference))
@@ -563,10 +575,13 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
     spec = model_by_id(MODEL)
     key = _input_key(photo, prompt, spec, 0)
     job = _read_job(dest)
-    task_id = str(job.get("task_id") or "") if job.get("input_key") == key else ""
-    if job.get("input_key") == key and job.get("status") == "fail" and task_id:
+    task_id = str(job.get("task_id") or "")
+    if job.get("status") == "fail" and task_id:
         raise FluxUnavailable(str(job.get("error") or "translation failed"))
+    if job.get("status") == "creating" and not task_id:
+        raise FluxUnavailable("previous Kie task was not recorded")
     if not task_id:
+        _write_job(dest, {"status": "creating", "input_key": key, "model": spec["id"]})
         task_id = _create_task(
             [upload_image(photo)],
             prompt,

@@ -120,7 +120,10 @@ def _pending_stamps(qstash: str) -> set[str]:
     latest: dict[str, dict] = {}
     for row in _log_rows(qstash):
         message_id = str(row.get("messageId") or "")
-        if message_id and message_id not in latest:
+        if not message_id:
+            continue
+        previous = latest.get(message_id)
+        if previous is None or int(row.get("time") or 0) >= int(previous.get("time") or 0):
             latest[message_id] = row
     now_ms = int(now_msk().timestamp() * 1000)
     found: set[str] = set()
@@ -151,6 +154,7 @@ def _publish(qstash: str, webhook: str, hook_token: str, moment: datetime) -> No
             "Content-Type": "application/json",
             "Upstash-Not-Before": str(int(moment.timestamp())),
             "Upstash-Deduplication-Id": f"news-wake-{stamp}",
+            "Upstash-Retries": "0",
             "Upstash-Forward-Authorization": f"Bearer {hook_token}",
             "Upstash-Forward-Content-Type": "application/json",
             "Upstash-Forward-Idempotency-Key": f"news-wake-{stamp}",

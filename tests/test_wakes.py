@@ -58,6 +58,7 @@ def test_each_future_minute_is_published_once(monkeypatch):
     request = posts[0]
     assert request.get_header("Upstash-not-before") == str(int(moment.timestamp()))
     assert request.get_header("Upstash-deduplication-id") == moment.strftime("news-wake-%Y%m%dT%H%M")
+    assert request.get_header("Upstash-retries") == "0"
     assert request.full_url == "https://qstash.upstash.io/v2/publish/https://example.test/hook"
     assert b"hook-secret" not in request.data
     assert b"qstash-secret" not in request.data
@@ -148,3 +149,29 @@ def test_pending_wake_on_the_second_log_page_is_kept(monkeypatch):
     result = arm_wakes([moment])
     assert result["scheduler"] == "armed"
     assert [item.get_method() for item in seen] == ["GET", "GET"]
+
+
+def test_latest_delivered_event_is_not_treated_as_waiting(monkeypatch):
+    monkeypatch.setenv("QSTASH_TOKEN", "qstash-secret")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_TOKEN", "hook-secret")
+    moment = (datetime.now(MSK) + timedelta(hours=2)).replace(second=0, microsecond=0)
+    body = base64.b64encode(json.dumps({"source": "wake", "prepare_at": iso(moment)}).encode()).decode()
+    logs = {
+        "events": [
+            {"messageId": "msg-wait", "state": "CREATED", "time": 100, "nextDeliveryTime": int(moment.timestamp() * 1000), "body": body},
+            {"messageId": "msg-wait", "state": "DELIVERED", "time": 200, "body": body},
+        ]
+    }
+    seen = []
+
+    def fake_open(request, timeout=0):
+        seen.append(request)
+        if request.get_method() == "GET":
+            return _Response(json.dumps(logs).encode(), status=200)
+        return _Response(b"{}")
+
+    monkeypatch.setattr("newsagent.wakes.urllib.request.urlopen", fake_open)
+    result = arm_wakes([moment])
+    assert result["scheduler"] == "armed"
+    assert [item.get_method() for item in seen] == ["GET", "POST"]

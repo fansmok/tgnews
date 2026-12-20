@@ -144,11 +144,49 @@ def test_prepare_can_skip_regular_slots(tmp_path: Path, monkeypatch):
     write_json(plan, {"date": pipeline.now_msk().date().isoformat(), "slots": slots, "prepared": []})
     monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
     monkeypatch.setattr(pipeline, "note", lambda *args: None)
+    monkeypatch.setattr(pipeline, "adopt_channel", lambda: {"status": "skipped"})
+    monkeypatch.setattr(pipeline, "occupied_slots", lambda _conn: set())
     seen = []
     monkeypatch.setattr(pipeline, "_prepare_one", lambda slot, fresh=False: seen.append(slot["reason"]) or {**slot, "status": "no_news"})
     code = pipeline.stage_prepare(Namespace(skip_regular=True, workers=2))
     assert code == 2
     assert seen == ["ad_overwrite"]
+
+
+def test_produce_does_not_redraw_a_minute_already_on_the_channel(tmp_path: Path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    write_json(run / "slot-plan.json", {"publish_at": "2026-12-04T10:00:00+03:00"})
+    monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
+    monkeypatch.setattr(
+        pipeline,
+        "_channel_taken_minutes",
+        lambda: {pipeline.parse_iso("2026-12-04T10:00:00+03:00")},
+    )
+    called = []
+    monkeypatch.setattr(pipeline, "copy_chain", lambda *args, **kwargs: called.append("copy") or {"problems": []})
+    monkeypatch.setattr(pipeline, "design_chain", lambda *args, **kwargs: called.append("design") or {"problems": []})
+    payload, code = pipeline.produce_run(str(run))
+    assert code == 2
+    assert payload["status"] == "slot_busy"
+    assert called == []
+
+
+def test_prepare_skips_a_minute_already_on_the_channel(tmp_path: Path, monkeypatch):
+    from argparse import Namespace
+
+    plan = tmp_path / "day-plan.json"
+    slots = [{"publish_at": "2026-12-04T10:00:00+03:00", "reason": "regular"}]
+    write_json(plan, {"date": pipeline.now_msk().date().isoformat(), "slots": slots, "prepared": []})
+    monkeypatch.setattr(pipeline, "DAY_PLAN", plan)
+    monkeypatch.setattr(pipeline, "note", lambda *args: None)
+    monkeypatch.setattr(pipeline, "adopt_channel", lambda: {"status": "ok"})
+    monkeypatch.setattr(pipeline, "occupied_slots", lambda _conn: {pipeline.parse_iso(slots[0]["publish_at"])})
+    seen = []
+    monkeypatch.setattr(pipeline, "_prepare_one", lambda slot, fresh=False: seen.append(slot) or {**slot, "title": "x"})
+    code = pipeline.stage_prepare(Namespace(skip_regular=False, workers=2))
+    assert code == 2
+    assert seen == []
 
 
 def test_critic_brief_reads_a_single_title_emoji_object(tmp_path: Path):
