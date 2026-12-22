@@ -10,6 +10,7 @@ from PIL import Image, ImageStat
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.card_layout import check_layout  # noqa: E402
 from newsagent.branding import boxes_overlap  # noqa: E402
 from newsagent.runtime import read_json, write_json  # noqa: E402
 
@@ -27,7 +28,24 @@ def review(run_dir: Path) -> dict:
     width, height = image.size
     if (width, height) != (design.get("width"), design.get("height")):
         issues.append("file size does not match design.json")
-    slots = {key: tuple(value) for key, value in (design.get("slots") or {}).items()}
+    slots = design.get("slots") or {}
+    if not isinstance(slots, dict) or any(
+        not isinstance(box, list) or len(box) != 4 or not all(isinstance(n, int) for n in box)
+        for box in slots.values()
+    ):
+        return {"verdict": "REWORK", "target": "fn-design", "issues": ["ошибка на обложке: координаты блоков"]}
+
+    if design.get("layout_version"):
+        try:
+            check_layout({"side": width, "slots": slots})
+            block = "board" if design.get("template") == "infographic" else "hero"
+            if not {"badge", "headline", "footer", block} <= slots.keys():
+                raise ValueError("неполный набор блоков обложки")
+            x, y, w, h = slots[block]
+            if max(ImageStat.Stat(image.crop((x, y, x + w, y + h))).stddev) < 3:
+                issues.append("пустая картинка под оформлением")
+        except (TypeError, ValueError) as exc:
+            issues.append(f"ошибка на обложке: {exc}")
     for name, box in slots.items():
         x, y, w, h = box
         if w < 8 or h < 8:

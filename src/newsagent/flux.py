@@ -16,7 +16,7 @@ from newsagent.runtime import write_json
 
 API = "https://api.kie.ai"
 UPLOAD = "https://kieai.redpandaai.co"
-# Тест трёх карточек. Лишние выключаются списком KIE_MODELS или одним KIE_MODEL.
+# Разные контракты Kie. На сюжет выбирается одна модель.
 MODELS = (
     {"id": "nano-banana-3", "label": "Nano Banana 3", "images": "image_input", "format": "jpg"},
     {"id": "nano-banana-2-1", "label": "Nano Banana 2.1", "images": "image_input", "format": "jpg"},
@@ -45,6 +45,11 @@ def _key() -> str:
 
 
 def model_by_id(model_id: str) -> dict:
+    alias = model_id.casefold().replace(" ", "").replace("-", "")
+    if alias in {"chatgpt", "chatgptimages", "gptimage"}:
+        return MODELS[2]
+    if alias in {"nanobanana", "nanobanan"}:
+        return MODELS[1]
     for spec in MODELS:
         if spec["id"] == model_id or spec["label"].lower() == model_id.lower():
             return spec
@@ -94,10 +99,7 @@ def load_model(run_dir: Path, key: str = "") -> dict:
             pass
     spec = pick_model(key or path.parent.name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"id": spec["id"], "label": spec["label"]}, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    write_json(path, {"id": spec["id"], "label": spec["label"]})
     return spec
 
 
@@ -297,8 +299,10 @@ def _write_job(dest: Path, payload: dict) -> None:
     write_json(_job_path(dest), payload)
 
 
-def _input_key(photo: Path, prompt: str, spec: dict, size: int) -> str:
+def _input_key(photo: Path, prompt: str, spec: dict, size: int, reference: Path | None = None) -> str:
     digest = hashlib.sha256()
+    if reference is not None:
+        digest.update(reference.read_bytes())
     digest.update(photo.read_bytes())
     digest.update(prompt.encode())
     digest.update(str(spec.get("id") or "").encode())
@@ -331,7 +335,7 @@ def _render_once(
 ) -> dict:
     """Одна платная задача Kie на этот файл. Повтор только дожидается уже созданный task_id."""
     spec = model or pick_model(str(photo))
-    key = _input_key(photo, prompt, spec, size)
+    key = _input_key(photo, prompt, spec, size, reference)
     job = _read_job(dest)
     meta = {
         "width": size,
@@ -346,6 +350,9 @@ def _render_once(
         raise ValueError("Kie job belongs to another photo")
     state = {**meta, "input_key": job.get("input_key") or key, "source_hash": source_hash}
     task_id = str(job.get("task_id") or "")
+    # У двух референсов макет определяется заданием. Нельзя наложить новую сетку на старую генерацию.
+    if reference is not None and job and job.get("input_key") != key:
+        raise ValueError("Kie task was created with different layout or data")
     if task_id and job.get("status") == "success" and dest.is_file():
         return {**meta, "task_id": task_id}
     if task_id and job.get("status") == "fail":
@@ -402,7 +409,7 @@ def nearest_aspect(width: int, height: int) -> str:
 
 
 def translation_prompt(pairs: list[dict]) -> str:
-    rows = "\n".join(f"- «{item['src']}» → «{item['ru']}»" for item in pairs[:60])
+    rows = "\n".join(f"- «{item['src']}» → «{item['ru']}»" for item in pairs)
     return "\n".join(
         [
             "Это футбольная инфографика. Нужен точный перевод надписей на русский, а не новая картинка.",
@@ -422,6 +429,8 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
         width, height = image.size
     aspect = nearest_aspect(width, height)
     prompt = translation_prompt(pairs)
+    if len(prompt) > 20000:
+        raise ValueError("translation list exceeds Kie prompt limit")
     remaining = budget
     if remaining < 30:
         raise FluxUnavailable("translation budget exhausted")

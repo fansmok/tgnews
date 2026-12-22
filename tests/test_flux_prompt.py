@@ -250,25 +250,37 @@ def _infographic_run(tmp_path):
     )
 
 
+def _legacy_ocr(path, *, source=False, numbers=("4", "2")):
+    assert path.name == ("photo.jpg" if source else "designed.jpg")
+    return {"data_complete": True, "numbers": ["4", "2"] if source else list(numbers),
+            "facts": ["Реал | 4", "Арсенал | 2"]}
+
+
+def _generated_board(dest, side):
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (side, side), "darkgreen")
+    ImageDraw.Draw(image).rectangle((100, 250, 950, 450), fill="white")
+    image.save(dest)
+
+
 def test_infographic_is_redrawn_only_when_numbers_match(tmp_path, monkeypatch):
     import sys
     from newsagent.runtime import read_json, repo_root
 
     _infographic_run(tmp_path)
+    monkeypatch.setenv("KIE_API_KEY", "test")
     calls = {"n": 0}
 
     def fake_render(photo, reference, prompt, dest, side, model=None):
         calls["n"] += 1
-        dest.write_bytes(b"redrawn")
+        _generated_board(dest, side)
         return {"task_id": "card", "model": "nano-banana", "model_label": "Nano Banana 2.1", "width": side, "height": side}
 
-    monkeypatch.setattr("newsagent.flux.render_infographic", fake_render)
-    monkeypatch.setattr("newsagent.vision.numbers_of", lambda path: ["9"])
     sys.path.insert(0, str(repo_root() / "scripts"))
     import compose_photo
 
     monkeypatch.setattr(compose_photo, "render_infographic", fake_render)
-    monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["9"])
+    monkeypatch.setattr(compose_photo, "read_board", lambda path, **kw: _legacy_ocr(path, numbers=["9"], **kw))
     monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
     assert compose_photo.main() == 1
     assert calls["n"] == 1
@@ -278,7 +290,7 @@ def test_infographic_is_redrawn_only_when_numbers_match(tmp_path, monkeypatch):
     assert not (tmp_path / "designed.jpg").exists()
 
     calls["n"] = 0
-    monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["4", "2"])
+    monkeypatch.setattr(compose_photo, "read_board", _legacy_ocr)
     assert compose_photo.main() == 1
     assert calls["n"] == 0
     design = read_json(tmp_path / "design.json")
@@ -291,23 +303,26 @@ def test_infographic_redraw_succeeds_when_numbers_match(tmp_path, monkeypatch):
     from newsagent.runtime import read_json, repo_root
 
     _infographic_run(tmp_path)
+    monkeypatch.setenv("KIE_API_KEY", "test")
     calls = {"n": 0}
 
     def fake_render(photo, reference, prompt, dest, side, model=None):
         calls["n"] += 1
-        dest.write_bytes(b"redrawn")
+        _generated_board(dest, side)
         return {"task_id": "card", "model": "nano-banana", "model_label": "Nano Banana 2.1", "width": side, "height": side}
 
     sys.path.insert(0, str(repo_root() / "scripts"))
     import compose_photo
 
     monkeypatch.setattr(compose_photo, "render_infographic", fake_render)
-    monkeypatch.setattr(compose_photo, "numbers_of", lambda path: ["4", "2"])
+    monkeypatch.setattr(compose_photo, "read_board", _legacy_ocr)
     monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
     assert compose_photo.main() == 0
     assert calls["n"] == 1
     design = read_json(tmp_path / "design.json")
     assert design["status"] == "ok"
     assert design["numbers_ok"] is True
+    assert design["rows_ok"] and design["rows"] == 2
+    assert read_json(tmp_path / "photo-kind.json")["facts"][-1] == "Арсенал | 2"
     assert compose_photo.main() == 0
     assert calls["n"] == 1

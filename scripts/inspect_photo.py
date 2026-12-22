@@ -31,13 +31,17 @@ def main() -> int:
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
     cache = run_dir / "photo-kind.json"
     analysis = read_json(cache) if cache.exists() else {}
-    reused = analysis.get("source_hash") == digest and analysis.get("story_url") == story.get("url")
+    context = "\n".join(str(story.get(key) or "") for key in ("title", "summary", "action"))
+    context_hash = hashlib.sha256(context.encode()).hexdigest()
+    reused = (analysis.get("source_hash") == digest and analysis.get("story_url") == story.get("url")
+              and analysis.get("context_hash") == context_hash)
     if not reused:
         analysis = analyze(story, image)
     visual = "infographic" if is_infographic(analysis) else "photo"
     payload = {
         **analysis,
         "source_hash": digest,
+        "context_hash": context_hash,
         "story_url": story.get("url"),
         "visual": visual,
         "label": label_for(analysis) if visual == "infographic" else "",

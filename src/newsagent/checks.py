@@ -8,6 +8,7 @@ from pathlib import Path
 from PIL import Image
 
 from newsagent.branding import infographic_side
+from newsagent.card_layout import copy_key
 from newsagent.channel import moment_hours
 from newsagent.caption import contains_ad, looks_like_audience_poll, longest_common_run, mostly_cyrillic, render_post
 from newsagent.copytext import (
@@ -269,6 +270,9 @@ def machine_check(run_dir: Path) -> dict:
         else:
             if size != expected:
                 _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
+            elif design.get("layout_version") and (design.get("copy_key") != copy_key(copy)
+                    or design.get("card_hash") != hashlib.sha256(design_path.read_bytes()).hexdigest()):
+                _fail(checks, "design", "версия обложки не соответствует тексту или файл заменён")
             elif design.get("engine") == "photo" and not source_fallback:
                 _fail(checks, "design", "source photo was not redesigned")
             elif design.get("engine") == "infographic-frame":

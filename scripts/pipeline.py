@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from copy_workflow import prepare_fallback, start_revision  # noqa: E402
+from newsagent.card_layout import copy_key  # noqa: E402
 from newsagent.channel import footer, moment_hours  # noqa: E402
 from newsagent.checks import critic_approved, reaction_issue, review_fingerprint  # noqa: E402
 from newsagent.ads import select_ad_entries  # noqa: E402
@@ -369,6 +370,14 @@ def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
     if copy is not None:
         payload["copy"] = "needs_llm" if copy.get("needs_llm_copy") else ("ok" if not copy["problems"] else "issues")
     problems = (copy or {}).get("problems", []) + (design or {}).get("problems", [])
+    if design is None and not problems and (run_dir / "design.json").is_file() and (run_dir / "copy.json").is_file():
+        card = read_json(run_dir / "design.json")
+        if card.get("layout_version") and card.get("copy_key") != copy_key(read_json(run_dir / "copy.json")):
+            for script, flags in (("compose_photo.py", ["--refresh-text"]), ("review_photo.py", [])):
+                code, out = run(script, "--run-dir", str(run_dir), *flags)
+                if code:
+                    problems.append(f"{script}: {out}")
+                    break
     if problems:
         payload["problems"] = problems
     if design is not None:
@@ -455,9 +464,12 @@ def write_critic_brief(run_dir: Path) -> Path:
     elif design.get("source_file"):
         lines.append(f"Оригинал для сверки: `{root / design['source_file']}`")
         lines.append(f"Бейдж «{design.get('badge')}», заголовок «{design.get('headline')}».")
+        if design.get("layout_version"):
+            lines.append("Сверь статус события, одну рубрику и подпись. Проверь края рамки, лица, жесты и последнюю строку.")
     if story.get("visual") == "infographic":
         lines.append(f"Инфографика {kind.get('subtype') or ''}. Сверь все строки.")
-    if numbers:
+    row_numbers = re.findall(r"\d+", " ".join(map(str, facts)))
+    if numbers and row_numbers != re.findall(r"\d+", " ".join(map(str, numbers))):
         lines.append("Цифры источника: " + ", ".join(map(str, numbers)))
     if facts:
         lines.extend(["Факты картинки:", *map(str, facts)])
