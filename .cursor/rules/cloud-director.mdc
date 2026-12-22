@@ -1,15 +1,6 @@
 ---
-description: Cloud Automation и Director — только пакетный выпуск (day→prepare→critic→release)
+description: Точка входа Cloud Automation
 alwaysApply: true
 ---
 
-Любой запуск по cron/webhook/Manual на этом репозитории = Director. Полные шаги: `.cursor/automation-instructions.txt` и `agents/fn-director.md`. Кратко:
-
-1. Webhook с непустым `context` (текст рекламы) → `ingest_ad.py`, иначе шаг 0 пропустить.
-2. `python3 scripts/pipeline.py day` — idle (код 2): конец, без Task. Сообщи `next_prepare_at` и `scheduler`. `unarmed`/`failed` — перескажи `scheduler_detail`. batch: дальше, готовить только `slots`. Следующие пробуждения ставит сам скрипт (`wakes`), cron каждые 15 минут не нужен. Утренний cron уже `0 6 * * *` UTC (9:00 МСК), его не переписывай. `timetable` — расписание дня, его не выпускай. Утро записывает сетку и кладёт в `slots` только первую новость, обычно в 10:00 МСК. Остальные обычные посты — за 30 минут до выхода, по свежей ленте. Перебития рекламы — за 30 минут до начала рекламы (если сигнал позже — в этом же прогоне). В дне всегда 4 обычных поста; каждая обычная реклама добавляет 2 перебития, трансляция — 3. Окно из-за рекламы не отменяется. Реклама после новости может быть в любой час; если она накрывает 10:00 или её перебитие вышло бы раньше новости, скрипт сам сдвигает новость раньше, не раньше 8:00. Время слотов не переписывай. `grid_warning` в ответе — день короткий, так не закрывай.
-3. `python3 scripts/pipeline.py prepare` — один вызов, ждать до 20 минут, не опрашивать в цикле. Вебхук + `channel_warning` → `prepare --skip-regular`.
-4. `needs_copy` → Task fn-copy → `after_copy` на каждый run_dir.
-5. Task fn-critic параллельно на все ready (промпт Task: 2 строки — роль и run_dir). REWORK → rework, снова critic, ≤2 раз.
-6. `python3 scripts/pipeline.py release`. Минута слота не пустует: критик не PASS или `duplicate` — скрипт ищет другую новость, в том числе чуть старше (до 12 замен). Пока в ответе есть `replacements`, критик на эти run_dir и снова `release`. Стоп, только когда `replacements` нет. `fixer=needed` → Task fn-fixer.
-
-Запрещено: писать текст поста, вердикт критика, поштучные open_post/scout/produce/publish/finish, сброс stories/slots в news.db.
+Только при выпуске по cron, webhook или Manual следуй `.cursor/automation-instructions.txt`. Если уже получил эти инструкции в Dashboard, повторно не читай. Внутренние роли выполняют только свою задачу.

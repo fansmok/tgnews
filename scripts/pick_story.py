@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.channel import file as channel_file  # noqa: E402
 from newsagent.editor import cached_ratings, final_score  # noqa: E402
 from newsagent.memory import connect, is_duplicate, pick_story_record, recent_titles  # noqa: E402
-from newsagent.runtime import iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import file_lock, iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
 
 BATCH_URLS = "memory/batch-urls.json"
 
@@ -35,6 +35,7 @@ def batch_urls() -> set[str]:
 def select_unskipped(pool: list[dict], limit: int, rate, claim) -> tuple[dict | None, dict, str]:
     """Идёт по шорт-листам дальше, если редактор забраковал свежие: следующий список чуть старше."""
     engine = "none"
+    limit = max(1, limit)
     offset = 0
     while offset < len(pool):
         shortlist = pool[offset : offset + limit]
@@ -51,9 +52,10 @@ def select_unskipped(pool: list[dict], limit: int, rate, claim) -> tuple[dict | 
 
 def remember_batch_url(url: str) -> None:
     path = repo_root() / BATCH_URLS
-    urls = batch_urls()
-    urls.add(url)
-    write_json(path, {"date": now_msk().date().isoformat(), "urls": sorted(urls), "updated_at": iso(now_msk())})
+    with file_lock(path.with_suffix(".lock")):
+        urls = batch_urls()
+        urls.add(url)
+        write_json(path, {"date": now_msk().date().isoformat(), "urls": sorted(urls), "updated_at": iso(now_msk())})
 
 
 def main() -> int:

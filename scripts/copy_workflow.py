@@ -1,0 +1,84 @@
+"""Данные для резервного копирайтера и границы повторной обработки."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from newsagent.channel import file as channel_file
+from newsagent.channel import prompt_rules, topic
+from newsagent.copytext import source_for_copy
+from newsagent.runtime import read_json, write_json
+from write_copy import SITE_RULE, TELEGRAM_RULE, from_telegram, image_note
+from write_voice import voice_context, voice_rules
+
+
+def start_revision(folder: Path, issues: list[str], *, voice_only: bool) -> None:
+    """Отзываем только изменяемые материалы. История замечаний сама по себе не запускает ИИ."""
+    for name in ("critic.json", "machine.json", "copy-brief.md", "voice.json"):
+        (folder / name).unlink(missing_ok=True)
+    if not voice_only:
+        (folder / "copy.json").unlink(missing_ok=True)
+    write_json(folder / "rework.json", {"issues": issues, "voice_only": voice_only})
+
+
+def _source(story: dict) -> str:
+    return source_for_copy(story.get("title") or "", story.get("summary") or "", "")[0]
+
+
+def _artifact(path: Path) -> dict:
+    try:
+        data = read_json(path)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _valid_copy(data: dict) -> bool:
+    quote = data.get("quote")
+    return (
+        isinstance(data.get("title"), str) and bool(data["title"].strip())
+        and all(isinstance(data.get(key, []), list) and all(isinstance(s, str) for s in data.get(key, []))
+                for key in ("paragraphs", "bold_spans"))
+        and (quote is None or (isinstance(quote, dict) and isinstance(quote.get("text"), str)
+                               and isinstance(quote.get("author"), str)))
+    )
+
+
+def prepare_fallback(folder: Path) -> list[str]:
+    """Дать Cursor только недостающие части. Вернуть пустой список, когда обе готовы."""
+    story = read_json(folder / "story.json")
+    copy_path, voice_path = folder / "copy.json", folder / "voice.json"
+    copy, voice = _artifact(copy_path), _artifact(voice_path)
+    soul = channel_file("voice").read_text(encoding="utf-8")
+    skip, avoid = voice_context(folder, soul)
+    missing = []
+    if not _valid_copy(copy):
+        missing.append("copy.json")
+    elif copy.get("engine") != "gemini":
+        # Источник вставляет скрипт. Модели не нужно печатать его снова.
+        write_json(copy_path, {**copy, "engine": "cursor", "source_text": _source(story)[:4000]})
+    if skip:
+        write_json(voice_path, {"comment": None, "reason": skip, "engine": "rule"})
+    elif ("comment" not in voice or not isinstance(voice["comment"], (str, type(None)))
+          or voice.get("reason") == "gemini_unavailable"):
+        missing.append("voice.json")
+    brief = folder / "copy-brief.md"
+    if not missing:
+        brief.unlink(missing_ok=True)
+        return []
+    lines = ["Запиши только " + ", ".join(missing), f"Тема — {topic()}"]
+    if "copy.json" in missing:
+        lines += [prompt_rules(channel_file("editorial").read_text(encoding="utf-8")),
+                  TELEGRAM_RULE if from_telegram(story) else SITE_RULE]
+    if "voice.json" in missing:
+        lines.append(voice_rules(soul, avoid))
+    feedback = _artifact(folder / "rework.json")
+    if feedback.get("issues"):
+        lines.append("Замечания к прошлой версии — " + " / ".join(feedback["issues"]))
+    if "copy.json" in missing:
+        lines += [image_note(story, _artifact(folder / "photo-kind.json")), "Источник", _source(story)]
+    else:
+        text = {key: copy.get(key) for key in ("title", "paragraphs", "quote") if copy.get(key)}
+        lines += ["Готовый текст", json.dumps(text, ensure_ascii=False)]
+    brief.write_text("\n".join(filter(None, lines)) + "\n", encoding="utf-8")
+    return missing

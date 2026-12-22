@@ -1,10 +1,11 @@
 """Редактор выпуска: Gemini выбирает из шортлиста самую яркую новость, как это сделал бы человек."""
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 
 from newsagent.gemini import GeminiUnavailable, generate_json
-from newsagent.runtime import iso, now_msk, parse_iso, read_json, repo_root, write_json
+from newsagent.runtime import file_lock, iso, now_msk, parse_iso, read_json, repo_root, write_json
 
 SCHEMA = {
     "type": "OBJECT",
@@ -31,7 +32,10 @@ def _line(index: int, item: dict) -> str:
     if (item.get("coverage") or 1) > 1:
         meta += f", источников {item['coverage']}"
     summary = (item.get("summary") or "").replace("\n", " ")[:SUMMARY_CHARS]
-    return f"[{index}] {item.get('title')} — {summary} ({meta})"
+    title = str(item.get("title") or "").replace("\n", " ").strip()
+    if summary and title.startswith(summary):
+        summary = ""
+    return f"[{index}] {title}" + (f" — {summary}" if summary else "") + f" ({meta})"
 
 
 def prompt(items: list[dict], recent_titles: list[str]) -> str:
@@ -55,7 +59,7 @@ def rank(items: list[dict], recent_titles: list[str] | None = None) -> dict:
     if not items:
         return {"engine": "none", "ratings": {}}
     try:
-        data, model = generate_json(prompt(items, recent_titles or []), SCHEMA, temperature=0.1)
+        data, model = generate_json(prompt(items, recent_titles or []), SCHEMA, temperature=0.1, max_output=128 + 40 * len(items))
     except GeminiUnavailable as exc:
         return {"engine": "score", "detail": str(exc), "ratings": {}}
     ratings: dict[int, dict] = {}
@@ -74,19 +78,37 @@ def cache_path():
 
 
 def cached_ratings(shortlist: list[dict], recent_titles: list[str]) -> tuple[dict[str, dict], str]:
-    """Оценка новости живёт 12 часов на все запуски: Gemini видит только новые URL."""
+    """Оцениваем URL один раз за 12 ч, кроме изменённых постов. Общий кэш для всех слотов."""
     path = cache_path()
-    now = now_msk()
-    stored = read_json(path).get("by_url") if path.exists() else {}
-    known = {url: row for url, row in (stored or {}).items() if now - parse_iso(row["at"]) < CACHE_TTL}
-    missing = [item for item in shortlist if item["url"] not in known]
-    engine = "cache"
-    if missing:
-        result = rank(missing, recent_titles)
-        engine = result["engine"]
-        for index, rating in result["ratings"].items():
-            known[missing[index]["url"]] = {**rating, "at": iso(now)}
-        if result["ratings"] or len(known) != len(stored or {}):
+    with file_lock(path.with_suffix(".lock")):
+        now = now_msk()
+        try:
+            stored = read_json(path).get("by_url") or {}
+        except (OSError, ValueError, AttributeError):
+            stored = {}
+        known = {}
+        for url, row in stored.items() if isinstance(stored, dict) else ():
+            try:
+                if (timedelta(0) <= now - parse_iso(row["at"]) < CACHE_TTL
+                        and type(row["importance"]) is int and type(row["skip"]) is bool):
+                    known[url] = row
+            except (TypeError, KeyError, ValueError):
+                continue
+        missing, versions = [], {}
+        for url, item in {item["url"]: item for item in shortlist}.items():
+            text = "\n".join(str(item.get(k) or "").strip() for k in ("title", "summary", "post_text"))
+            versions[url] = hashlib.sha256(text.encode()).hexdigest()
+            if known.get(url, {}).get("version") != versions[url]:
+                known.pop(url, None)
+                missing.append(item)
+        engine = "cache"
+        if missing:
+            result = rank(missing, recent_titles)
+            engine = result["engine"]
+            for index, rating in result["ratings"].items():
+                url = missing[index]["url"]
+                known[url] = {**rating, "at": iso(now), "version": versions[url]}
+        if known != stored:
             write_json(path, {"by_url": known})
     return known, engine
 

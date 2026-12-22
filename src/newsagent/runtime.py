@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -148,7 +149,8 @@ def append_incident(
     path = queue_path or (repo_root() / "memory" / "pipeline-fix-queue.md")
     stamp = now_msk().strftime("%Y%m%d-%H%M")
     slug = "-".join(part for part in (role, category) if part)[:40]
-    inc_id = f"INC-{stamp}-{slug}"
+    suffix = hashlib.sha256(dumps([role, run_id, category, severity, what]).encode()).hexdigest()[:10]
+    inc_id = f"INC-{stamp}-{slug}-{suffix}"
     block = f"""
 ## {inc_id}
 status: open
@@ -177,8 +179,11 @@ category: {category}
 - pending
 """
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists():
-        path.write_text("# Pipeline fix queue\n", encoding="utf-8")
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(block)
+    with file_lock(path.with_suffix(".lock")):
+        if not path.exists():
+            path.write_text("# Pipeline fix queue\n", encoding="utf-8")
+        elif f"## {inc_id}\n" in path.read_text(encoding="utf-8"):
+            return inc_id
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(block)
     return inc_id

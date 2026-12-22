@@ -24,6 +24,13 @@ def topic() -> str:
     return str(load().get("topic") or "").strip()
 
 
+def prompt_rules(document: str) -> str:
+    """Примеры оформления остаются в памятке. Стиль без разметки передаём целиком."""
+    _, start, rest = document.partition("<!-- prompt -->")
+    rules, end, _ = rest.partition("<!-- /prompt -->")
+    return rules.strip() if start and end and rules.strip() else document.strip()
+
+
 def visual() -> dict:
     return load()["visual"]
 

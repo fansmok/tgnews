@@ -1,6 +1,6 @@
 ---
-description: Директор футбольного пайплайна не выполняет роли сам
+description: Разделение ролей выпуска
 alwaysApply: true
 ---
 
-Выпуск футбольной новости ведётся по `AGENTS.md`, `agents/fn-director.md` и `.cursor/rules/cloud-director.mdc` (пакетно: day → prepare → fn-critic → release). Если слот не PASS или публикация вернула duplicate, release сам берёт другую новость, и так пока пост не вышел или лента не кончилась. Механика — `scripts/pipeline.py`; смысловой gate — `fn-critic`; `fn-copy` и `fn-fixer` — только по сигналу скрипта. Director не пишет текст поста и не выносит вердикт критика. Поштучные scout/produce/publish в Automation не использовать.
+В Automation только пакетный pipeline.py. Director не пишет пост и не даёт PASS. Роли получают только своё имя и run_dir. Поштучные этапы оставь для ручной отладки.

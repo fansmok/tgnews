@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
+
+from newsagent.difficulties import SECRET_MARKERS as REPORT_SECRETS
 
 ALLOWED_PREFIXES = (
     "agents/",
@@ -12,11 +15,14 @@ ALLOWED_PREFIXES = (
     ".cursor/agents/",
     ".cursor/skills/",
     ".cursor/rules/",
+    ".cursor/automation-instructions.txt",
+    ".cursor/automation-run-prompt.txt",
     "shared/",
     "scripts/",
     "src/",
     "tests/",
     "memory/pipeline-fix-queue.md",
+    "memory/optimization-notes.md",
     "AGENTS.md",
     "README.md",
     "CURSOR-CLOUD-RUNBOOK.md",
@@ -49,18 +55,10 @@ def git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def changed_files(repo: Path) -> list[str]:
-    result = git(repo, ["status", "--porcelain"])
+    result = git(repo, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"])
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or "git status failed")
-    files: list[str] = []
-    for line in result.stdout.splitlines():
-        if len(line) < 4:
-            continue
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        files.append(path.strip('"'))
-    return files
+        raise RuntimeError("git status failed")
+    return [line[3:] for line in result.stdout.split("\0") if len(line) > 3]
 
 
 def is_forbidden(path: str) -> bool:
@@ -68,7 +66,7 @@ def is_forbidden(path: str) -> bool:
     lowered = path.lower()
     if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
         return True
-    if name.endswith(".session") or name in {"news.db", "credentials.json"}:
+    if name.endswith((".session", ".session-journal", ".pem", ".key")) or name in {"news.db", "credentials.json"}:
         return True
     if "memory/runs/" in lowered or lowered.startswith(".cursor/football-news-handoff"):
         return True
@@ -78,20 +76,20 @@ def is_forbidden(path: str) -> bool:
 def is_allowed(path: str) -> bool:
     if is_forbidden(path):
         return False
-    return any(path == prefix.rstrip("/") or path.startswith(prefix) for prefix in ALLOWED_PREFIXES)
+    return any(path.startswith(prefix) if prefix.endswith("/") else path == prefix for prefix in ALLOWED_PREFIXES)
 
 
 def safe_remote(url: str) -> str:
     parts = urlsplit(url.strip())
-    if not parts.scheme or "@" not in parts.netloc:
-        return url.strip()
-    host = parts.netloc.split("@", 1)[1]
+    if not parts.scheme:
+        return url.strip().split("?", 1)[0].split("#", 1)[0]
+    host = parts.netloc.rsplit("@", 1)[-1]
     return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def push_refspec(branch: str) -> str:
     """Автоматизация читает main. Коммит с рабочей ветки уходит туда же, без force."""
-    if branch in {"", "HEAD", "main", "master"}:
+    if branch == "main":
         return "HEAD"
     return "HEAD:main"
 
@@ -111,12 +109,15 @@ def _commit(repo: Path, message: str) -> subprocess.CompletedProcess[str]:
 
 
 def diff_has_secret(repo: Path) -> bool:
-    diff = git(repo, ["diff", "--cached"])
-    text = diff.stdout.lower()
-    return any(marker in text for marker in SECRET_MARKERS)
+    diff = git(repo, ["diff", "--cached", "--no-ext-diff", "--no-textconv", "-U0"])
+    text = "\n".join(line[1:] for line in diff.stdout.splitlines() if line.startswith("+"))
+    return bool(diff.returncode or REPORT_SECRETS.search(text) or re.search(r"gh[pousr]_[A-Za-z0-9]{20,}", text)
+                or any(marker in text.lower() for marker in SECRET_MARKERS))
 
 
 def commit_and_push(repo: Path, message: str, *, push: bool = True) -> dict:
+    if git(repo, ["diff", "--cached", "--quiet"]).returncode != 0:
+        return {"status": "refused", "reason": "index is not empty", "files": []}
     dirty = changed_files(repo)
     forbidden = [path for path in dirty if is_forbidden(path)]
     if forbidden:
@@ -124,11 +125,11 @@ def commit_and_push(repo: Path, message: str, *, push: bool = True) -> dict:
     selected = [path for path in dirty if is_allowed(path)]
     if not selected:
         return {"status": "skipped", "reason": "no durable changes", "files": []}
-    add = git(repo, ["add", "--", *selected])
+    add = git(repo, ["--literal-pathspecs", "add", "--", *selected])
     if add.returncode != 0:
         return {"status": "error", "reason": add.stderr.strip() or "git add failed"}
     if diff_has_secret(repo):
-        git(repo, ["restore", "--staged", "--", *selected])
+        git(repo, ["--literal-pathspecs", "restore", "--staged", "--", *selected])
         return {"status": "refused", "reason": "secret in diff", "files": selected}
     commit = _commit(repo, message)
     if commit.returncode != 0:
@@ -147,7 +148,7 @@ def commit_and_push(repo: Path, message: str, *, push: bool = True) -> dict:
     if pushed.returncode != 0:
         result["status"] = "needs-human"
         result["push"] = "failed"
-        result["reason"] = pushed.stderr.strip()
+        result["reason"] = "git push failed"
         return result
     result["status"] = "pushed"
     result["push"] = safe_remote(remote.stdout)

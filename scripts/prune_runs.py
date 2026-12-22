@@ -36,10 +36,18 @@ def main() -> int:
     waiting = queued_runs()
     protected |= {folder for folder, _started in rows if folder.name in waiting}
     cutoff = now_msk() - timedelta(days=max(1, args.days))
+    batches = repo_root() / "memory" / "batches"
+    for plan in batches.glob("*.json"):
+        if plan.stat().st_mtime < cutoff.timestamp():
+            plan.unlink(missing_ok=True)
+            plan.with_suffix(".lock").unlink(missing_ok=True)
     removed = 0
     freed = 0
     for folder, started in rows:
         if folder in protected or started >= cutoff:
+            continue
+        result = folder / "publish-result.json"
+        if result.exists() and read_json(result).get("status") == "delivery_unknown":
             continue
         freed += sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
         shutil.rmtree(folder)

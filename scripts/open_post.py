@@ -38,7 +38,13 @@ def main() -> int:
         return 0
     if run_dir.exists():
         # Замена сюжета: design.json, critic.json и фото прошлого сюжета не должны попасть в новую попытку.
-        shutil.rmtree(run_dir)
+        for path in run_dir.iterdir():
+            if args.fresh and path.name in {"difficulties", "ai-usage.json"}:
+                continue  # отчёты и расходы всех замен за эту минуту
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
     run_dir.mkdir(parents=True, exist_ok=True)
     now = now_msk()
     context = {

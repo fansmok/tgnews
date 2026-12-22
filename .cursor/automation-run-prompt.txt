@@ -1,1 +1,1 @@
-Director tgnews: выполни `.cursor/automation-instructions.txt` (сначала day). Утро — расписание и только первая новость; остальные посты и перебития рекламы — за 30 минут до их времени. Готовить только slots, время не переписывать.
+Выполни Instructions Automation для Director tgnews. Начни с входящей рекламы, если она есть, затем day --compact. При idle закончи.

@@ -1,13 +1,14 @@
 # Карта выпуска
 
-| Шаг | Кто | Что внутри | Артефакты | Дальше только если |
-|-----|-----|------------|-----------|--------------------|
-| day | `pipeline.py day` | doctor, реклама, перенос из паузы, расписание; в работу только слоты, которым пора (утро — первая новость, дальше за 30 мин, перебития — за 30 мин до рекламы) | `memory/day-ads.json`, `memory/day-plan.json` | `status=batch` |
-| prepare | `pipeline.py prepare` | на каждый слот из `slots`: open_post, lock_slot, fetch_news, pick_story; затем produce по 2 слота параллельно: write_copy, place_emoji, write_voice, render_caption ‖ fetch_photo, compose_photo, review_photo, validate_post; машинный FAIL — до 2 авто-rework | `story.json`, `copy.json`, `caption.html`, `design.json`, `machine.json`, `critic-brief.md` | `ready` или `needs_copy` |
-| copy | Task `fn-copy` | только для `needs_copy` (Gemini упал), затем `after_copy` (emoji, голос, caption, карточка) | `copy.json` engine=cursor | — |
-| critic | Task `fn-critic` | смысл, фото, гербы по `critic-brief.md` + картинка; вердикт `critic_verdict.py` | `critic.json` | PASS (REWORK → `pipeline.py rework`, до 2 раз) |
-| release | `pipeline.py release` | publish всех PASS (validate --require-critic, refit под свежую рекламу), finish на всю пачку | `publish-result.json`, `fixer-brief.md` | `fixer=needed` → Task `fn-fixer` |
+| Шаг | Исполнитель | Что делает | Результат |
+|-----|-------------|------------|-----------|
+| day | `pipeline.py day --compact` | Проверяет окружение, рекламу, переносы, расписание и пробуждения | При batch передаёт batch_id и slots, при idle конец |
+| prepare | `pipeline.py prepare --compact --batch-id <id>` | Резерв, отбор, фото и факты картинки, текст, гербы, голос и одна обложка, рендер при проверке | ready, approved, needs_copy или skipped |
+| copy | fn-copy только при сбое Gemini | По copy-brief.md заполняет недостающие copy.json и/или voice.json | after_copy проверяет и собирает пост |
+| critic | fn-critic на каждый ready | Сверяет пост, исходник, гербы и изображения. Передаёт версию брифа в critic_verdict.py | PASS, REJECT или REWORK до двух раз, для замены один |
+| release | `pipeline.py release --compact --batch-id <id>` | Повторно проверяет оба PASS, рекламу и доставку, ищет замены | При replacements вернуться к copy/critic и снова release. После завершения одна сводка |
+| finish | Скрипт в составе release | Собирает инциденты, аудит и очищает старые прогоны | Только при fixer=needed запустить fn-fixer по fixer-brief.md |
 
-Поштучные `scout`, `produce`, `publish`, `finish` остались для отладки одного слота.
+Планы отдельных запусков лежат в `memory/batches/<id>.json`. Старый интерфейс без обоих флагов использует `memory/day-plan.json`. Поштучные scout, produce, publish и finish оставлены для ручной отладки.
 
-Штатные ситуации (`no_news`, `feeds_down`, `gemini_down`, `rework_copy`, `rework_design`, `duplicate`, `abort_too_late`, `no_free_minute`) пишутся с `category=expected`: в очередь инцидентов не идут и фиксера не будят. Счётчик — `memory/expected-noise.json`; та же ситуация 3 разных дня за 7 — инцидент `recurring` для фиксера.
+Штатные ситуации no_news, feeds_down, gemini_down, rework_copy, rework_design, duplicate, abort_too_late и no_free_minute пишутся как expected. Три разных дня за семь в `memory/expected-noise.json` создают инцидент recurring.

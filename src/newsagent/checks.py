@@ -61,22 +61,40 @@ def review_fingerprint(run_dir: Path) -> str:
     """Вердикт относится к конкретным исходнику, тексту и картинке. Время сверяется отдельно."""
     digest = hashlib.sha256()
     design = read_json(run_dir / "design.json")
-    for name in ("story.json", "caption.json", "design.json", design["file"]):
+    for name in ("story.json", "caption.json", "design.json", design["file"], "copy.json", "emoji.json", "voice.json"):
         digest.update(hashlib.sha256((run_dir / name).read_bytes()).digest())
+    if (run_dir / "photo-kind.json").exists():
+        digest.update(hashlib.sha256((run_dir / "photo-kind.json").read_bytes()).digest())
+    if design.get("source_file") and design["source_file"] != design["file"]:
+        digest.update(hashlib.sha256((run_dir / design["source_file"]).read_bytes()).digest())
     return digest.hexdigest()
 
 
 def critic_approved(run_dir: Path) -> bool:
     try:
         verdict = read_json(run_dir / "critic.json")
-        return verdict.get("verdict") == "PASS" and verdict.get("review_hash") == review_fingerprint(run_dir)
-    except (OSError, ValueError, KeyError):
+        return (verdict.get("verdict") == "PASS" and not verdict.get("target") and not verdict.get("issues")
+                and verdict.get("review_hash") == review_fingerprint(run_dir))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
 def _figures(text: str) -> set[str]:
     text = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", text)
     return {n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)?", text)}
+
+
+def reaction_issue(copy: dict) -> str:
+    """Без слов первой стороны или сути заявления этот сюжет не выпускаем."""
+    title = (copy.get("title") or "").strip()
+    paragraphs = [part.strip() for part in copy.get("paragraphs") or [] if part and part.strip()]
+    quote = copy.get("quote") if isinstance(copy.get("quote"), dict) else None
+    missing = reaction_missing_words(title, paragraphs, quote)
+    if missing:
+        return f"нет слов {missing}"
+    if statement_missing_content(title, paragraphs, quote):
+        return "заявление без содержания: не сказано, что заявлено"
+    return ""
 
 
 def machine_check(run_dir: Path) -> dict:
@@ -123,7 +141,7 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "title", "empty or longer than 120")
     else:
         _ok(checks, "title")
-    if len(paragraphs) > 4 or any(len(part) > 320 for part in paragraphs):
+    if len(paragraphs) > 3 or any(len(part) > 320 for part in paragraphs):
         _fail(checks, "paragraphs", "too many or a paragraph is longer than 320")
     elif any(restates_title(title, part) for part in paragraphs):
         _fail(checks, "paragraphs", "paragraph repeats the title")
@@ -196,8 +214,8 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "comment", f"смеющийся знак под согласием: {mismatched_reaction(comment)}")
     elif comment_people:
         _fail(checks, "comment", "в реплике человек не из новости: " + ", ".join(comment_people))
-    elif comment and len(comment) > 220:
-        _fail(checks, "comment", "longer than 220")
+    elif comment and len(comment) > 200:
+        _fail(checks, "comment", "longer than 200")
     else:
         _ok(checks, "comment", "none" if not comment else str(len(comment)))
 
@@ -209,11 +227,9 @@ def machine_check(run_dir: Path) -> dict:
         _fail(checks, "repeat", "paragraph repeats the title")
     else:
         _ok(checks, "repeat")
-    missing_speaker = reaction_missing_words(title, paragraphs, quote if isinstance(quote, dict) else None)
-    if missing_speaker:
-        _fail(checks, "reaction", f"нет слов {missing_speaker}")
-    elif statement_missing_content(title, paragraphs, quote if isinstance(quote, dict) else None):
-        _fail(checks, "reaction", "заявление без содержания: не сказано, что заявлено")
+    issue = reaction_issue(copy)
+    if issue:
+        _fail(checks, "reaction", issue)
     else:
         _ok(checks, "reaction")
     if quote and quote_off_plot(title, paragraphs, quote if isinstance(quote, dict) else None):

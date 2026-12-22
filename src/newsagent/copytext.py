@@ -61,7 +61,14 @@ def looks_like_menu(text: str) -> bool:
 
 def source_for_copy(title: str, summary: str, page: str) -> tuple[str, bool]:
     menu = looks_like_menu(page)
-    parts = [part.strip() for part in (title, summary, "" if menu else page) if part and part.strip()]
+    parts = []
+    for raw in (title, summary, "" if menu else page):
+        part = (raw or "").strip()
+        if not part or part in parts:
+            continue
+        if len(parts) == 1 and part.startswith(parts[0] + "\n"):
+            parts.clear()
+        parts.append(part)
     return "\n".join(parts), menu
 
 

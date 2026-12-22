@@ -195,3 +195,60 @@ def test_channel_error_does_not_spend_credits_on_replacements(ready, monkeypatch
     result = pipeline.stage_release(None)
     assert result["published"] == 0
     assert result["posts"][0]["status"] == status
+
+
+def test_critic_sees_exact_cutoff_and_cannot_sign_a_changed_version(ready, monkeypatch):
+    folder = ready
+    (folder / "critic.json").unlink()
+    write_json(folder / "slot-plan.json", {"publish_at": iso(NOW + timedelta(minutes=30, seconds=1))})
+    brief = pipeline.write_critic_brief(folder).read_text()
+    assert "1801 с" in brief and "вне окна" in brief
+    version = brief.splitlines()[0].split()[-1]
+    command = ["test", "--run-dir", str(folder), "--verdict", "PASS", "--review", version]
+    monkeypatch.setattr(sys, "argv", command + ["--issue", "не уверен"])
+    assert critic_verdict.main() == 1
+    monkeypatch.setattr(sys, "argv", command + ["--target", "fn-copy"])
+    assert critic_verdict.main() == 1
+    monkeypatch.setattr(sys, "argv", command)
+    write_json(folder / "voice.json", {"comment": "⚡ — да"})
+    assert critic_verdict.main() == 1 and not (folder / "critic.json").exists()
+
+
+def test_critic_can_request_just_a_voice_revision(ready, monkeypatch):
+    version = pipeline.write_critic_brief(ready).read_text().splitlines()[0].split()[-1]
+    monkeypatch.setattr(sys, "argv", ["test", "--run-dir", str(ready), "--verdict", "REWORK",
+                                     "--review", version, "--target", "fn-copy", "--voice-only", "--issue", "смех под согласием"])
+    assert critic_verdict.main() == 0
+    assert read_json(ready / "critic.json")["voice_only"] and not critic_approved(ready)
+
+
+def test_second_prepare_with_matching_pass_only_validates(ready, monkeypatch):
+    monkeypatch.setattr(pipeline, "_channel_taken_minutes", set)
+    calls = []
+
+    def run(script, *args):
+        calls.append(script)
+        assert script == "validate_post.py"
+        return validate_post.main(), ""
+
+    monkeypatch.setattr(pipeline, "run", run)
+    result, code = pipeline.produce_run(str(ready))
+    assert code == 0 and result["status"] == "approved"
+    assert calls == ["validate_post.py"]
+
+
+def test_changed_approval_goes_back_to_critic_without_another_cover(ready, monkeypatch, capsys):
+    write_json(ready / "voice.json", {"comment": None, "reason": "review"})
+    monkeypatch.setattr(pipeline, "_read_plan", lambda: {"prepared": [str(ready)]})
+    monkeypatch.setattr(pipeline, "_replace_failed", lambda rel: pytest.fail("unnecessary replacement"))
+
+    def run(script, *args):
+        assert script == "validate_post.py"
+        monkeypatch.setattr(sys, "argv", ["validate_post", *args])
+        code = validate_post.main()
+        return code, capsys.readouterr().out.strip()
+
+    monkeypatch.setattr(pipeline, "run", run)
+    assert pipeline.stage_release(None) == 0
+    assert '"status":"needs_critic"' in capsys.readouterr().out
+    assert (ready / "critic-brief.md").exists() and not (ready / "critic.json").exists()

@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -29,7 +31,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
+from copy_workflow import prepare_fallback, start_revision  # noqa: E402
+from newsagent.channel import footer, moment_hours  # noqa: E402
+from newsagent.checks import critic_approved, reaction_issue, review_fingerprint  # noqa: E402
 from newsagent.ads import select_ad_entries  # noqa: E402
 from newsagent.ads_watch import adopt_channel, read_state, sync  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
@@ -39,7 +45,7 @@ from newsagent.difficulties import EXPECTED, collect_difficulties, report_diffic
 from newsagent.flux import load_model, non_retryable_error  # noqa: E402
 from newsagent.memory import canonical_url, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
-from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import (  # noqa: E402
     BATCH_FROM,
     DAILY_REGULAR_POSTS,
@@ -54,8 +60,7 @@ from newsagent.wakes import arm_wakes  # noqa: E402
 
 HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
 DAY_PLAN = ROOT / "memory" / "day-plan.json"
-FINAL_CHECKS = {"memory", "slot", "photo", "reaction", "subject", "stale"}
-DESIGN_CHECKS = {"design", "photo_review"}
+COMPACT = False
 MAX_AUTO_REWORK = 2
 # Слот не остаётся пустым: другая новость, в том числе чуть старше. Дальше лента кончилась.
 REPLACEMENT_LIMIT = 12
@@ -63,6 +68,10 @@ REPLACEMENT_LIMIT = 12
 
 def run(script: str, *args: str) -> tuple[int, str]:
     budget = {"compose_photo.py": 900, "publish.py": 360, "inspect_photo.py": 420}.get(script, 300)
+    env = os.environ.copy()
+    if "--run-dir" in args and script in {"pick_story.py", "inspect_photo.py", "compose_photo.py", "write_copy.py", "write_voice.py"}:
+        env["TGNEWS_USAGE_DIR"] = str(resolve(args[args.index("--run-dir") + 1]))
+        env["TGNEWS_USAGE_ROLE"] = Path(script).stem
     try:
         proc = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / script), *args],
@@ -70,6 +79,7 @@ def run(script: str, *args: str) -> tuple[int, str]:
             capture_output=True,
             text=True,
             timeout=budget,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return 124, f"{script} timeout after {budget}s"
@@ -77,8 +87,27 @@ def run(script: str, *args: str) -> tuple[int, str]:
     return proc.returncode, (lines[-1] if lines else "")
 
 
+def compact(payload: dict) -> dict:
+    """Директору нужны действия и предупреждения. Сетка и полные отчёты остаются на диске."""
+    data = dict(payload)
+    if "timetable" in data:
+        data["pending_overwrites"] = sum(row["reason"] != "regular" for row in data.pop("timetable"))
+    if data.get("replacements"):
+        data["replacements"] = [
+            {key: item[key] for key in ("run_dir", "status", "publish_at") if key in item}
+            for item in data["replacements"]
+        ]
+        data["posts"] = [row for row in data.get("posts", []) if row["status"] != "replaced"]
+    if data.get("fixer") == "skip":
+        data.pop("brief", None)
+    if data.get("machine") == "PASS":
+        for key in ("copy", "photo_review", "design_engine"):
+            data.pop(key, None)
+    return data
+
+
 def emit(payload: dict, code: int) -> int:
-    print(json.dumps(payload, ensure_ascii=False))
+    print(json.dumps(compact(payload) if COMPACT else payload, ensure_ascii=False, separators=(",", ":")))
     return code
 
 
@@ -145,7 +174,8 @@ def stage_day(args) -> int:
     if proc.returncode != 0:
         bad = [line for line in proc.stdout.splitlines() if line.startswith(("ERROR", "WARN"))]
         return emit({"stage": args.stage, "status": "doctor_error", "issues": bad}, 1)
-    code, out = run("start_run.py", "--run-id", f"dayplan-{now_msk().strftime('%Y%m%d')}")
+    batch_id = secrets.token_hex(6)
+    code, out = run("start_run.py", "--run-id", f"dayplan-{batch_id}")
     run_dir_rel = out.split("=", 1)[1] if out.startswith("run_dir=") else ""
     if code != 0 or not run_dir_rel:
         return emit({"stage": args.stage, "status": "start_error", "detail": out}, 1)
@@ -209,10 +239,16 @@ def stage_day(args) -> int:
         extra["overwrites"] = sum(1 for _moment, reason in planned if reason != "regular")
         if extra["regulars"] < DAILY_REGULAR_POSTS:
             extra["grid_warning"] = f"обычных постов {extra['regulars']} из {DAILY_REGULAR_POSTS}"
-    write_json(
-        DAY_PLAN,
-        {"date": now.date().isoformat(), "timetable": timetable, "slots": slots, "prepared": []},
-    )
+    day = {"date": now.date().isoformat(), "timetable": timetable, "slots": slots, "prepared": []}
+    if slots and COMPACT:
+        # Каждый wake/webhook продолжает собственную пачку даже после следующего day.
+        extra["batch_id"] = batch_id
+        day["created_at"] = iso(now)
+        write_json(_batch_path(batch_id), day)
+    if not COMPACT:
+        if not slots:
+            day["prepared"] = _read_plan().get("prepared") or []
+        write_json(DAY_PLAN, day)
     if not slots:
         plan = next_publish(now, ads, occupied_slots(conn)) or {}
         return emit(
@@ -246,6 +282,9 @@ def scout_run(run_dir_rel: str) -> tuple[dict, int]:
     if code == 3:
         report(run_dir, "fn-scout", [])
         return {"stage": "scout", "status": "slot_busy"}, 2
+    if code != 0:
+        report(run_dir, "fn-scout", [f"резерв минуты недоступен: {out}"], files="scripts/lock_slot.py")
+        return {"stage": "scout", "status": "lock_error"}, 1
     code, out = run("fetch_news.py", "--run-dir", run_dir_rel)
     problems = [] if code == 0 else [f"ленты недоступны: {out}"]
     code, out = run("pick_story.py", "--run-dir", run_dir_rel)
@@ -274,8 +313,12 @@ def _write_copy(run_dir_rel: str) -> dict:
     return {"problems": [f"write_copy: {out}"] if code else []}
 
 
-def _finish_copy(run_dir_rel: str) -> dict:
-    for script in ("place_emoji.py", "write_voice.py", "render_caption.py"):
+def _finish_copy(run_dir_rel: str, *, voice_only: bool = False) -> dict:
+    # validate_post рендерит окончательную подпись и проверяет лимит UTF-16.
+    steps = ["write_voice.py"]
+    if not voice_only or not (resolve(run_dir_rel) / "emoji.json").exists():
+        steps.insert(0, "place_emoji.py")
+    for script in steps:
         code, out = run(script, "--run-dir", run_dir_rel)
         if script == "write_voice.py" and code == 3:
             return {"needs_llm_copy": True, "problems": [f"Gemini не написал голос: {out}"]}
@@ -363,19 +406,14 @@ def _slot_age_line(story: dict, run_dir: Path) -> str:
     plan = read_json(run_dir / "slot-plan.json") if (run_dir / "slot-plan.json").exists() else {}
     published = parse_iso(story["published_at"]) if story.get("published_at") else None
     slot_at = parse_iso(plan["publish_at"]) if plan.get("publish_at") else None
-    if published is not None and slot_at is not None:
-        hours = (slot_at - published).total_seconds() / 3600
-        return f"Возраст источника к минуте слота: {hours:.1f} ч. Порог итога матча: 0.5 ч."
-    raw = story.get("age_hours")
-    if isinstance(raw, (int, float)):
-        return (
-            f"Возраст источника к минуте слота: {float(raw):.1f} ч "
-            "(к отбору, минута слота не указана). Порог итога матча: 0.5 ч."
-        )
-    return (
-        "Возраст источника к минуте слота: неизвестен. Порог итога матча: 0.5 ч. "
-        "Итог матча при неизвестном возрасте — REJECT."
-    )
+    threshold = moment_hours()
+    limit = f"Порог итога матча: {threshold:g} ч."
+    if published is None or slot_at is None:
+        return f"Возраст источника к минуте слота: неизвестен. {limit} Итог матча — REJECT."
+    seconds = (slot_at - published).total_seconds()
+    in_window = 0 <= seconds <= threshold * 3600
+    label = "в пределах окна" if in_window else "вне окна, итог матча — REJECT"
+    return f"Возраст источника к минуте слота: {seconds:g} с ({label}). {limit}"
 
 
 def write_critic_brief(run_dir: Path) -> Path:
@@ -395,59 +433,46 @@ def write_critic_brief(run_dir: Path) -> Path:
     crests = [
         ",".join(item.get("tags") or []) or item.get("fallback") or "?" for item in title_emojis
     ]
-    source = str(copy.get("source_text") or "")[:3000]
-    summary_text = str(story.get("summary") or "")
+    source = str(copy.get("source_text") or "").strip()
     kind = read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").exists() else {}
-    facts = [str(item).strip() for item in (kind.get("facts") or []) if str(item).strip()]
-    numbers = [str(item).strip() for item in (kind.get("numbers") or design.get("numbers_before") or []) if str(item).strip()]
-    image = run_dir / str(design.get("file") or "designed.jpg")
-    if image.is_relative_to(repo_root()):
-        image = image.relative_to(repo_root())
+    facts = kind.get("facts") or (story.get("image_facts") or {}).get("facts") or []
+    numbers = kind.get("numbers") or design.get("numbers_before") or []
+    root = run_dir.relative_to(repo_root()) if run_dir.is_relative_to(repo_root()) else run_dir
+    image = root / str(design.get("file") or "designed.jpg")
+    try:
+        version = review_fingerprint(run_dir)[:12]
+    except (OSError, KeyError, ValueError):
+        version = "неполный комплект"
     lines = [
-        "# Пост на проверку",
-        "",
-        f"Картинка: `{image}` (engine: {design.get('engine') or '?'})",
-        *(
-            [
-                "Kie недоступна: картинка — исходное фото байт в байт, без обработки. Чужую рамку не считай браком и не заказывай перерисовку. Если на фото другой человек или другой сюжет — REJECT «на фото другой сюжет»."
-            ]
-            if design.get("fallback") == "source"
-            else []
-        ),
-        f"Значки в начале заголовка (теги): {', '.join(crests) or 'нет'}",
-        f"Клубы сюжета: {', '.join(story.get('clubs') or []) or 'не определены'}",
-        f"Источник вышел: {story.get('published_at') or 'неизвестно'}, возраст {story.get('age_hours', '?')} ч",
+        f"# Проверка --review {version}",
+        "Решение: сначала смысл. Без самого события — «из поста неясно, что случилось». Итог матча решай по смыслу.",
         _slot_age_line(story, run_dir),
-        f"Цифры источника: {', '.join(numbers) or 'на картинке чисел нет'}",
+        f"Картинка: `{image}`. Подпись канала {footer()}.",
+        f"Гербы: {', '.join(crests) or 'нет'}. Клубы сюжета: {', '.join(story.get('clubs') or []) or '?'}",
     ]
-    if design.get("source_file") and design.get("fallback") != "source":
-        lines.append(f"Оригинал для сверки: `{run_dir / design['source_file']}`")
-        lines.append(f"Макет {design.get('subtype') or design.get('template')}, бейдж «{design.get('badge')}», заголовок «{design.get('headline')}». Проверь каждую букву и соответствие подписи после правок.")
+    if design.get("fallback") == "source":
+        lines.append("Kie недоступна. В посте исходное фото без обработки.")
+    elif design.get("source_file"):
+        lines.append(f"Оригинал для сверки: `{root / design['source_file']}`")
+        lines.append(f"Бейдж «{design.get('badge')}», заголовок «{design.get('headline')}».")
     if story.get("visual") == "infographic":
-        lines.append(
-            "Картинка источника — инфографика (таблица, рейтинг или список стоимостей). "
-            "На карточке канала те же строки и цифры. Портрет вместо списка — REWORK fn-design «чужая инфографика»."
-        )
+        lines.append(f"Инфографика {kind.get('subtype') or ''}. Сверь все строки.")
+    if numbers:
+        lines.append("Цифры источника: " + ", ".join(map(str, numbers)))
     if facts:
-        lines.append("Факты картинки источника, они же должны быть на готовой карточке:")
-        lines.extend(f"- {item}" for item in facts)
-    lines += [
-        "Решение: сначала смысл. Читатель источник не видел. Из заголовка, абзаца и слов на карточке должно быть ясно, что произошло, с кем и почему это новость. Обрывок, панчлайн, кличка или «он тоже за клуб» без события — не пост. Сомнение в смысле — REJECT. Факт есть в источнике или в «Фактах картинки», но в пост не попал — REWORK fn-copy «в посте не сказано, что случилось». Факта нет нигде — REJECT «из поста неясно, что случилось», не выдумывай. Совпадение заголовка с источником смысл не заменяет. Сомнение в пальцах и свете карточки — PASS.",
-        "Итог матча решай по смыслу поста и картинки, не по списку слов. Счёт, гол, победа, ничья, поражение, серия пенальти, выход или вылет на любой стадии, табло на картинке — это итог. Если возраст к минуте слота больше 0.5 ч или неизвестен — REJECT «матч уже не в моменте», не REWORK. Жеребьёвка «достался соперник» итогом не является.",
-        "",
-        "## Готовый пост",
-        "",
-        str(caption.get("plain") or (run_dir / "caption.html").read_text(encoding="utf-8")).strip(),
-        "",
-        "## Источник",
-        "",
-    ]
-    title_text = str(story.get("title") or "")
-    if title_text and title_text not in source:
-        lines.append(f"title: {title_text}")
-    if summary_text and summary_text not in source:
-        lines.append(f"summary: {summary_text}")
-    lines += ["", source.strip(), ""]
+        lines.extend(["Факты картинки:", *map(str, facts)])
+    if copy.get("bold_spans"):
+        lines.append("Жирным: " + " / ".join(copy["bold_spans"]))
+    feedback = run_dir / "rework.json"
+    if feedback.exists():
+        lines.append("Проверь правки: " + " / ".join(read_json(feedback).get("issues") or []))
+    lines += ["## Готовый пост", str(caption.get("plain") or (run_dir / "caption.html").read_text(encoding="utf-8")).strip(),
+              "## Источник " + str(story.get("published_at") or "")]
+    for field in ("title", "summary"):
+        value = str(story.get(field) or "").strip()
+        if value and value not in source:
+            lines.append(value)
+    lines += [source, ""]
     path = run_dir / "critic-brief.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
@@ -465,6 +490,17 @@ def reject_empty_reaction(run_dir: Path, payload: dict) -> bool:
     detail = str(payload["failed_checks"]["reaction"])
     payload["reason"] = "statement_without_content" if detail.startswith("заявление") else "reaction_without_words"
     return True
+
+
+def _before_design(run_dir: Path) -> dict | None:
+    """Окончательный отказ по сути новости проверяем до платной обложки и реплики."""
+    issue = reaction_issue(read_json(run_dir / "copy.json"))
+    if not issue:
+        return None
+    payload = {"stage": "produce", "machine": "FAIL", "failed_checks": {"reaction": issue}}
+    write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {"reaction": {"status": "FAIL", "detail": issue}}})
+    reject_empty_reaction(run_dir, payload)
+    return payload
 
 
 def _channel_taken_minutes() -> set[datetime]:
@@ -486,11 +522,23 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     slot_key = str(read_json(plan_path).get("publish_at") or "") if plan_path.exists() else ""
     if slot_key and parse_iso(slot_key).replace(microsecond=0) in _channel_taken_minutes():
         return {"stage": "produce", "status": "slot_busy", "detail": "на эту минуту в канале уже есть пост"}, 2
+    if (run_dir / "copy-brief.md").exists():
+        return {"stage": "produce", "status": "needs_llm_copy"}, 3
+    if critic_approved(run_dir):
+        # Валидатор повторно проверит свежесть и текущее состояние, без генераций.
+        payload = summary(run_dir, None, None)
+        if payload["machine"] == "PASS":
+            payload["status"] = "approved" if critic_approved(run_dir) else "ok"
+            return payload, 0
+        return {**payload, "status": "machine_fail"}, 1
     load_model(run_dir, slot_key or run_dir.name)
     # Сначала факты с картинки, затем заголовок. Голос и отрисовка уже независимы.
     design = _prepare_photo(run_dir_rel)
     copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
     if not design["problems"] and not copy["problems"]:
+        rejected = _before_design(run_dir)
+        if rejected:
+            return rejected, 2
         with ThreadPoolExecutor(max_workers=2) as pool:
             voice = pool.submit(_finish_copy, run_dir_rel)
             design = design_chain(run_dir_rel, design)
@@ -505,10 +553,11 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         kind="gemini_down" if gemini_only else "",
     )
     report(run_dir, "fn-design", design["problems"], recovered="; ".join(design["notes"]), files="scripts/compose_photo.py")
-    payload = summary(run_dir, copy, design)
     if copy.get("needs_llm_copy"):
-        payload["status"] = "needs_llm_copy"
-        return payload, 3
+        (run_dir / "machine.json").unlink(missing_ok=True)
+        prepare_fallback(run_dir)
+        return {"stage": "produce", "status": "needs_llm_copy"}, 3
+    payload = summary(run_dir, copy, design)
     if reject_empty_reaction(run_dir, payload):
         note("PRODUCE", ["rejected: нет слов первой стороны"])
         return payload, 2
@@ -523,58 +572,63 @@ def stage_produce(args) -> int:
 
 
 def stage_after_copy(args) -> int:
-    """После ручного copy.json (Gemini недоступен): emoji, голос, caption, проверка."""
+    """Резервная роль уже решила, нужна ли реплика. Второго запроса Gemini нет."""
     run_dir = resolve(args.run_dir)
-    problems = []
-    for script in ("place_emoji.py", "render_caption.py"):
-        code, out = run(script, "--run-dir", args.run_dir)
-        if code != 0:
-            problems.append(f"{script}: {out}")
-    voice_path = run_dir / "voice.json"
-    voice_missing = (not voice_path.exists()) or read_json(voice_path).get("reason") == "gemini_unavailable"
-    if voice_missing:
-        code, out = run("write_voice.py", "--run-dir", args.run_dir)
-        if code == 3:
-            return emit(
-                {
-                    "stage": "after_copy",
-                    "status": "needs_llm_copy",
-                    "detail": f"Gemini не написал голос: {out}",
-                },
-                3,
-            )
-        if code != 0:
-            problems.append(f"write_voice: {out}")
-        run("render_caption.py", "--run-dir", args.run_dir)
+    missing = prepare_fallback(run_dir)
+    if missing:
+        attempts = run_dir / "fallback-attempts.json"
+        if attempts.exists():
+            (run_dir / "copy-brief.md").unlink(missing_ok=True)
+            (run_dir / "critic.json").unlink(missing_ok=True)
+            write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {}})
+            report(run_dir, "fn-copy", ["Cursor дважды не заполнил " + ", ".join(missing)], files="agents/fn-copy.md")
+            return emit({"stage": "after_copy", "status": "machine_fail", "missing": missing}, 1)
+        write_json(attempts, {"missing": missing})
+        return emit({"stage": "after_copy", "status": "needs_llm_copy", "missing": missing}, 3)
+    (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
+    report(run_dir, "fn-copy", ["Gemini недоступен, помог Cursor"], recovered="текст и голос готовы", kind="gemini_down")
+    rejected = _before_design(run_dir)
+    if rejected:
+        return emit({**rejected, "stage": "after_copy"}, 2)
+    code, out = run("place_emoji.py", "--run-dir", args.run_dir)
+    problems = [f"place_emoji: {out}"] if code else []
     design = None
-    if not (run_dir / "photo-review.json").exists():
+    if not problems and not (run_dir / "photo-review.json").exists():
         design = design_chain(args.run_dir)
-        problems += design["problems"]
+        report(run_dir, "fn-design", design["problems"], recovered=" / ".join(design["notes"]), files="scripts/compose_photo.py")
     payload = summary(run_dir, {"problems": problems}, design)
     payload["stage"] = "after_copy"
-    payload["problems"] = problems
     return emit(payload, 0 if payload["machine"] == "PASS" else 1)
 
 
 def stage_rework(args) -> int:
     run_dir = resolve(args.run_dir)
     critic = read_json(run_dir / "critic.json") if (run_dir / "critic.json").exists() else {}
-    issues = critic.get("issues") or machine_issues(run_dir)
+    issues = critic.get("issues") or []
+    if critic.get("verdict") != "REWORK" or args.target != critic.get("target") or not issues:
+        return emit({"stage": "rework", "status": "refused", "detail": "нет такого REWORK критика"}, 1)
+    if critic.get("review_hash") and critic["review_hash"] != review_fingerprint(run_dir):
+        return emit({"stage": "rework", "status": "refused", "reason": "review_changed"}, 1)
+    count_path = run_dir / "critic-reworks.json"
+    count = read_json(count_path)["count"] if count_path.exists() else 0
+    limit = 1 if _replacement_attempt(run_dir) else 2
+    if count >= limit:
+        return emit({"stage": "rework", "status": "rejected", "reason": "limit"}, 2)
+    write_json(count_path, {"count": count + 1})
     if args.target == "fn-copy":
-        (run_dir / "critic.json").unlink(missing_ok=True)
-        write_json(run_dir / "rework.json", {"issues": issues})
-        result = copy_chain(args.run_dir)
+        voice_only = bool(critic.get("voice_only"))
+        start_revision(run_dir, issues, voice_only=voice_only)
+        result = _finish_copy(args.run_dir, voice_only=True) if voice_only else copy_chain(args.run_dir)
+        fallback = result.get("needs_llm_copy")
         report(
-            run_dir,
-            "fn-copy",
-            ["REWORK: " + "; ".join(issues)] + result["problems"],
-            recovered="текст переписан Gemini",
-            kind="" if result["problems"] else "rework_copy",
+            run_dir, "fn-copy", ["REWORK: " + "; ".join(issues)] + result["problems"],
+            recovered="нужен Cursor" if fallback else "повторная проверка",
+            kind="gemini_down" if fallback else ("" if result["problems"] else "rework_copy"),
         )
+        if fallback:
+            prepare_fallback(run_dir)
+            return emit({"stage": "rework", "status": "needs_llm_copy"}, 3)
         payload = summary(run_dir, result, None)
-        if result.get("needs_llm_copy"):
-            payload["status"] = "needs_llm_copy"
-            return emit(payload, 3)
     else:
         extreme = extreme_design_issues(issues)
         if not extreme:
@@ -651,6 +705,11 @@ def publish_run(run_dir_rel: str) -> tuple[dict, int]:
         return {"stage": "publish", **{k: result.get(k) for k in ("status", "publish_at", "message_id", "detail")}}, code
     code, out = run("validate_post.py", "--run-dir", run_dir_rel, "--require-critic")
     if code != 0:
+        machine = run_dir / "machine.json"
+        if out.startswith("REFUSE нужен PASS") and machine.exists() and read_json(machine).get("status") == "PASS":
+            (run_dir / "critic.json").unlink(missing_ok=True)
+            write_critic_brief(run_dir)
+            return {"stage": "publish", "status": "review_changed"}, 1
         report(run_dir, "fn-publish", [f"gate не пройден: {out}"])
         return {"stage": "publish", "status": "refused", "detail": out}, 1
     day_ads = repo_root() / "memory" / "day-ads.json"
@@ -732,37 +791,51 @@ def finish_runs(run_dirs_rel: list[str]) -> dict:
     return result
 
 
+def _batch_path(batch_id: str) -> Path:
+    if not re.fullmatch(r"[a-f0-9]{12}", batch_id):
+        raise ValueError("invalid batch_id")
+    return ROOT / "memory" / "batches" / f"{batch_id}.json"
+
+
 def _read_plan() -> dict:
     plan = read_json(DAY_PLAN) if DAY_PLAN.exists() else {}
-    if plan.get("date") != now_msk().date().isoformat():
-        return {}
+    now = now_msk()
+    if plan.get("date") != now.date().isoformat():
+        # Ночное перебитие могло перейти через полночь во время подготовки.
+        if not plan.get("created_at") or not timedelta() <= now - parse_iso(plan["created_at"]) <= timedelta(hours=4):
+            return {}
     return plan
 
 
 def _auto_rework(run_dir_rel: str, payload: dict, code: int) -> tuple[dict, int]:
     """Машинный FAIL до критика чинится скриптом: текст — Gemini по списку проваленных проверок, брак карточки — заменой сюжета."""
+    previous = None
+    repairable = {"title", "paragraphs", "subject", "figures", "source_numbers", "people", "ads_in_text",
+                  "plagiarism", "comment", "repeat", "quote", "length", "bold_spans"}
     for attempt in range(MAX_AUTO_REWORK):
         failed = set(payload.get("failed_checks") or {})
-        if code != 1 or not failed or failed & FINAL_CHECKS or any(name.endswith(".json") for name in failed):
+        if code != 1 or not failed or not failed <= repairable:
             break
         run_dir = resolve(run_dir_rel)
-        if failed & DESIGN_CHECKS:
-            # Карточка уже один раз ушла в Kie. Повтор той же новости кредиты не тратит.
+        issues = machine_issues(run_dir)
+        caption = run_dir / "caption.json"
+        state = (payload["failed_checks"], caption.read_bytes() if caption.exists() else b"")
+        if state == previous:
             break
-        else:
-            write_json(run_dir / "rework.json", {"issues": machine_issues(run_dir)})
-            result = copy_chain(run_dir_rel)
-            payload = summary(run_dir, result, None)
-            if result.get("needs_llm_copy"):
-                payload["status"] = "needs_llm_copy"
-                return payload, 3
-            kind = "rework_copy"
+        previous = state
+        voice_only = failed == {"comment"}
+        start_revision(run_dir, issues, voice_only=voice_only)
+        result = _finish_copy(run_dir_rel, voice_only=True) if voice_only else copy_chain(run_dir_rel)
+        if result.get("needs_llm_copy"):
+            prepare_fallback(run_dir)
+            report(run_dir, "fn-copy", result["problems"], kind="gemini_down")
+            return {"stage": "produce", "status": "needs_llm_copy"}, 3
+        payload = summary(run_dir, result, None)
         report(
-            run_dir,
-            "fn-design" if kind == "rework_design" else "fn-copy",
+            run_dir, "fn-copy",
             [f"машинный FAIL, попытка {attempt + 1}: " + ", ".join(sorted(failed))] + result["problems"],
             recovered="пересобрано скриптом",
-            kind="" if result["problems"] else kind,
+            kind="" if result["problems"] else "rework_copy",
         )
         if reject_empty_reaction(run_dir, payload):
             return payload, 2
@@ -814,7 +887,7 @@ def _produce_one(item: dict) -> dict:
         return item
     payload, code = _auto_rework(item["run_dir"], payload, code)
     if code == 0:
-        item["status"] = "ready"
+        item["status"] = "approved" if payload.get("status") == "approved" else "ready"
     elif code == 3:
         item["status"] = "needs_llm_copy"
     else:
@@ -839,7 +912,6 @@ def _keep_rhythm(items: list[dict]) -> list[str]:
         if not voice.get("comment") or not (previous and previous.get("comment")):
             continue
         write_json(run_dir / "voice.json", {"comment": None, "reason": "rhythm_previous_had_comment", "engine": "rule"})
-        run("render_caption.py", "--run-dir", item["run_dir"])
         if summary(run_dir, None, None)["machine"] != "PASS":
             item["status"] = "machine_fail"
             run("lock_slot.py", "--run-dir", item["run_dir"], "--status", "skipped")
@@ -847,11 +919,35 @@ def _keep_rhythm(items: list[dict]) -> list[str]:
     return dropped
 
 
+def _prepared_status(plan: dict) -> dict:
+    """Повтор команды в той же пачке не заменяет ещё не проверенные сюжеты."""
+    ready, approved, needs_copy = [], [], []
+    for rel in plan.get("prepared") or []:
+        folder = resolve(rel)
+        if _slot_is_out(folder):
+            continue
+        if (folder / "copy-brief.md").is_file():
+            needs_copy.append(rel)
+            continue
+        machine, decision = folder / "machine.json", folder / "critic.json"
+        if not machine.is_file() or read_json(machine).get("status") != "PASS":
+            continue
+        if critic_approved(folder):
+            approved.append(rel)
+        elif not decision.exists() and (folder / "critic-brief.md").is_file():
+            ready.append(rel)
+    return {"stage": "prepare", "status": "ok" if ready or approved or needs_copy else "empty",
+            "ready": ready, "approved": approved, "needs_copy": needs_copy, "has_prepared": bool(plan.get("prepared"))}
+
+
 def stage_prepare(args) -> int:
     """Слоты, которым пора, до критика одним вызовом: open_post + scout по очереди, produce параллельно."""
     plan = _read_plan()
     if not plan:
         return emit({"stage": "prepare", "status": "no_plan", "detail": "нет слотов: сначала pipeline.py day"}, 1)
+    if plan.get("created_at") and plan.get("prepared"):
+        resumed = _prepared_status(plan)
+        return emit(resumed, 0 if resumed["status"] == "ok" else 2)
     slots = plan.get("slots") or []
     if args.skip_regular:
         slots = [slot for slot in slots if slot["reason"] != "regular"]
@@ -859,31 +955,39 @@ def stage_prepare(args) -> int:
         adopt_channel()
     except Exception:
         pass
-    taken = {moment.replace(microsecond=0) for moment in occupied_slots(connect(repo_root() / "memory" / "news.db"))}
-    slots = [slot for slot in slots if parse_iso(slot["publish_at"]).replace(microsecond=0) not in taken]
-    if not slots:
-        return emit({"stage": "prepare", "status": "empty", "detail": "свободных слотов нет"}, 2)
-    items = [_prepare_one(slot) for slot in slots]
+    with file_lock(repo_root() / "memory" / "prepare.lock"):
+        taken = {moment.replace(microsecond=0) for moment in occupied_slots(connect(repo_root() / "memory" / "news.db"))}
+        slots = [slot for slot in slots if parse_iso(slot["publish_at"]).replace(microsecond=0) not in taken]
+        if not slots:
+            return emit({"stage": "prepare", "status": "empty", "detail": "свободных слотов нет",
+                         "has_prepared": bool(plan.get("prepared"))}, 2)
+        items = [_prepare_one(slot) for slot in slots]
     opened = [item for item in items if item.get("title")]
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         list(pool.map(_produce_or_replace, opened))
     _keep_rhythm(opened)
-    plan["prepared"] = [item["run_dir"] for item in items if item.get("run_dir")]
+    plan["prepared"] = list(dict.fromkeys(
+        item["run_dir"] for item in items if item.get("run_dir") and item.get("status") != "slot_busy"
+    ))
     write_json(DAY_PLAN, plan)
     ready = [item["run_dir"] for item in items if item.get("status") == "ready"]
+    approved = [item["run_dir"] for item in items if item.get("status") == "approved"]
     needs_copy = [item["run_dir"] for item in items if item.get("status") == "needs_llm_copy"]
     skipped = [
         {key: item[key] for key in ("publish_at", "status", "failed_checks", "detail") if item.get(key)}
         for item in items
-        if item.get("status") not in {"ready", "needs_llm_copy"}
+        if item.get("status") not in {"ready", "approved", "needs_llm_copy"}
     ]
-    payload = {"stage": "prepare", "status": "ok" if ready or needs_copy else "empty", "ready": ready}
+    payload = {"stage": "prepare", "status": "ok" if ready or needs_copy or approved else "empty", "ready": ready}
+    payload["has_prepared"] = bool(plan["prepared"])
+    if approved:
+        payload["approved"] = approved
     if needs_copy:
         payload["needs_copy"] = needs_copy
     if skipped:
         payload["skipped"] = skipped
     note("PREPARE", [f"ready: {len(ready)}", f"needs_copy: {len(needs_copy)}", f"skipped: {len(skipped)}"])
-    return emit(payload, 0 if ready or needs_copy else 2)
+    return emit(payload, 0 if ready or needs_copy or approved else 2)
 
 
 def _replacement_attempt(run_dir: Path) -> int:
@@ -917,7 +1021,7 @@ def _release_picked(story: dict) -> None:
 def _produce_or_replace(item: dict) -> dict:
     """Машинный брак не оставляет минуту пустой: берём следующий сюжет с каналов."""
     item = _produce_one(item)
-    while item.get("status") not in {"ready", "needs_llm_copy", "no_news", "open_error", "exhausted", "billing", "slot_busy"} and item.get("title"):
+    while item.get("status") not in {"ready", "approved", "needs_llm_copy", "no_news", "open_error", "exhausted", "billing", "slot_busy"} and item.get("title"):
         replaced = _replace_failed(item["run_dir"])
         if replaced.get("status") == "billing":
             item["status"] = "billing"
@@ -1062,7 +1166,11 @@ def stage_release(args) -> int:
             posts.append(payload)
             published += code == 0 and payload["status"] in {"sent", "scheduled"}
             continue
-        if not (run_dir / "machine.json").exists() or not (run_dir / "story.json").exists():
+        if (run_dir / "copy-brief.md").exists():
+            replacements.append({"run_dir": run_dir_rel, "publish_at": plan["publish_at"], "status": "needs_llm_copy"})
+            continue
+        if (not (run_dir / "machine.json").exists() or not (run_dir / "story.json").exists()
+                or read_json(run_dir / "machine.json").get("status") != "PASS"):
             if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
             _remember_unfilled(posts, unfilled, plan, "unfilled")
@@ -1082,6 +1190,9 @@ def stage_release(args) -> int:
         payload, code = publish_run(run_dir_rel)
         status = str(payload.get("status") or "")
         # Другой сюжет лечит только редакционный отказ и дубль. Сбой канала останется у любой замены.
+        if status == "review_changed":
+            replacements.append({"run_dir": run_dir_rel, "publish_at": plan["publish_at"], "status": "ready"})
+            continue
         if status in {"duplicate", "refused"}:
             if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
@@ -1108,7 +1219,7 @@ def stage_release(args) -> int:
         if unfilled:
             body["unfilled"] = unfilled
         return emit(body, 0)
-    finish = finish_runs(prepared)
+    finish = finish_runs(_read_plan().get("prepared") or prepared)
     payload = {"stage": "release", "published": published, "posts": posts, **{k: v for k, v in finish.items() if k != "stage"}}
     if unfilled:
         payload["unfilled"] = unfilled
@@ -1117,6 +1228,7 @@ def stage_release(args) -> int:
 
 
 def main() -> int:
+    global DAY_PLAN, COMPACT
     load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -1127,7 +1239,16 @@ def main() -> int:
     parser.add_argument("--target", choices=["fn-copy", "fn-design"], default="fn-copy")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--skip-regular", action="store_true")
+    parser.add_argument("--compact", action="store_true", help="краткая сводка для Director")
+    parser.add_argument("--batch-id", help="пачка из day --compact для prepare и release")
     args = parser.parse_args()
+    COMPACT = args.compact
+    if args.batch_id:
+        if args.stage not in {"prepare", "release"} or not re.fullmatch(r"[a-f0-9]{12}", args.batch_id):
+            parser.error("--batch-id требуется только для prepare и release в формате 12 hex")
+        DAY_PLAN = _batch_path(args.batch_id)
+    elif COMPACT and args.stage in {"prepare", "release"}:
+        parser.error("укажите --batch-id из day --compact")
     if args.stage not in {"gate", "day", "prepare", "release"} and not args.run_dir:
         parser.error("--run-dir required")
     handlers = {
@@ -1143,6 +1264,9 @@ def main() -> int:
         "publish": stage_publish,
         "finish": stage_finish,
     }
+    if args.stage in {"prepare", "release"}:
+        with file_lock(DAY_PLAN.with_suffix(".lock")):
+            return handlers[args.stage](args)
     return handlers[args.stage](args)
 
 

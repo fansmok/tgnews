@@ -7,6 +7,7 @@ import importlib
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,10 +87,9 @@ def main() -> int:
             print(f"ERROR sync {left} != {right}; run python3 scripts/sync_cursor_tree.py")
             errors += 1
 
-    probe = root / "memory" / ".write-probe"
     try:
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        with tempfile.NamedTemporaryFile(dir=root / "memory", prefix=".write-probe-") as probe:
+            probe.write(b"ok")
         print("OK memory writable")
     except OSError:
         print("ERROR memory is not writable")

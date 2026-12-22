@@ -397,3 +397,23 @@ def test_kie_billing_does_not_reject_the_story(tmp_path: Path, monkeypatch):
     result = pipeline._replace_failed(str(run))
     assert result["status"] == "billing"
     assert called == []
+
+
+def test_same_day_finish_is_idempotent_for_recurring_expected_events(tmp_path, monkeypatch):
+    queue, noise = tmp_path / "queue.md", tmp_path / "noise.json"
+    runs = []
+    for day in (1, 2, 3):
+        monkeypatch.setattr(difficulties, "now_msk", lambda d=day: datetime(2026, 12, d, 10, tzinfo=MSK))
+        run = tmp_path / f"R-{day}"
+        runs.append(run)
+        _expected(run, queue)
+        other = tmp_path / f"R-{day}-2"
+        _expected(other, queue)
+        for _ in range(2):
+            brief = collect_difficulties(run, [other], noise_path=noise, queue_path=queue)
+            assert brief["difficulties"] == int(day == 3)
+            assert brief["expected"] == ["no_news"]
+    assert queue.read_text().count("status: open") == 1
+    monkeypatch.setattr(difficulties, "now_msk", lambda: datetime(2026, 12, 4, 10, tzinfo=MSK))
+    collect_difficulties(runs[0], noise_path=noise, queue_path=queue)
+    assert "no_news" not in read_json(noise)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import time
@@ -8,7 +9,8 @@ from typing import Any
 
 import httpx
 
-from newsagent.runtime import repo_root
+from newsagent.runtime import repo_root, write_json
+from newsagent.usage import record_request
 
 ROOT = "https://generativelanguage.googleapis.com/v1beta"
 PREFERRED = (
@@ -36,19 +38,45 @@ def _check_down() -> None:
     path = _down_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        until = float(data.get("at") or 0) + DOWN_TTL
+    except (OSError, ValueError, TypeError, AttributeError):
         return
-    if time.time() - float(data.get("at") or 0) < DOWN_TTL:
+    if time.time() < until:
         raise GeminiUnavailable(f"cached: {data.get('reason')}")
 
 
 def _mark_down(reason: str) -> GeminiUnavailable:
     """Гео-блок или неверный ключ не лечатся другой моделью: остальные этапы выпуска не тратят запросы."""
     try:
-        _down_path().write_text(json.dumps({"at": time.time(), "reason": reason}), encoding="utf-8")
+        write_json(_down_path(), {"at": time.time(), "reason": reason})
     except OSError:
         pass
     return GeminiUnavailable(reason)
+
+
+def _cooldown_path(model: str):
+    key = hashlib.sha256(model.encode()).hexdigest()[:16]
+    return _down_path().with_name(f"gemini-wait-{key}.json")
+
+
+def _cooling(model: str) -> bool:
+    try:
+        return float(json.loads(_cooldown_path(model).read_text(encoding="utf-8"))["until"]) > time.time()
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _backoff(model: str, response: httpx.Response) -> None:
+    """404 обходится сразу, 429 не повторяем до Retry-After (с ограничением)."""
+    try:
+        seconds = int(getattr(response, "headers", {}).get("Retry-After", "60"))
+    except (TypeError, ValueError):
+        seconds = 60
+    ttl = DOWN_TTL if response.status_code == 404 else max(5, min(seconds, DOWN_TTL))
+    try:
+        write_json(_cooldown_path(model), {"until": time.time() + ttl})
+    except OSError:
+        pass
 
 
 def _fatal_400(response: httpx.Response) -> bool:
@@ -134,6 +162,7 @@ def generate_json(
     *,
     temperature: float,
     images: list[dict[str, Any]] | None = None,
+    max_output: int | None = None,
 ) -> tuple[dict[str, Any], str]:
     body = {
         "contents": [{"parts": [*(images or []), {"text": prompt}]}],
@@ -146,13 +175,29 @@ def generate_json(
     _key()
     _check_down()
     models = model_order()
-    last = "no model"
+    last = "models cooling down"
     tried = 0
+    attempts = 0
     for model in models:
-        if tried >= 2:
+        if _cooling(model):
+            continue
+        if tried >= 2 or attempts >= 3:
             break
         tried += 1
+        config = body["generationConfig"]
+        if max_output and not images:
+            # 2.5 Flash поддерживает отключение thinking. Для прочих моделей
+            # оставляем запас на внутренние токены. Таблицы никогда не режем.
+            if model in {"gemini-2.5-flash", "gemini-2.5-flash-lite"}:
+                config["thinkingConfig"] = {"thinkingBudget": 0}
+                config["maxOutputTokens"] = max_output
+            else:
+                config.pop("thinkingConfig", None)
+                config["maxOutputTokens"] = max_output + 2048
         for attempt in range(2):
+            if attempts >= 3:
+                break
+            attempts += 1
             try:
                 response = httpx.post(
                     f"{ROOT}/models/{model}:generateContent",
@@ -161,10 +206,20 @@ def generate_json(
                     timeout=90 if images else 45,
                 )
             except httpx.HTTPError as exc:
+                record_request(None)
                 last = type(exc).__name__
                 time.sleep(0.4 * (attempt + 1))
                 continue
-            if response.status_code in (429, 408, 500, 502, 503, 504):
+            if response.status_code >= 400:
+                record_request(None)
+            if response.status_code in (404, 429):
+                _backoff(model, response)
+                last = f"{model} {response.status_code}"
+                if response.status_code == 404:
+                    tried -= 1
+                    attempts -= 1
+                break
+            if response.status_code in (408, 500, 502, 503, 504):
                 last = f"{model} {response.status_code}"
                 time.sleep(0.4 * (attempt + 1))
                 continue
@@ -172,16 +227,18 @@ def generate_json(
                 raise _mark_down(f"auth {response.status_code}")
             if response.status_code == 400 and _fatal_400(response):
                 raise _mark_down(f"{model} 400 location/key")
-            if response.status_code == 404:
-                # Отсутствие модели не тратит лимит попыток работающих моделей.
-                tried -= 1
-                last = f"{model} 404"
-                break
             if response.status_code >= 400:
                 last = f"{model} {response.status_code}"
                 break
             try:
-                data = json.loads(_candidate_text(response.json()))
+                raw = response.json()
+            except ValueError:
+                record_request(None)
+                last = f"{model} invalid JSON"
+                continue
+            record_request(raw)
+            try:
+                data = json.loads(_candidate_text(raw))
             except (ValueError, AttributeError, IndexError, KeyError, TypeError, GeminiUnavailable):
                 last = f"{model} invalid or empty response"
                 continue

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.usage import summarize  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
 
 
@@ -19,6 +21,10 @@ def analyze_run_efficiency(run_dir: Path) -> dict:
         "optimizations_applied": [],
         "recommendations": [],
     }
+
+    usage = run_dir / "ai-usage.json"
+    if usage.exists():
+        report["gemini"] = read_json(usage)
 
     # 1. Проверка размера handoff
     handoff_path = repo_root() / ".cursor" / "football-news-handoff.md"
@@ -35,7 +41,7 @@ def analyze_run_efficiency(run_dir: Path) -> dict:
             data = read_json(diff_file)
             if data.get("status") == "difficulty" and data.get("category") != "expected":
                 role = data.get("role", diff_file.stem)
-                report["token_waste_detected"].append(f"retry/difficulty in role {role}: {data.get('summary')}")
+                report["token_waste_detected"].append(f"retry/difficulty in role {role}")
 
     # 3. Проверка артефактов дизайна и копирайта
     copy_path = run_dir / "copy.json"
@@ -48,7 +54,7 @@ def analyze_run_efficiency(run_dir: Path) -> dict:
     if design_path.exists():
         design_data = read_json(design_path)
         if design_data.get("flux_error"):
-            report["token_waste_detected"].append(f"Kie retry/fallback occurred: {design_data.get('flux_error')}")
+            report["token_waste_detected"].append("Kie retry/fallback occurred")
 
     return report
 
@@ -56,8 +62,13 @@ def analyze_run_efficiency(run_dir: Path) -> dict:
 def main() -> int:
     load_dotenv()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--run-dir", required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--run-dir")
+    group.add_argument("--usage", action="store_true", help="суммарный расход Gemini по сохранённым прогонам")
     args = parser.parse_args()
+    if args.usage:
+        print(json.dumps(summarize(repo_root() / "memory" / "runs"), ensure_ascii=False, indent=2))
+        return 0
 
     run_dir = Path(args.run_dir)
     if not run_dir.is_absolute():
@@ -66,20 +77,8 @@ def main() -> int:
     analysis = analyze_run_efficiency(run_dir)
     write_json(run_dir / "optimization-audit.json", analysis)
 
-    # Добавляем заметку в memory/optimization-notes.md, если найдены новые моменты
-    notes_path = repo_root() / "memory" / "optimization-notes.md"
-    if notes_path.exists() and (analysis["token_waste_detected"] or analysis["recommendations"]):
-        existing = notes_path.read_text(encoding="utf-8")
-        entry = f"\n- **{run_dir.name}**: "
-        details = []
-        if analysis["token_waste_detected"]:
-            details.append("замечен перерасход: " + "; ".join(analysis["token_waste_detected"][:2]))
-        if analysis["recommendations"]:
-            details.append("рекомендация: " + "; ".join(analysis["recommendations"][:2]))
-        entry += "; ".join(details)
-        if entry not in existing:
-            notes_path.write_text(existing + entry + "\n", encoding="utf-8")
-
+    # Подробная диагностика остаётся в закрытой папке. В общие заметки
+    # фиксер выносит только конкретные предложения, без текста ошибок API.
     print(f"audit: {len(analysis['token_waste_detected'])} waste items, {len(analysis['recommendations'])} recommendations")
     return 0
 

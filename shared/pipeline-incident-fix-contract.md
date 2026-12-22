@@ -12,10 +12,12 @@ python3 scripts/report_difficulty.py --run-dir <run_dir> --role fn-photo --statu
   --fix "что поправить насовсем" --files src/newsagent/photos.py
 ```
 
-`--status difficulty` дописывает в очередь блок:
+Повтор одного сообщения в прогоне сохраняет прежний ID. Отчёт об успехе не удаляет инциденты. Закрытые `fixed` и `needs-human` больше не вызывают фиксера. Для `expected` нужны три разных московских дня из семи.
+
+При новой трудности в очереди появляется блок
 
 ```markdown
-## INC-YYYYMMDD-HHMM-role-category
+## INC-YYYYMMDD-HHMM-role-category-id
 status: open
 run_date: YYYY-MM-DD
 role: fn-agent

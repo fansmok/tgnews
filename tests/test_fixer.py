@@ -96,3 +96,38 @@ def test_push_refuses_env_and_commits_only_durable_files(tmp_path: Path, monkeyp
     committed = commit_and_push(tmp_path, "fix: записать трудность", push=False)
     assert committed["status"] == "committed"
     assert "README.md" in committed["files"]
+
+
+def test_success_does_not_hide_incidents_and_closed_tickets_do_not_wake_fixer(tmp_path):
+    queue = tmp_path / "queue.md"
+    folder = tmp_path / "R-x"
+
+    def report(message):
+        return report_difficulty(folder, role="fn-copy", run_id="R-x",
+                                 status="difficulty" if message else "none", summary=message, queue_path=queue)
+
+    first = report("problem 1")
+    assert report("problem 1") == first
+    second = report("problem 2")
+    assert first["incident_id"] != second["incident_id"]
+    report("")
+    assert queue.read_text().count("status: open") == 2
+    assert collect_difficulties(folder, [folder], queue_path=queue)["difficulties"] == 2
+    queue.write_text(queue.read_text().replace("status: open", "status: fixed"))
+    assert collect_difficulties(folder, queue_path=queue)["difficulties"] == 0
+
+
+@pytest.mark.parametrize("secret", ["QSTASH_TOKEN: fake", "Bearer fake", 'CURSOR_AUTOMATION_WEBHOOK_TOKEN": "fake"'])
+def test_fixer_rejects_sensitive_report_fields(tmp_path, secret):
+    with pytest.raises(SecretInReport):
+        report_difficulty(tmp_path, role="fn-copy", run_id="R-x", status="difficulty", kind=secret)
+    assert not (tmp_path / "difficulties").exists()
+
+
+def test_fixer_does_not_commit_unrelated_staged_changes(tmp_path):
+    _git(tmp_path, "init")
+    (tmp_path / "README.md").write_text("user change")
+    _git(tmp_path, "add", "README.md")
+    assert commit_and_push(tmp_path, "test", push=False)["status"] == "refused"
+    assert push_refspec("master") == "HEAD:main"
+    assert safe_remote("https://example.com/a?token=hidden") == "https://example.com/a"

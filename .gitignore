@@ -42,3 +42,6 @@ memory/batch-urls.json
 memory/day-ads.json
 memory/day-plan.json
 memory/expected-noise.json
+memory/gemini-wait-*.json
+memory/*.lock
+memory/batches/
