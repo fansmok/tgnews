@@ -7,7 +7,7 @@
 ```text
 pipeline.py day       → расписание дня; в slots только то, что пора (утро — первая новость, дальше за 30 мин). idle: выход сразу
 pipeline.py prepare   → эти слоты: новость + текст Gemini + emoji + голос ‖ фото + карточка + авто-rework машинного FAIL
-   needs_copy → Task fn-copy (Gemini недоступен) → pipeline.py after_copy
+   needs_copy → Task fn-copy (Gemini недоступен: текст и комментарий) → pipeline.py after_copy
 Task fn-critic        → на каждый ready, параллельно: PASS | REWORK (до 2 раз: pipeline.py rework --target …) | REJECT
    не PASS или duplicate → release готовит другую новость на ту же минуту (до 5 замен);
    replacements → критик и снова release, пока слот не вышел или лента не кончилась

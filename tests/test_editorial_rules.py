@@ -62,3 +62,29 @@ def test_voice_skips_right_after_a_post_with_comment(tmp_path):
     assert voice.previous_post(later)["comment"].startswith("👍")
     assert voice.previous_post(earlier) is None
     assert voice.used_symbols("👍 — да\n👎 — нет") == ["👍", "👎"]
+
+
+def test_empty_gemini_voice_is_not_reused(tmp_path, monkeypatch):
+    voice = _voice_module()
+    run = tmp_path / "R-20261222-1000-reg"
+    run.mkdir()
+    (run / "copy.json").write_text(
+        json.dumps({"title": "ЦСКА уволил тренера", "paragraphs": ["Армейцы идут пятыми."], "quote": None}),
+        encoding="utf-8",
+    )
+    (run / "voice.json").write_text(
+        json.dumps({"comment": None, "reason": "gemini_unavailable", "engine": "none"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(voice, "load_dotenv", lambda: None)
+    monkeypatch.setattr(voice, "channel_file", lambda _key: Path(__file__).resolve().parents[1] / "shared" / "voice.md")
+    monkeypatch.setattr(
+        voice,
+        "generate_json",
+        lambda *_args, **_kwargs: ({"comment": "Уволили по делу?\n👍 — да\n🤔 — нет", "reason": "poll"}, "gemini-test"),
+    )
+    monkeypatch.setattr(voice.sys, "argv", ["write_voice.py", "--run-dir", str(run)])
+    assert voice.main() == 0
+    saved = json.loads((run / "voice.json").read_text(encoding="utf-8"))
+    assert saved["comment"].startswith("Уволили")
+    assert saved["reason"] == "poll"

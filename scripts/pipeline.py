@@ -287,8 +287,9 @@ def copy_chain(
         result["problems"].append(f"place_emoji: {out}")
     code, out = run("write_voice.py", "--run-dir", run_dir_rel)
     if code == 3:
-        write_json(resolve(run_dir_rel) / "voice.json", {"comment": None, "reason": "gemini_unavailable", "engine": "none"})
-        result["problems"].append("Gemini не написал голос; пост без комментария")
+        result["needs_llm_copy"] = True
+        result["problems"].append(f"Gemini не написал голос: {out}")
+        return result
     code, out = run("render_caption.py", "--run-dir", run_dir_rel)
     if code != 0:
         result["problems"].append(f"render_caption: {out}")
@@ -548,10 +549,21 @@ def stage_after_copy(args) -> int:
         code, out = run(script, "--run-dir", args.run_dir)
         if code != 0:
             problems.append(f"{script}: {out}")
-    if not (run_dir / "voice.json").exists():
-        code, _out = run("write_voice.py", "--run-dir", args.run_dir)
+    voice_path = run_dir / "voice.json"
+    voice_missing = (not voice_path.exists()) or read_json(voice_path).get("reason") == "gemini_unavailable"
+    if voice_missing:
+        code, out = run("write_voice.py", "--run-dir", args.run_dir)
+        if code == 3:
+            return emit(
+                {
+                    "stage": "after_copy",
+                    "status": "needs_llm_copy",
+                    "detail": f"Gemini не написал голос: {out}",
+                },
+                3,
+            )
         if code != 0:
-            write_json(run_dir / "voice.json", {"comment": None, "reason": "gemini_unavailable", "engine": "none"})
+            problems.append(f"write_voice: {out}")
         run("render_caption.py", "--run-dir", args.run_dir)
     design = None
     if not (run_dir / "design.json").exists():

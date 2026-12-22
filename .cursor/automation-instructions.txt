@@ -23,7 +23,7 @@
   prepare --skip-regular — только если channel_warning на вебхуке (см. выше).
   Обработай JSON: ready (run_dir), needs_copy (run_dir), skipped. exit 2 empty — сразу шаг 4 release если критиковать нечего.
 
-Шаг 2b — needs_copy: на каждый run_dir Task fn-copy, затем python3 scripts/pipeline.py after_copy --run-dir <run_dir>.
+Шаг 2b — needs_copy: на каждый run_dir Task fn-copy (текст и комментарий), затем python3 scripts/pipeline.py after_copy --run-dir <run_dir>. Если after_copy вернул код 3, снова fn-copy и after_copy.
 
 Шаг 3 — Task fn-critic на каждый run_dir со статусом ready после prepare/after_copy. Все критики в одном ходе, параллельно. Промпт Task — ровно 2 строки: fn-critic и run_dir.
   REWORK → pipeline.py rework --run-dir … --target … и снова fn-critic того же run_dir, не больше 2 раз. Карточку Kie rework не перерисовывает: status=rejected у дизайна — критика этого run_dir больше не звать. Если rework вернул machine не PASS, критика этого прогона больше не звать. Замену вручную не искать.
@@ -32,7 +32,7 @@
   Обязательство: на каждую минуту слота выходит пост. Если критик не пропустил сюжет или публикация вернула duplicate, скрипт сам ищет другую новость на ту же минуту, сначала свежую, потом чуть старше (до 12 замен). Пусто только если и более старый слой каналов пуст.
   В ответе есть replacements → fn-critic на каждый run_dir (REWORK ещё один раз на этот прогон, не больше), затем снова release.
   Если снова есть replacements — снова критик и release. Не останавливайся после первой замены.
-  needs_copy у замены → fn-copy, after_copy, критик, снова release.
+  needs_copy у замены → fn-copy (текст и комментарий), after_copy, критик, снова release.
   fixer=needed — Task fn-fixer (промпт: fn-fixer и run_dir из brief). fixer=skip — конец.
 
 Итог пользователю: сколько постов, publish_at каждого, dry_run/scheduled/sent/moved/refit/slot_in_pause/duplicate/critic_reject, move_alerts, ads_warning, трудности.
