@@ -209,3 +209,10 @@ def test_editor_skip_moves_to_the_older_story():
     selected, _rating, engine = pick.select_unskipped(pool, 8, rate, lambda item: True)
     assert selected["url"] == "https://t.me/a/9"
     assert engine == "test"
+
+
+def test_short_table_heading_reaches_vision_but_generic_teaser_does_not():
+    lexicon = load_lexicon()
+    table = post_to_item(_post("Таблица АПЛ после 12-го тура"), SOURCE, NOW, 8, lexicon)
+    assert table is not None and table["short_post"]
+    assert post_to_item(_post("Смотрите, что в АПЛ!"), SOURCE, NOW, 8, lexicon) is None

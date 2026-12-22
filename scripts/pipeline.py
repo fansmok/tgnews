@@ -9,7 +9,7 @@
   publish  validate --require-critic + publish.
   prepare  слоты из day, которым пора: open_post + scout + produce + авто-rework машинного FAIL.
   release  publish всех слотов с PASS критика + общий finish на пачку.
-            Дубль и отказ критика не оставляют минуту пустой: другая новость, до 5 замен.
+            Дубль и отказ критика не оставляют минуту пустой: другая новость, до 12 замен.
   replace  сюжет не вышел: он больше не берётся, на ту же минуту готовится другой.
   finish   сводка трудностей, аудит, prune; решает, нужен ли LLM-фиксер.
 
@@ -23,7 +23,6 @@ import os
 import shutil
 import subprocess
 import sys
-import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -60,16 +59,20 @@ DESIGN_CHECKS = {"design", "photo_review"}
 MAX_AUTO_REWORK = 2
 # Слот не остаётся пустым: другая новость, в том числе чуть старше. Дальше лента кончилась.
 REPLACEMENT_LIMIT = 12
-PHOTO_WAIT = 150
 
 
 def run(script: str, *args: str) -> tuple[int, str]:
-    proc = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / script), *args],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-    )
+    budget = {"compose_photo.py": 900, "publish.py": 360, "inspect_photo.py": 420}.get(script, 300)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / script), *args],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=budget,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, f"{script} timeout after {budget}s"
     lines = [line for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
     return proc.returncode, (lines[-1] if lines else "")
 
@@ -264,91 +267,61 @@ def scout_run(run_dir_rel: str) -> tuple[dict, int]:
     }, 0
 
 
-def copy_chain(
-    run_dir_rel: str,
-    copy_ready: threading.Event | None = None,
-    photo_ready: threading.Event | None = None,
-) -> dict:
-    result: dict = {"problems": []}
-    if photo_ready is not None:
-        photo_ready.wait(PHOTO_WAIT)
+def _write_copy(run_dir_rel: str) -> dict:
     code, out = run("write_copy.py", "--run-dir", run_dir_rel)
-    if copy_ready is not None:
-        copy_ready.set()
     if code == 3:
-        result["needs_llm_copy"] = True
-        result["problems"].append(f"Gemini не написал текст: {out}")
-        return result
-    if code != 0:
-        result["problems"].append(f"write_copy: {out}")
-        return result
-    code, out = run("place_emoji.py", "--run-dir", run_dir_rel)
-    if code != 0:
-        result["problems"].append(f"place_emoji: {out}")
-    code, out = run("write_voice.py", "--run-dir", run_dir_rel)
-    if code == 3:
-        result["needs_llm_copy"] = True
-        result["problems"].append(f"Gemini не написал голос: {out}")
-        return result
-    code, out = run("render_caption.py", "--run-dir", run_dir_rel)
-    if code != 0:
-        result["problems"].append(f"render_caption: {out}")
+        return {"needs_llm_copy": True, "problems": [f"Gemini не написал текст: {out}"]}
+    return {"problems": [f"write_copy: {out}"] if code else []}
+
+
+def _finish_copy(run_dir_rel: str) -> dict:
+    for script in ("place_emoji.py", "write_voice.py", "render_caption.py"):
+        code, out = run(script, "--run-dir", run_dir_rel)
+        if script == "write_voice.py" and code == 3:
+            return {"needs_llm_copy": True, "problems": [f"Gemini не написал голос: {out}"]}
+        if code:
+            return {"problems": [f"{script}: {out}"]}
+    return {"problems": []}
+
+
+def copy_chain(run_dir_rel: str) -> dict:
+    copy = _write_copy(run_dir_rel)
+    return copy if copy["problems"] else _finish_copy(run_dir_rel)
+
+
+def _prepare_photo(run_dir_rel: str) -> dict:
+    result: dict = {"problems": [], "notes": []}
+    for script in ("fetch_photo.py", "inspect_photo.py"):
+        code, out = run(script, "--run-dir", run_dir_rel)
+        if code:
+            result["problems"].append(f"{script}: {out}")
+            return result
+    if "visual=infographic" in out:
+        result["notes"].append("инфографика с построчной сверкой")
+    if "engine=heuristic translate" in out:
+        result["notes"].append("Gemini Vision недоступен, тип картинки определён эвристикой")
     return result
 
 
-def design_chain(
-    run_dir_rel: str,
-    force: bool = False,
-    copy_ready: threading.Event | None = None,
-    photo_ready: threading.Event | None = None,
-) -> dict:
-    result: dict = {"problems": [], "notes": []}
+def design_chain(run_dir_rel: str, prepared: dict | None = None) -> dict:
+    result = prepared or _prepare_photo(run_dir_rel)
+    if result["problems"]:
+        return result
     run_dir = resolve(run_dir_rel)
-    if not force:
-        code, out = run("fetch_photo.py", "--run-dir", run_dir_rel)
-        if code != 0:
-            if photo_ready is not None:
-                photo_ready.set()
-            result["problems"].append(f"фото не найдено: {out}")
+    for script in ("compose_photo.py", "review_photo.py"):
+        code, out = run(script, "--run-dir", run_dir_rel)
+        if code:
+            result["problems"].append(f"{script}: {out}")
             return result
-        code, out = run("inspect_photo.py", "--run-dir", run_dir_rel)
-        if photo_ready is not None:
-            photo_ready.set()
-        if code != 0:
-            result["notes"].append(f"распознавание фото: {out}")
-        elif "visual=infographic" in out:
-            result["notes"].append("новость-картинка: перерисовка через Kie с теми же цифрами")
-        if "engine=heuristic translate" in out:
-            result["notes"].append("Gemini Vision недоступен, тип картинки определён эвристикой")
-    if copy_ready is not None:
-        copy_ready.wait()
-    if not (run_dir / "copy.json").exists():
-        result["problems"].append("карточка не собрана: нет copy.json")
-        return result
-    code, out = run("compose_photo.py", "--run-dir", run_dir_rel)
-    if code != 0:
-        result["problems"].append(f"compose_photo: {out}")
-        return result
-    code, out = run("review_photo.py", "--run-dir", run_dir_rel)
-    if code == 2:
-        result["problems"].append("карточка не прошла машинное ревью")
-    design = read_json(run_dir / "design.json") if (run_dir / "design.json").exists() else {}
+    design = read_json(run_dir / "design.json")
     if design.get("fallback") == "source":
-        result["notes"].append("Kie недоступна, в пост ушло исходное фото без обработки")
-    elif design.get("flux_error"):
-        result["notes"].append("Kie не собрал карточку, слот возьмёт другую новость")
+        result["notes"].append("Kie недоступна, на проверку передан исходник без обработки")
     result["engine"] = design.get("engine")
     result["review"] = out.split("=", 1)[-1] if out else ""
     return result
 
 
-def _refresh_caption(run_dir: Path) -> None:
-    if (run_dir / "copy.json").exists() and (run_dir / "emoji.json").exists():
-        run("render_caption.py", "--run-dir", str(run_dir))
-
-
 def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
-    _refresh_caption(run_dir)
     payload: dict = {"stage": "produce"}
     if copy is not None:
         payload["copy"] = "needs_llm" if copy.get("needs_llm_copy") else ("ok" if not copy["problems"] else "issues")
@@ -360,12 +333,17 @@ def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
         payload["photo_review"] = design.get("review")
         if design.get("notes"):
             payload["notes"] = design["notes"]
+    (run_dir / "machine.json").unlink(missing_ok=True)
     code, out = run("validate_post.py", "--run-dir", str(run_dir))
     machine = read_json(run_dir / "machine.json") if (run_dir / "machine.json").exists() else {}
     failed = {name: item.get("detail", "") for name, item in (machine.get("checks") or {}).items() if item.get("status") != "PASS"}
     payload["machine"] = machine.get("status", "missing")
     if failed:
         payload["failed_checks"] = failed
+    if (code or problems) and payload["machine"] in {"PASS", "missing"}:
+        payload["machine"] = "FAIL"
+        payload["problems"] = problems or [f"validate_post: {out}"]
+        write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {"prepare": {"status": "FAIL", "detail": payload["problems"][0]}}})
     if payload["machine"] == "PASS":
         write_critic_brief(run_dir)
     return payload
@@ -442,6 +420,9 @@ def write_critic_brief(run_dir: Path) -> Path:
         _slot_age_line(story, run_dir),
         f"Цифры источника: {', '.join(numbers) or 'на картинке чисел нет'}",
     ]
+    if design.get("source_file") and design.get("fallback") != "source":
+        lines.append(f"Оригинал для сверки: `{run_dir / design['source_file']}`")
+        lines.append(f"Макет {design.get('subtype') or design.get('template')}, бейдж «{design.get('badge')}», заголовок «{design.get('headline')}». Проверь каждую букву и соответствие подписи после правок.")
     if story.get("visual") == "infographic":
         lines.append(
             "Картинка источника — инфографика (таблица, рейтинг или список стоимостей). "
@@ -449,7 +430,7 @@ def write_critic_brief(run_dir: Path) -> Path:
         )
     if facts:
         lines.append("Факты картинки источника, они же должны быть на готовой карточке:")
-        lines.extend(f"- {item}" for item in facts[:12])
+        lines.extend(f"- {item}" for item in facts)
     lines += [
         "Решение: сначала смысл. Читатель источник не видел. Из заголовка, абзаца и слов на карточке должно быть ясно, что произошло, с кем и почему это новость. Обрывок, панчлайн, кличка или «он тоже за клуб» без события — не пост. Сомнение в смысле — REJECT. Факт есть в источнике или в «Фактах картинки», но в пост не попал — REWORK fn-copy «в посте не сказано, что случилось». Факта нет нигде — REJECT «из поста неясно, что случилось», не выдумывай. Совпадение заголовка с источником смысл не заменяет. Сомнение в пальцах и свете карточки — PASS.",
         "Итог матча решай по смыслу поста и картинки, не по списку слов. Счёт, гол, победа, ничья, поражение, серия пенальти, выход или вылет на любой стадии, табло на картинке — это итог. Если возраст к минуте слота больше 0.5 ч или неизвестен — REJECT «матч уже не в моменте», не REWORK. Жеребьёвка «достался соперник» итогом не является.",
@@ -494,7 +475,7 @@ def _channel_taken_minutes() -> set[datetime]:
         pass
     conn = connect(repo_root() / "memory" / "news.db")
     taken: set[datetime] = set()
-    for row in conn.execute("SELECT publish_at FROM slots WHERE status IN ('scheduled', 'queued', 'sent')"):
+    for row in conn.execute("SELECT publish_at FROM slots WHERE status IN ('scheduled', 'queued', 'sent', 'delivery_unknown')"):
         taken.add(parse_iso(row["publish_at"]).replace(microsecond=0))
     return taken
 
@@ -506,14 +487,14 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     if slot_key and parse_iso(slot_key).replace(microsecond=0) in _channel_taken_minutes():
         return {"stage": "produce", "status": "slot_busy", "detail": "на эту минуту в канале уже есть пост"}, 2
     load_model(run_dir, slot_key or run_dir.name)
-    copy_ready = threading.Event()
-    photo_ready = threading.Event()
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        copy_future = pool.submit(copy_chain, run_dir_rel, copy_ready, photo_ready)
-        design_future = pool.submit(design_chain, run_dir_rel, False, copy_ready, photo_ready)
-        copy, design = copy_future.result(), design_future.result()
-    if copy.get("needs_llm_copy"):
-        design["problems"] = [item for item in design["problems"] if "нет copy.json" not in item]
+    # Сначала факты с картинки, затем заголовок. Голос и отрисовка уже независимы.
+    design = _prepare_photo(run_dir_rel)
+    copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
+    if not design["problems"] and not copy["problems"]:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            voice = pool.submit(_finish_copy, run_dir_rel)
+            design = design_chain(run_dir_rel, design)
+            copy = voice.result()
     gemini_only = bool(copy["problems"]) and all(item.startswith("Gemini") for item in copy["problems"])
     report(
         run_dir,
@@ -566,10 +547,10 @@ def stage_after_copy(args) -> int:
             problems.append(f"write_voice: {out}")
         run("render_caption.py", "--run-dir", args.run_dir)
     design = None
-    if not (run_dir / "design.json").exists():
+    if not (run_dir / "photo-review.json").exists():
         design = design_chain(args.run_dir)
         problems += design["problems"]
-    payload = summary(run_dir, None, design)
+    payload = summary(run_dir, {"problems": problems}, design)
     payload["stage"] = "after_copy"
     payload["problems"] = problems
     return emit(payload, 0 if payload["machine"] == "PASS" else 1)
@@ -580,6 +561,7 @@ def stage_rework(args) -> int:
     critic = read_json(run_dir / "critic.json") if (run_dir / "critic.json").exists() else {}
     issues = critic.get("issues") or machine_issues(run_dir)
     if args.target == "fn-copy":
+        (run_dir / "critic.json").unlink(missing_ok=True)
         write_json(run_dir / "rework.json", {"issues": issues})
         result = copy_chain(args.run_dir)
         report(
@@ -596,9 +578,10 @@ def stage_rework(args) -> int:
     else:
         extreme = extreme_design_issues(issues)
         if not extreme:
-            write_json(run_dir / "critic.json", {"verdict": "PASS", "target": "", "issues": []})
+            # Косметическая правка не разрешает директору подписать пост за критика.
+            (run_dir / "critic.json").unlink(missing_ok=True)
             return emit(
-                {"stage": "rework", "status": "kept", "target": "fn-design", "reason": "card_usable"},
+                {"stage": "rework", "status": "kept", "target": "fn-design", "reason": "card_usable", "needs_critic": True},
                 0,
             )
         write_json(
@@ -659,6 +642,13 @@ def stage_publish(args) -> int:
 
 def publish_run(run_dir_rel: str) -> tuple[dict, int]:
     run_dir = resolve(run_dir_rel)
+    path = run_dir / "publish-result.json"
+    previous = read_json(path) if path.exists() else {}
+    if previous.get("status") in {"delivery_unknown", "sent", "scheduled"}:
+        # Повторный запуск только сверяет исходную минуту, перенос перед сверкой недопустим.
+        code, out = run("publish.py", "--run-dir", run_dir_rel)
+        result = read_json(path)
+        return {"stage": "publish", **{k: result.get(k) for k in ("status", "publish_at", "message_id", "detail")}}, code
     code, out = run("validate_post.py", "--run-dir", run_dir_rel, "--require-critic")
     if code != 0:
         report(run_dir, "fn-publish", [f"gate не пройден: {out}"])
@@ -667,14 +657,24 @@ def publish_run(run_dir_rel: str) -> tuple[dict, int]:
     refit = None
     if day_ads.exists():
         # Пока пост готовился, вебхук мог принести новую рекламу: публикация смотрит на последний список.
-        write_json(run_dir / "ads.json", read_json(day_ads))
-        refit = _refit_slot(run_dir, read_json(day_ads).get("items") or [])
+        latest = read_json(day_ads)
+        write_json(run_dir / "ads.json", latest)
+        refit = _refit_slot(run_dir, latest.get("items") or [])
         if refit and refit["status"] != "moved" and refit["why"] != "crowded":
             report(run_dir, "fn-publish", [f"слот попал под рекламу, свободной минуты нет: {refit}"], kind="no_free_minute")
             return {"stage": "publish", "status": "slot_in_pause", "refit": refit}, 1
+        if refit and refit["status"] == "moved":
+            code, out = run("validate_post.py", "--run-dir", run_dir_rel, "--require-critic")
+            if code:
+                report(run_dir, "fn-publish", [f"после переноса: {out}"])
+                return {"stage": "publish", "status": "refused", "detail": out, "refit": refit}, 1
     code, out = run("publish.py", "--run-dir", run_dir_rel)
     result = read_json(run_dir / "publish-result.json") if (run_dir / "publish-result.json").exists() else {}
-    status = result.get("status") or out
+    status = result.get("status") or "error"
+    if code and status in {"send", "schedule", "sent", "scheduled", "dry_run"}:
+        status = "error"
+    if code and not result.get("detail"):
+        result["detail"] = out
     ok = code == 0 and status in {"send", "schedule", "sent", "scheduled", "dry_run"}
     problems = [] if ok else [f"публикация: {status} {result.get('detail', '')}".strip()]
     moved: list[dict] = []
@@ -695,6 +695,8 @@ def publish_run(run_dir_rel: str) -> tuple[dict, int]:
     }
     if moved:
         payload["moved"] = moved
+    if result.get("detail"):
+        payload["detail"] = result["detail"]
     if refit:
         payload["refit"] = refit
     return payload, 0 if ok else 1
@@ -738,13 +740,13 @@ def _read_plan() -> dict:
 
 
 def _auto_rework(run_dir_rel: str, payload: dict, code: int) -> tuple[dict, int]:
-    """Машинный FAIL до критика чинится скриптом: текст — Gemini по списку проваленных проверок, карточка — пересборкой."""
+    """Машинный FAIL до критика чинится скриптом: текст — Gemini по списку проваленных проверок, брак карточки — заменой сюжета."""
     for attempt in range(MAX_AUTO_REWORK):
         failed = set(payload.get("failed_checks") or {})
         if code != 1 or not failed or failed & FINAL_CHECKS or any(name.endswith(".json") for name in failed):
             break
         run_dir = resolve(run_dir_rel)
-        if failed <= DESIGN_CHECKS:
+        if failed & DESIGN_CHECKS:
             # Карточка уже один раз ушла в Kie. Повтор той же новости кредиты не тратит.
             break
         else:
@@ -937,6 +939,9 @@ def _produce_or_replace(item: dict) -> dict:
 def _replace_failed(run_dir_rel: str) -> dict:
     """Сюжет не вышел: отклоняем его и готовим другую новость на ту же минуту, до лимита."""
     run_dir = resolve(run_dir_rel)
+    result_path = run_dir / "publish-result.json"
+    if result_path.exists() and read_json(result_path).get("status") in {"delivery_unknown", "sent", "scheduled", "queued"}:
+        return {"status": "slot_busy", "run_dir": run_dir_rel}
     attempt = _replacement_attempt(run_dir) + 1
     if attempt > REPLACEMENT_LIMIT:
         return {"status": "exhausted", "run_dir": run_dir_rel, "attempt": attempt - 1}
@@ -977,9 +982,9 @@ def _replace_failed(run_dir_rel: str) -> dict:
     if DAY_PLAN.exists() and new_rel:
         day = read_json(DAY_PLAN)
         prepared = list(day.get("prepared") or [])
-        if new_rel not in prepared:
-            prepared.append(new_rel)
-            day["prepared"] = prepared
+        if run_dir_rel in prepared and run_dir_rel != new_rel:
+            # При переносе меняется имя каталога. Не обрабатывать старую минуту повторно.
+            day["prepared"] = list(dict.fromkeys(new_rel if rel == run_dir_rel else rel for rel in prepared))
             write_json(DAY_PLAN, day)
     payload["status"] = item.get("status") or "machine_fail"
     payload["title"] = item.get("title") or ""
@@ -993,7 +998,7 @@ def _queue_replacement(run_dir_rel: str, plan: dict, replacements: list[dict], p
     replaced = _replace_failed(run_dir_rel)
     if replaced.get("status") == "billing":
         return False
-    while replaced.get("status") not in {"ready", "needs_llm_copy", "exhausted", "no_story", "no_news", "billing"} and replaced.get("title"):
+    while replaced.get("status") not in {"ready", "needs_llm_copy", "exhausted", "no_story", "no_news", "billing", "slot_busy", "open_error"} and replaced.get("title"):
         nxt = replaced.get("run_dir") or run_dir_rel
         replaced = _replace_failed(nxt)
     if replaced.get("status") not in {"ready", "needs_llm_copy"}:
@@ -1051,6 +1056,12 @@ def stage_release(args) -> int:
         if _slot_is_out(run_dir):
             continue
         plan = read_json(run_dir / "slot-plan.json")
+        previous_path = run_dir / "publish-result.json"
+        if previous_path.exists() and read_json(previous_path).get("status") == "delivery_unknown":
+            payload, code = publish_run(run_dir_rel)
+            posts.append(payload)
+            published += code == 0 and payload["status"] in {"sent", "scheduled"}
+            continue
         if not (run_dir / "machine.json").exists() or not (run_dir / "story.json").exists():
             if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
@@ -1070,17 +1081,17 @@ def stage_release(args) -> int:
             continue
         payload, code = publish_run(run_dir_rel)
         status = str(payload.get("status") or "")
-        # Прошедшая минута и пауза не добираются. Дубль и сбой публикации — другая новость на ту же минуту.
-        if status not in {"send", "schedule", "sent", "scheduled", "dry_run", "abort_too_late", "abort_too_close", "slot_in_pause"}:
+        # Другой сюжет лечит только редакционный отказ и дубль. Сбой канала останется у любой замены.
+        if status in {"duplicate", "refused"}:
             if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
             _remember_unfilled(posts, unfilled, plan, status or "unfilled")
             continue
-        if status in {"abort_too_late", "abort_too_close", "slot_in_pause"}:
+        if code or status not in {"sent", "scheduled", "dry_run"}:
             post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
             posts.append(post)
             continue
-        published += code == 0
+        published += status in {"sent", "scheduled"} and payload.get("detail") not in {"minute_already_taken", "slot_already_occupied"}
         post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
         if (run_dir / "story.json").exists():
             post["title"] = read_json(run_dir / "story.json").get("title")

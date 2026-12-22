@@ -3,7 +3,7 @@ from argparse import Namespace
 from pathlib import Path
 
 from newsagent.design_review import extreme_design_issues
-from newsagent.runtime import read_json, write_json
+from newsagent.runtime import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -42,6 +42,4 @@ def test_rework_keeps_the_card_when_the_critic_is_picky(tmp_path):
     )
     code = pipeline.stage_rework(Namespace(run_dir=str(run), target="fn-design"))
     assert code == 0
-    saved = read_json(run / "critic.json")
-    assert saved["verdict"] == "PASS"
-    assert saved["issues"] == []
+    assert not (run / "critic.json").exists()  # новый PASS даёт только критик

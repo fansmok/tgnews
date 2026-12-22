@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 
 from newsagent.channel import moment_hours as _moment_hours
 from newsagent.copytext import is_channel_plug, list_teaser_without_names, strip_emoji
-from newsagent.lexicon import classify, event_key, find_ids, load_lexicon
+from newsagent.lexicon import classify, event_key, find_ids, load_lexicon, match_scores
 from newsagent.memory import jaccard, person_skeletons, title_norm, _same_person
 from newsagent.runtime import iso, parse_iso, read_json, repo_root, write_json
 
@@ -36,8 +36,6 @@ AD_LINE = re.compile(
 URL_LINE = re.compile(r"^\s*(?:https?://|t\.me/)\S+\s*$", re.IGNORECASE)
 URL_ANY = re.compile(r"https?://|t\.me/", re.IGNORECASE)
 DASH_LINE = re.compile(r"^\s*[—–-]\s*\S")
-# Счёт и через двоеточие, и через дефис. Дробь стадии «1/8» сюда не входит.
-SCORE = re.compile(r"(?<![\d:.,/])(\d{1,2})\s*[:\-–]\s*(\d{1,2})(?![\d:/])")
 # Уже сыгранный матч. Свежий итог можно выпустить, пока источнику не больше MOMENT_HOURS.
 FINAL_RESULT = re.compile(
     r"(?<!\w)(?:обыграл\w*|разгромил\w*|победил[аи]?|проиграл[аи]?|уступил[аи]?|сыграл[аи]? вничью"
@@ -118,14 +116,7 @@ REPLAY = re.compile(
 
 
 def has_score(text: str) -> bool:
-    for match in SCORE.finditer(text):
-        left, right = match.groups()
-        if len(right) == 2 and (right[0] == "0" or int(right) > 15):
-            continue
-        if int(left) > 15:
-            continue
-        return True
-    return False
+    return bool(match_scores(text))
 
 
 def match_preview(text: str) -> bool:

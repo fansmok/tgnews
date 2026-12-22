@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import hashlib
 import importlib
 import os
@@ -50,17 +51,20 @@ def tree_hash(path: Path) -> str:
 
 def main() -> int:
     load_dotenv()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--production", action="store_true", help="проверить настройки дневного выпуска без отправки постов")
+    args = parser.parse_args()
     root = repo_root()
     errors = 0
     warnings = 0
 
-    if sys.version_info < (3, 9):
-        print("ERROR python >= 3.9 required")
+    if sys.version_info < (3, 10):
+        print("ERROR python >= 3.10 required")
         errors += 1
     else:
         print(f"OK python {sys.version.split()[0]}")
 
-    for name in ("httpx", "feedparser", "bs4", "PIL"):
+    for name in ("httpx", "feedparser", "bs4", "PIL", "lxml", "telethon"):
         try:
             importlib.import_module(name)
             print(f"OK dependency {name}")
@@ -143,19 +147,54 @@ def main() -> int:
         print("ERROR emoji catalog is not valid json")
         errors += 1
 
+    try:
+        from PIL import Image, ImageFont
+        from newsagent.channel import file, reference_image, visual
+
+        with Image.open(reference_image()) as reference:
+            reference.verify()
+        brand = json.loads(file("brand").read_text(encoding="utf-8"))
+        for font in brand["fonts"].values():
+            ImageFont.truetype(str(root / font), 20)
+        if not visual()["footer"].strip():
+            raise ValueError("empty footer")
+        print("OK brand reference, fonts and footer")
+    except (ImportError, OSError, ValueError, KeyError) as exc:
+        print(f"ERROR brand assets {type(exc).__name__}")
+        errors += 1
+
     backend = os.environ.get("PUBLISH_BACKEND", "user").strip() or "user"
+    live = os.environ.get("PUBLISH_ALLOW", "").strip().lower() == "yes"
+    print(f"OK publishing {'enabled' if live else 'dry_run'}, backend={backend}")
+    if args.production:
+        for name in ("NEWS_CHANNEL_ID", "ADS_CHANNEL", "TELEGRAM_API_ID", "TELEGRAM_API_HASH",
+                     "TELEGRAM_STRING_SESSION", "KIE_API_KEY", "GEMINI_API_KEY"):
+            if not os.environ.get(name, "").strip():
+                print(f"ERROR production requires {name}")
+                errors += 1
+        if backend != "user":
+            print("ERROR scheduled posts require PUBLISH_BACKEND=user")
+            errors += 1
+        if not all(os.environ.get(key, "").strip() for key in
+                   ("QSTASH_TOKEN", "CURSOR_AUTOMATION_WEBHOOK_URL", "CURSOR_AUTOMATION_WEBHOOK_TOKEN")):
+            print("WARN QStash not configured, later slots need an external scheduler")
+            warnings += 1
     if backend == "user" and os.environ.get("TELEGRAM_STRING_SESSION", "").strip():
-        proc = subprocess.run(
-            [sys.executable, str(root / "scripts" / "telethon_ping.py")],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-        )
-        line = (proc.stdout or proc.stderr).strip().splitlines()[-1] if (proc.stdout or proc.stderr) else ""
-        if proc.returncode == 0:
-            print(line or "OK telethon")
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(root / "scripts" / "telethon_ping.py")],
+                cwd=str(root), capture_output=True, text=True, timeout=90,
+            )
+            connected = proc.returncode == 0
+        except subprocess.TimeoutExpired:
+            connected = False
+        if connected:
+            print("OK telethon")
+        elif args.production:
+            print("ERROR check Telethon session and connectivity")
+            errors += 1
         else:
-            print(f"WARN {line or 'telethon session unreachable from this host; batch defer needs Mac/VPS or TELEGRAM_PROXY'}")
+            print("WARN check Telethon session and connectivity")
             warnings += 1
 
     print(f"SUMMARY errors={errors} warnings={warnings}")

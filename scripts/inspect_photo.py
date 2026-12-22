@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
@@ -25,30 +26,35 @@ def main() -> int:
     if photo.get("status") != "ok":
         print("skip no photo")
         return 0
-    if (run_dir / "photo-kind.json").exists() and (run_dir / "story.json").exists():
-        kind = read_json(run_dir / "photo-kind.json")
-        print(f"visual={kind.get('visual') or 'photo'} engine=reused translate={kind.get('translate')}")
-        return 0
     story = read_json(run_dir / "story.json")
-    analysis = analyze(story, run_dir / photo["file"])
+    image = run_dir / photo["file"]
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    cache = run_dir / "photo-kind.json"
+    analysis = read_json(cache) if cache.exists() else {}
+    reused = analysis.get("source_hash") == digest and analysis.get("story_url") == story.get("url")
+    if not reused:
+        analysis = analyze(story, image)
     visual = "infographic" if is_infographic(analysis) else "photo"
     payload = {
         **analysis,
+        "source_hash": digest,
+        "story_url": story.get("url"),
         "visual": visual,
         "label": label_for(analysis) if visual == "infographic" else "",
         "translate": visual == "infographic" and needs_translation(analysis),
     }
-    write_json(run_dir / "photo-kind.json", payload)
+    write_json(cache, payload)
     story["visual"] = visual
+    story.pop("image_facts", None)
     if visual == "infographic":
         story["image_facts"] = {
             "subtype": analysis.get("subtype") or "",
             "language": analysis.get("language") or "",
             "summary_ru": analysis.get("summary_ru") or "",
-            "facts": list(analysis.get("facts") or [])[:8],
+            "facts": list(analysis.get("facts") or []),
         }
     write_json(run_dir / "story.json", story)
-    print(f"visual={visual} engine={analysis.get('engine')} translate={payload['translate']}")
+    print(f"visual={visual} engine={'reused' if reused else analysis.get('engine')} translate={payload['translate']}")
     return 0
 
 

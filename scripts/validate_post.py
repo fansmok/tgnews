@@ -8,8 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.checks import machine_check  # noqa: E402
-from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
+from newsagent.checks import critic_approved, machine_check  # noqa: E402
+from newsagent.runtime import load_dotenv, repo_root, write_json  # noqa: E402
 
 
 def main() -> int:
@@ -27,17 +27,10 @@ def main() -> int:
     if caption:
         write_json(run_dir / "caption.json", caption)
         (run_dir / "caption.html").write_text(caption["html"], encoding="utf-8")
-    critic_ok = True
-    if args.require_critic:
-        critic_path = run_dir / "critic.json"
-        if not critic_path.exists():
-            critic_ok = False
-            print("critic missing")
-        else:
-            verdict = read_json(critic_path).get("verdict")
-            critic_ok = verdict == "PASS"
-            if not critic_ok:
-                print(f"critic={verdict}")
+    critic_ok = not args.require_critic or critic_approved(run_dir)
+    if not critic_ok:
+        print("REFUSE нужен PASS критика для текущего текста и картинки")
+        return 1
     print(f"machine={report['status']}")
     return 0 if report["status"] == "PASS" and critic_ok else 1
 

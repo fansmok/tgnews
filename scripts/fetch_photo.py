@@ -32,8 +32,8 @@ def main() -> int:
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
     photo_meta = run_dir / "photo.json"
-    photo_file = run_dir / "photo.jpg"
-    if photo_meta.exists() and photo_file.exists() and read_json(photo_meta).get("status") == "ok":
+    cached = read_json(photo_meta) if photo_meta.exists() else {}
+    if cached.get("status") == "ok" and (run_dir / (cached.get("file") or "")).is_file():
         print("photo reused")
         return 0
     story = read_json(run_dir / "story.json")

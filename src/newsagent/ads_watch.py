@@ -114,6 +114,8 @@ def mover(conn, chat: str):
             if not outbox.reschedule(old, new):
                 return False, "в очереди бота нет такого поста"
         elif row["status"] == "scheduled":
+            if os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes":
+                return False, "dry_run: отложка в Telegram не изменена"
             if not row.get("message_id"):
                 return False, "у отложенного поста нет message_id"
             if not user_ready():
@@ -228,6 +230,8 @@ def _blocked(now: datetime) -> bool:
 
 def flush_outbox(lead_seconds: float = 0) -> list[dict]:
     """Отправка из очереди бота: ровно в минуту, с повторной проверкой рекламной паузы."""
+    if os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes":
+        return []
     results = outbox.dispatch(now_msk, _send_entry, lead_seconds=lead_seconds, blocked=_blocked)
     for item in results:
         if item["status"] == "missed":

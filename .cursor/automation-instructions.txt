@@ -33,6 +33,8 @@
   В ответе есть replacements → fn-critic на каждый run_dir (REWORK ещё один раз на этот прогон, не больше), затем снова release.
   Если снова есть replacements — снова критик и release. Не останавливайся после первой замены.
   needs_copy у замены → fn-copy (текст и комментарий), after_copy, критик, снова release.
+  delivery_unknown — сообщи о неопределённой доставке и минуте слота. Не отправляй заново и не заменяй сюжет. Повторный release только сверяет доставку этой новости.
+  channel_unavailable — сверка канала недоступна, отправки не было. Сохрани подготовленный пост для повторного release после восстановления связи.
   fixer=needed — Task fn-fixer (промпт: fn-fixer и run_dir из brief). fixer=skip — конец.
 
 Итог пользователю: сколько постов, publish_at каждого, dry_run/scheduled/sent/moved/refit/slot_in_pause/duplicate/critic_reject, move_alerts, ads_warning, трудности.

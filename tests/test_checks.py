@@ -79,6 +79,9 @@ def test_machine_rejects_raw_photo_and_a_match_that_already_happened(tmp_path):
 
     design["fallback"] = "source"
     write_json(tmp_path / "design.json", design)
+    assert machine_check(tmp_path)["checks"]["design"]["status"] == "FAIL"
+    original = {**design, "file": "photo.jpg", "width": 800}
+    write_json(tmp_path / "design.json", original)
     assert machine_check(tmp_path)["checks"]["design"]["status"] == "PASS"
     design.pop("fallback")
 

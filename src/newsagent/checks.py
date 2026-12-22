@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import html as html_lib
+import re
 from pathlib import Path
 
 from PIL import Image
 
 from newsagent.branding import infographic_side
+from newsagent.channel import moment_hours
 from newsagent.caption import contains_ad, looks_like_audience_poll, longest_common_run, mostly_cyrillic, render_post
 from newsagent.copytext import (
     invented_persons,
@@ -52,6 +55,28 @@ def _fail(checks: dict, key: str, detail: str) -> None:
 
 def _ok(checks: dict, key: str, detail: str = "ok") -> None:
     checks[key] = {"status": "PASS", "detail": detail}
+
+
+def review_fingerprint(run_dir: Path) -> str:
+    """Вердикт относится к конкретным исходнику, тексту и картинке. Время сверяется отдельно."""
+    digest = hashlib.sha256()
+    design = read_json(run_dir / "design.json")
+    for name in ("story.json", "caption.json", "design.json", design["file"]):
+        digest.update(hashlib.sha256((run_dir / name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def critic_approved(run_dir: Path) -> bool:
+    try:
+        verdict = read_json(run_dir / "critic.json")
+        return verdict.get("verdict") == "PASS" and verdict.get("review_hash") == review_fingerprint(run_dir)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def _figures(text: str) -> set[str]:
+    text = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}\b)", "", text)
+    return {n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)?", text)}
 
 
 def machine_check(run_dir: Path) -> dict:
@@ -113,10 +138,17 @@ def machine_check(run_dir: Path) -> dict:
 
     quote_body = (copy.get("quote") or {}).get("text") or ""
     quote_author = (copy.get("quote") or {}).get("author") or ""
-    source_text = " ".join(
-        part for part in (story.get("title"), story.get("summary"), copy.get("source_text")) if part
-    )
+    facts = (story.get("image_facts") or {}).get("facts") or []
+    telegram = story.get("source_kind") == "telegram"
+    original = story.get("post_text") if telegram else copy.get("source_text")
+    source_text = "\n".join(part for part in (story.get("title"), story.get("summary"), original, *facts) if part)
     rewritten = " ".join([title, *paragraphs, quote_body, quote_author])
+    if telegram:
+        extra = _figures(rewritten + "\n" + (voice.get("comment") or "")) - _figures(source_text)
+        if extra:
+            _fail(checks, "source_numbers", "в источнике нет чисел: " + ", ".join(sorted(extra)))
+        else:
+            _ok(checks, "source_numbers")
     if mostly_cyrillic(source_text):
         invented = invented_persons(rewritten, source_text)
         if invented:
@@ -132,6 +164,9 @@ def machine_check(run_dir: Path) -> dict:
         ages.append((slot_at - published).total_seconds() / 3600)
     age = max(ages) if ages else None
     stale = stale_reason(rewritten, age, published=published, now=slot_at)
+    if story.get("action") in {"lineup", "result"} or design.get("subtype") == "results":
+        if age is None or not 0 <= age <= moment_hours():
+            stale = "match_at_slot"
     if stale:
         _fail(checks, "stale", stale)
     else:
@@ -212,6 +247,7 @@ def machine_check(run_dir: Path) -> dict:
         try:
             with Image.open(design_path) as image:
                 size = image.size
+                image.load()
         except Exception:
             _fail(checks, "design", "designed image cannot be opened")
         else:
@@ -221,8 +257,18 @@ def machine_check(run_dir: Path) -> dict:
                 _fail(checks, "design", "source photo was not redesigned")
             elif design.get("engine") == "infographic-frame":
                 _fail(checks, "design", "infographic was framed instead of redrawn")
-            elif design.get("template") == "infographic" and not design.get("numbers_ok"):
-                _fail(checks, "design", "infographic numbers were not checked")
+            elif design.get("story_url", story.get("url")) != story.get("url"):
+                _fail(checks, "design", "card belongs to another story")
+            elif design.get("source_hash") and (
+                not photo_path.is_file() or hashlib.sha256(photo_path.read_bytes()).hexdigest() != design["source_hash"]
+            ):
+                _fail(checks, "design", "source image changed after design")
+            elif source_fallback and (not photo_path.is_file() or design_path.read_bytes() != photo_path.read_bytes()):
+                _fail(checks, "design", "fallback differs from the original")
+            elif not source_fallback and (design.get("template") == "infographic" or story.get("visual") == "infographic") and (
+                design.get("template") != "infographic" or not design.get("numbers_ok") or not design.get("rows_ok")
+            ):
+                _fail(checks, "design", "infographic rows or numbers were not checked")
             else:
                 _ok(checks, "design", f"{size[0]}x{size[1]}")
     if photo_review.get("verdict") != "PASS":
@@ -268,7 +314,7 @@ def machine_check(run_dir: Path) -> dict:
     for item in catalog.get("items") or []:
         available |= set(item.get("tags") or []) & club_ids
     needed = {club for club in (story.get("clubs") or []) if club in available}
-    if needed and not (all_title_tags & needed):
+    if needed and not needed.issubset(all_title_tags):
         _fail(checks, "emoji_club_needed", "catalog has a club emoji that was not used")
     elif len(title_emojis) > 1 and needed:
         _ok(checks, "emoji_club_needed")

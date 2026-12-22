@@ -51,3 +51,31 @@ def test_missing_key_is_unavailable(monkeypatch):
         assert "GEMINI_API_KEY" in str(exc)
     else:
         raise AssertionError("expected GeminiUnavailable")
+
+
+def test_invalid_json_and_wrong_field_type_trigger_safe_retry(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    replies = iter(["{", '{"facts": "wrong"}', '{"facts": ["Кейн | 18"]}'])
+
+    def post(*args, **kwargs):
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": next(replies)}]}}]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    schema = {"type": "OBJECT", "properties": {"facts": {"type": "ARRAY", "items": {"type": "STRING"}}},
+              "required": ["facts"]}
+    data, _ = gemini.generate_json("тест", schema, temperature=0)
+    assert data["facts"] == ["Кейн | 18"]
+
+
+def test_missing_models_do_not_block_available_model(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setattr(gemini, "model_order", lambda: ["old", "missing", "available"])
+
+    def post(url, **kwargs):
+        if "available:" not in url:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    _, model = gemini.generate_json("тест", {"type": "OBJECT"}, temperature=0)
+    assert model == "available"

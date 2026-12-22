@@ -9,6 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.checks import review_fingerprint  # noqa: E402
 from newsagent.difficulties import report_difficulty  # noqa: E402
 from newsagent.runtime import read_json, repo_root, write_json  # noqa: E402
 
@@ -28,7 +29,14 @@ def main() -> int:
         print("ERROR REWORK требует --target и хотя бы один --issue")
         return 1
     target = args.target if args.verdict == "REWORK" else ""
-    write_json(run_dir / "critic.json", {"verdict": args.verdict, "target": target, "issues": issues})
+    verdict = {"verdict": args.verdict, "target": target, "issues": issues}
+    if args.verdict == "PASS":
+        machine = run_dir / "machine.json"
+        if not machine.is_file() or read_json(machine).get("status") != "PASS":
+            print("ERROR нужен machine PASS")
+            return 1
+        verdict["review_hash"] = review_fingerprint(run_dir)
+    write_json(run_dir / "critic.json", verdict)
     context = run_dir / "context.json"
     report_difficulty(
         run_dir,

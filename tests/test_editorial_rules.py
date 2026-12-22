@@ -88,3 +88,23 @@ def test_empty_gemini_voice_is_not_reused(tmp_path, monkeypatch):
     saved = json.loads((run / "voice.json").read_text(encoding="utf-8"))
     assert saved["comment"].startswith("Уволили")
     assert saved["reason"] == "poll"
+
+
+def test_voice_uses_moved_slot_and_ignores_rejected_runs(tmp_path):
+    voice = _voice_module()
+    current = tmp_path / "R-20261222-1700-reg"
+    current.mkdir()
+    for stamp, actual, verdict in [("1630", "16:30", "REJECT"), ("1400", "18:00", "PASS"), ("1900", "15:30", "PASS")]:
+        run = tmp_path / f"R-20261222-{stamp}-reg"
+        run.mkdir()
+        (run / "machine.json").write_text(json.dumps({"status": "PASS"}))
+        (run / "voice.json").write_text(json.dumps({"comment": stamp}))
+        (run / "critic.json").write_text(json.dumps({"verdict": verdict}))
+        (run / "slot-plan.json").write_text(json.dumps({"publish_at": f"2026-12-22T{actual}:00+03:00"}))
+    assert voice.previous_post(current)["comment"] == "1900"
+
+
+def test_voice_does_not_cut_a_poll_in_half():
+    voice = _voice_module()
+    result = voice.normalize({"comment": "За кого?\n👍 — " + "да " * 90 + "\n🤔 — нет"}, "test")
+    assert result["comment"] is None

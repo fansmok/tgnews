@@ -17,7 +17,7 @@ ACTION_RULES: list[tuple[str, list[str]]] = [
     ("result", []),
 ]
 
-SCORE_RE = re.compile(r"\d+\s*[:\-–]\s*\d+")
+SCORE_RE = re.compile(r"(?<![\d:.,/])(\d{1,2})[ \t]*([:\-–])[ \t]*(\d{1,2})(?![\d:/]|[.,]\d)")
 TIP_RE = re.compile(r"прогноз|(?<![а-яё])ставк|коэффициент|букмекер|(?<![\w-])экспресс", re.IGNORECASE)
 _MOTOR = re.compile(
     r"(?<!\w)(?:formula(?:[\s-]*(?:1|one))|f1|формула(?:[\s-]*1)?)(?!\w)|/auto(?:/|$)|formulaone|formula-1",
@@ -94,9 +94,26 @@ def merge_story_clubs(clubs: list[str], *texts: str, lexicon: dict | None = None
     return merged
 
 
+def match_scores(text: str) -> list[str]:
+    """Отличать табло от времени, схемы расстановки, диапазона и даты."""
+    scores = []
+    for match in SCORE_RE.finditer(text):
+        left, sep, right = match.groups()
+        if int(left) > 15 or int(right) > 15 or (len(right) == 2 and right.startswith("0")):
+            continue
+        before, after = text[:match.start()], text[match.end():]
+        if sep == ":" and len(right) == 2 and re.search(r"\b(?:в|с|до|после)\s*$", before, re.I):
+            continue
+        if sep != ":" and (re.search(r"\d\s*[-–]\s*$", before) or
+                           re.match(r"\s*(?:[-–]\s*\d|млн|лет|дн|недел|месяц|сезон|минут|%)", after, re.I)):
+            continue
+        scores.append(f"{left} : {right}")
+    return scores
+
+
 def detect_action(text: str) -> str:
     lowered = text.lower().replace("ё", "е")
-    if SCORE_RE.search(lowered):
+    if match_scores(lowered):
         return "result"
     for action, needles in ACTION_RULES:
         if action == "result":

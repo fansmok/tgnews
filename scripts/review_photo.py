@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -16,8 +16,14 @@ from newsagent.runtime import read_json, write_json  # noqa: E402
 
 def review(run_dir: Path) -> dict:
     design = read_json(run_dir / "design.json")
-    image = Image.open(run_dir / design["file"]).convert("RGB")
+    try:
+        with Image.open(run_dir / design["file"]) as source:
+            image = source.convert("RGB")
+    except (KeyError, OSError, ValueError, Image.DecompressionBombError):
+        return {"verdict": "REWORK", "target": "fn-design", "issues": ["файл изображения повреждён"]}
     issues = []
+    if max(ImageStat.Stat(image).stddev) < 3:
+        issues.append("пустая картинка")
     width, height = image.size
     if (width, height) != (design.get("width"), design.get("height")):
         issues.append("file size does not match design.json")

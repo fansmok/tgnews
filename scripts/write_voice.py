@@ -12,7 +12,7 @@ from newsagent.channel import file as channel_file  # noqa: E402
 from newsagent.copytext import invented_persons  # noqa: E402
 from newsagent.gemini import GeminiUnavailable, generate_json  # noqa: E402
 from newsagent.reactions import ALLOWED_REACTIONS, clean_comment  # noqa: E402
-from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 SCHEMA = {
     "type": "OBJECT",
@@ -34,27 +34,37 @@ REACTION_MEANING = """Смысл знака должен совпадать со
 Смеющиеся 🤣 😁 🤡 — только если сама строка шутка или насмешка. Под «да, он прав» смех не ставить."""
 
 
-def previous_post(run_dir: Path) -> dict | None:
-    """Голос соседнего более раннего поста этого дня: ритм реакций и уже занятые знаки."""
+def _slot_key(run_dir: Path) -> str:
+    plan = run_dir / "slot-plan.json"
+    if plan.exists():
+        return parse_iso(read_json(plan)["publish_at"]).strftime("%Y%m%d%H%M")
     parts = run_dir.name.split("-")
-    if len(parts) < 3 or not parts[1].isdigit():
+    return parts[1] + parts[2][:4] if len(parts) >= 3 and parts[1].isdigit() else ""
+
+
+def previous_post(run_dir: Path) -> dict | None:
+    """Ритм по фактическому времени после переносов, без отвергнутых сюжетов."""
+    here = _slot_key(run_dir)
+    if not here:
         return None
-    day, stamp = parts[1], parts[2][:4]
     earlier = []
-    for other in run_dir.parent.glob(f"R-{day}-*"):
-        bits = other.name.split("-")
-        if other == run_dir or len(bits) < 3 or bits[2][:4] >= stamp:
+    for other in run_dir.parent.glob("R-*"):
+        if other == run_dir or not (other / "voice.json").is_file() or not (other / "machine.json").is_file():
             continue
-        voice_path = other / "voice.json"
-        machine_path = other / "machine.json"
-        if not voice_path.exists() or not machine_path.exists():
+        key = _slot_key(other)
+        if key[:8] != here[:8] or key >= here:
             continue
-        if read_json(machine_path).get("status") != "PASS":
+        if read_json(other / "machine.json").get("status") != "PASS":
             continue
-        earlier.append((bits[2][:4], read_json(voice_path)))
-    if not earlier:
-        return None
-    return max(earlier, key=lambda item: item[0])[1]
+        critic, result = other / "critic.json", other / "publish-result.json"
+        if critic.exists() and read_json(critic).get("verdict") != "PASS":
+            continue
+        if result.exists():
+            sent = read_json(result)
+            if sent.get("status") not in {"sent", "scheduled", "dry_run"} or sent.get("detail") in {"minute_already_taken", "slot_already_occupied"}:
+                continue
+        earlier.append((key, other / "voice.json"))
+    return read_json(max(earlier)[1]) if earlier else None
 
 
 def used_symbols(comment: str | None) -> list[str]:
@@ -74,7 +84,7 @@ def prompt(copy: dict, soul: str, avoid: list[str] | None = None) -> str:
 По умолчанию реплика не нужна: comment пустой строкой, reason not_needed.
 Пиши её, только если в новости есть настоящая развилка, о которой болельщики спорят: отставка, громкий трансфер, разгром, скандал, «кто прав». Нейтральная новость, анонс, мнение эксперта без спора, протокол — без реплики.
 Если нужна, comment — готовый текст до 200 символов, reason — poll или cheer.
-Не повторяй заголовок. Не добавляй рекламу, ссылки и @sportonkp.
+Отталкивайся от конкретной детали новости. Если фразу можно приклеить к любому матчу или переходу, оставь comment пустым. Не повторяй заголовок. Не добавляй рекламу, ссылки и @sportonkp.
 Не называй игрока, тренера или клуб, которых нет в заголовке и тексте новости. Сравнение с человеком из другой команды, если источник его не упоминает, — выдумка: такую реплику не пиши, comment оставь пустым.
 Эмодзи в реплике — только из этого списка реакций, другие знаки нельзя: {symbols}
 {REACTION_MEANING}
@@ -97,7 +107,7 @@ def normalize(data: dict, model: str) -> dict:
     if not comment:
         return {"comment": None, "reason": reason, "engine": "gemini", "model": model}
     if len(comment) > 220:
-        comment = comment[:220].rstrip()
+        return {"comment": None, "reason": "too_long", "engine": "rule", "model": model}
     return {"comment": comment, "reason": reason, "engine": "gemini", "model": model}
 
 

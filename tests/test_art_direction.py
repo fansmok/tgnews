@@ -1,0 +1,190 @@
+import io
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+from PIL import Image, ImageDraw
+
+from newsagent import flux, gemini, vision
+from newsagent.art import BOARD_LAYOUT, build_prompt, card_facts, infographic_prompt
+from newsagent.branding import badge_label, pick_template
+from newsagent.checks import machine_check
+from newsagent.lexicon import detect_action, load_lexicon, match_scores
+from newsagent.runtime import read_json, write_json
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import compose_photo
+import inspect_photo
+import review_photo
+import write_copy
+
+
+def board(**overrides):
+    return {
+        "facts": ["Клуб | Очки", "Милан | 47", "Рома | 42"],
+        "numbers": ["47", "42"], "subtype": "standings", "news_in_image": True,
+        "kind": "infographic", "data_complete": True,
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize("subtype", [s for s in BOARD_LAYOUT if s != "other"])
+def test_prompt_tracks_layout_and_keeps_last_cell(subtype):
+    kind = board(subtype=subtype, facts=[f"строка {i}" for i in range(24)],
+                 numbers=list(map(str, range(130))), texts=[{"src": "Milan", "ru": "Милан"}])
+    prompt = infographic_prompt(kind, "Матчи Серии А")
+    assert BOARD_LAYOUT[subtype] in prompt
+    assert "строка 23" in prompt and "128, 129" in prompt
+    assert "Milan → Милан" in prompt
+    assert f"«{vision.label_for(kind)}»" in prompt
+    assert "GOL88.RU" in prompt and "#D4BA5B" in prompt
+    assert "строка 23" in write_copy.image_note({}, kind)
+
+
+def test_presentation_is_grounded_in_caption():
+    copy = {"title": "Сделка закрыта", "paragraphs": ["Игрок перешёл за 35,5 млн евро"],
+            "quote": {"text": "Играли неплохо", "author": "Тренер"}, "bold_spans": ["Игрок"]}
+    facts = card_facts({}, copy)
+    assert facts["amount"] == "35,5 млн евро" and not facts["stat_value"]
+    assert "Играли неплохо" not in build_prompt({}, copy, "transfer", facts)
+    assert "Играли неплохо" in build_prompt({}, copy, "quote", facts)
+    assert "Играли" not in build_prompt({}, copy, "quote", {**facts, "quote": facts["quote"] * 20})
+    story = {"title": "«Милан» ведёт переговоры о переходе вратаря за 35 млн евро", "action": "transfer"}
+    assert pick_template(story, {}) == "main"
+    assert badge_label(story, {}, "main") == "ИНТЕРЕС"
+    stats = {"title": "Кейн установил рекорд клуба — 38 голов за сезон"}
+    assert pick_template(stats, {}) == "stats"
+    assert card_facts(stats, {})["stat_value"] == "38 голов"
+
+
+def test_score_is_not_kickoff_time_formation_or_range():
+    assert not match_scores("В 12:10 или в 21:00, схема 4-2-3-1, на 2–3 недели, сезон 2025-2026")
+    assert detect_action("Состав на матч в 21:00") == "lineup"
+    assert card_facts({}, {"title": "В 19:30 счёт был 2:1"})["score"] == "2 : 1"
+    assert not card_facts({}, {"title": "Было 2:1, стало 2:2"})["score"]
+
+
+def test_reading_order_names_units_and_completeness():
+    assert not vision.board_error(board(), board())
+    for bad in [
+        board(facts=["Клуб | Очки", "Милан | 42", "Рома | 47"]),
+        board(facts=["Клуб | Очки", "Интер | 47", "Рома | 42"]),
+        board(facts=["Клуб | Очки", "Милан | 47%", "Рома | 42"]),
+        board(numbers=["42", "47"]), board(data_complete=False), board(facts=[]),
+    ]:
+        assert vision.board_error(board(), bad)
+    assert not vision.board_error(board(facts=["Семён | −2,5"]), board(facts=["Семен| -2.5"]))
+    assert vision.board_error(board(facts=[], numbers=[]), board(facts=[], numbers=[]))
+    assert not vision.board_error(board(facts=["Кейн"], numbers=[]), board(facts=["Кейн"], numbers=[]))
+
+
+def _source(tmp_path):
+    image = Image.new("RGB", (800, 900), "white")
+    ImageDraw.Draw(image).rectangle((25, 30, 375, 755), fill="darkgreen")
+    image.save(tmp_path / "photo.png")
+    story = {"title": "Таблица Серии А", "visual": "infographic", "url": "https://t.me/table/1"}
+    write_json(tmp_path / "photo.json", {"status": "ok", "file": "photo.png", "width": 800, "height": 900})
+    write_json(tmp_path / "story.json", story)
+    write_json(tmp_path / "copy.json", {"title": "У «Милана» 47 очков"})
+    write_json(tmp_path / "photo-kind.json", board())
+
+
+def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkeypatch):
+    _source(tmp_path)
+    rows = [f"Игрок {i}" for i in range(11)]
+    assert vision.is_infographic(board(subtype="lineup", facts=rows))
+    assert vision.heuristic({"title": "Стартовые составы", "summary": "Длинная подпись " * 40},
+                            tmp_path / "photo.png")["worth_vision"]
+    calls = []
+    monkeypatch.setattr(inspect_photo, "analyze", lambda *_: calls.append(1) or board(subtype="lineup", facts=rows))
+    monkeypatch.setattr(sys, "argv", ["inspect_photo", "--run-dir", str(tmp_path)])
+    assert inspect_photo.main() == inspect_photo.main() == 0
+    assert len(calls) == 1
+    assert read_json(tmp_path / "story.json")["image_facts"]["facts"] == rows
+    Image.new("RGB", (800, 900), "blue").save(tmp_path / "photo.png")
+    assert inspect_photo.main() == 0 and len(calls) == 2
+
+
+@pytest.mark.parametrize("case", ["ok", "swapped", "no_ocr", "credits", "unreadable"])
+def test_card_verification_fallback_and_reuse(tmp_path, monkeypatch, case):
+    _source(tmp_path)
+    monkeypatch.setenv("KIE_API_KEY", "fake")
+    if case == "unreadable":
+        write_json(tmp_path / "photo-kind.json", board(data_complete=False))
+    calls = []
+
+    def render(photo, reference, prompt, dest, side, model):
+        calls.append(1)
+        if case == "credits":
+            raise flux.FluxUnavailable("no credits")
+        with Image.open(photo) as image:
+            image.resize((side, side)).save(dest)
+        return {"model": "test", "task_id": "id"}
+
+    def verify(path):
+        if case == "no_ocr":
+            raise gemini.GeminiUnavailable("offline")
+        if case == "swapped":
+            return board(facts=["Клуб | Очки", "Рома | 47", "Милан | 42"])
+        return board()
+
+    monkeypatch.setattr(compose_photo, "render_infographic", render)
+    monkeypatch.setattr(compose_photo, "read_board", verify)
+    monkeypatch.setattr(sys, "argv", ["compose", "--run-dir", str(tmp_path), "--force"])
+    expected = 0 if case in {"ok", "credits"} else 1
+    assert compose_photo.main() == compose_photo.main() == expected
+    assert len(calls) == (0 if case == "unreadable" else 1)
+    design = read_json(tmp_path / "design.json")
+    if case == "ok":
+        assert design["rows_ok"] and design["width"] == 1080
+        assert "Рома | 42" in (tmp_path / "design-prompt.txt").read_text()
+        assert review_photo.review(tmp_path)["verdict"] == "PASS"
+    elif case == "credits":
+        assert (tmp_path / "designed.jpg").read_bytes() == (tmp_path / "photo.png").read_bytes()
+        for name, value in {"photo-review": review_photo.review(tmp_path), "voice": {},
+                            "emoji": {"title_emoji": {"set_name": "unicode_fallback", "fallback": "⚽"}},
+                            "slot-plan": {"publish_at": "2026-12-10T13:00:00+03:00"}, "memory-decision": {}}.items():
+            write_json(tmp_path / f"{name}.json", value)
+        assert machine_check(tmp_path)["checks"]["design"]["status"] == "PASS"
+        Image.new("RGB", (800, 900), "orange").save(tmp_path / "designed.jpg")
+        assert machine_check(tmp_path)["checks"]["design"]["status"] == "FAIL"
+    else:
+        assert not (tmp_path / "designed.jpg").exists()
+
+
+def test_kie_status_retry_does_not_create_new_task(tmp_path, monkeypatch):
+    _source(tmp_path)
+    buffer = io.BytesIO()
+    Image.new("RGB", (1024, 1024), "white").save(buffer, "JPEG")
+    responses = iter([httpx.ReadTimeout("timeout"),
+                      {"code": 200, "data": {"state": "success", "resultJson": {"resultUrls": ["https://example.test/1"]}}},
+                      buffer.getvalue()])
+
+    def get(url, **kwargs):
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        params = {"json": response} if isinstance(response, dict) else {"content": response}
+        return httpx.Response(200, request=httpx.Request("GET", url), **params)
+
+    created = []
+    monkeypatch.setattr(flux, "_auth", lambda: {})
+    monkeypatch.setattr(flux, "_create_task", lambda *a, **k: created.append(1) or "task")
+    monkeypatch.setattr(flux, "upload_image", lambda *_: "https://example.test/photo")
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(flux.time, "sleep", lambda _: None)
+    card = tmp_path / "designed.jpg"
+    flux.render_card(tmp_path / "photo.png", None, "test", card)
+    assert Image.open(card).size == (600, 600) and created == [1]
+    write_json(tmp_path / "design.json", {"file": "designed.jpg", "width": 600, "height": 600})
+    assert review_photo.review(tmp_path)["verdict"] == "REWORK"
+    (tmp_path / "kie-job.json").write_text("{")
+    with pytest.raises(flux.FluxUnavailable):
+        flux.render_card(tmp_path / "photo.png", None, "test", card)
+    assert created == [1]
+
+
+def test_prefix_currency_and_declined_deal():
+    assert card_facts({}, {"title": "Сделка на €42,5 млн"})["amount"] == "€42,5 млн"
+    assert pick_template({"title": "Клуб не купит игрока за 35 млн евро", "action": "transfer"}, {}) == "main"

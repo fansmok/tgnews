@@ -166,7 +166,12 @@ def _card_text(story: dict, copy: dict | None) -> str:
 
 
 def _transfer_declined(blob: str) -> bool:
-    return bool(_DECLINES_MOVE.search(blob) and not _FEE.search(blob) and not _DEAL.search(blob))
+    if re.search(r"\bне (?:подписал[аи]?|перешел|перейдет|арендовал[аи]?|купил[аи]?|купит)\b", blob, re.I):
+        return True
+    if re.search(r"\b(?:подписал[аи]?|перешел|арендовал[аи]?|купил[аи]?|согласовал[аи]? переход)\b", blob, re.I):
+        return False
+    return bool(_DECLINES_MOVE.search(blob) or _SOFT_TRANSFER.search(blob)
+                or re.search(r"\b(?:слух\w*|может перейти|опроверг\w*|сорвал\w*|отказал\w*)\b", blob, re.I))
 
 
 def _hard_transfer(blob: str) -> bool:
@@ -224,6 +229,8 @@ def pick_template(story: dict, copy: dict | None) -> str:
         return "scandal"
     if copy and (copy.get("quote") or {}).get("text"):
         return "quote"
+    if (action in {"stats", "record"} or re.search(r"рекорд|статистик|в цифрах", title)) and re.search(r"\d", _card_text(story, copy)):
+        return "stats"
     return "main"
 
 

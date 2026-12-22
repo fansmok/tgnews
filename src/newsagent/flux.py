@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import mimetypes
 import os
 import time
 from pathlib import Path
@@ -10,9 +11,8 @@ from pathlib import Path
 import httpx
 from PIL import Image, ImageOps
 
-from newsagent.branding import badge_label, brand_spec, forbidden_badges
-from newsagent.channel import footer as channel_footer
-from newsagent.channel import palette_phrase, visual
+from newsagent.art import build_prompt as build_prompt, infographic_prompt as infographic_prompt
+from newsagent.runtime import write_json
 
 API = "https://api.kie.ai"
 UPLOAD = "https://kieai.redpandaai.co"
@@ -31,18 +31,6 @@ MODELS = (
 MODEL = MODELS[1]["id"]
 CARD_RESOLUTION = "1K"
 OUT = 600
-CARD_KIND = {
-    "main": "премиальный фото-постер с коротким заголовком, шаблон «Главная карточка»",
-    "urgent": "экстренная подача, шаблон «Срочно»",
-    "transfer": "трансферный постер только для реальной сделки или перехода, шаблон «Трансфер»",
-    "insider": "инсайд, шаблон «Инсайд»",
-    "quote": "карточка цитаты, шаблон «Цитата»",
-    "result": "результат матча, шаблон «Результат матча»",
-    "fixture": "анонс матча, шаблон «Предстоящий матч»",
-    "stats": "статистика, шаблон «Статистика»",
-    "scandal": "скандал, шаблон «Скандал»",
-    "meme": "мем, шаблон «Мем»",
-}
 
 
 class FluxUnavailable(RuntimeError):
@@ -117,104 +105,6 @@ def _model() -> str:
     return pick_model("").get("id") or MODEL
 
 
-def _template_art(template: str, badge: str) -> str:
-    colors = brand_spec()["colors"]
-    panel = colors["panel"]
-    accent = colors["yellow"]
-    arts = {
-        "main": (
-            f"Крупный поясной портрет героя в верхних двух третях кадра, внизу плотная тёмно-зелёная плашка {panel} с мягким градиентом. "
-            f"Слева над заголовком ровно один жёлтый бейдж «{badge}» чёрными буквами. "
-            f"Имя героя и название клуба в заголовке выдели жёлтым {accent}, остальной текст ярко-белым. Без стрелок обмена и без трансферной HUD-рамки."
-        ),
-        "urgent": (
-            f"Экстренная подача: слева тонкий вертикальный красный акцент, ровно один красный бейдж «{badge}» белыми буквами, "
-            "высокий драматический контраст на лице героя и крупный белый заголовок. Без жёлтого бейджа и без трансферных стрелок."
-        ),
-        "transfer": (
-            f"Трансферный постер только потому что это реальная сделка или переход: вокруг фигуры тонкая технологичная HUD-рамка "
-            f"с золотым и изумрудным свечением, ровно один тёмный бейдж «{badge}» белыми буквами. "
-            f"Клуб и фамилию игрока выдели жёлтым {accent}. Если суммы в задании нет — сумму не рисуй."
-        ),
-        "insider": (
-            f"Инсайдерская подача: изумрудный контровой свет вокруг силуэта, ровно один зелёный бейдж «{badge}», "
-            "глубокий тёмный фон с мягкой стадионной дымкой и крупный заголовок."
-        ),
-        "quote": (
-            f"Карточка цитаты: выразительный портрет спикера в верхних двух третях, ровно один жёлтый бейдж «{badge}», "
-            "крупные золотые кавычки « », текст цитаты чистым белым и подпись автора жёлтым снизу."
-        ),
-        "result": (
-            f"Табло результата: динамичный кадр матча, по центру очень крупный жёлтый счёт {accent}, "
-            f"названия команд белым, сверху ровно один бейдж «{badge}»."
-        ),
-        "fixture": (
-            f"Афиша матча: вечерний свет стадиона, ровно один бейдж «{badge}», крупная вывеска команд, чистое спортивное оформление."
-        ),
-        "stats": (
-            f"Карточка статистики: портрет игрока и один главный показатель огромным жёлтым {accent}, "
-            f"ровно один бейдж «{badge}», короткое пояснение рядом."
-        ),
-        "scandal": (
-            f"Конфликт и напряжение: жёсткий контрастный свет, ровно один красный бейдж «{badge}», красная черта под заголовком."
-        ),
-        "meme": (
-            f"Живой ироничный кадр с ровно одним жёлтым бейджем «{badge}» и крупной панчлайн-подписью."
-        ),
-    }
-    return arts.get(template, arts["main"])
-
-
-def build_prompt(story: dict, copy: dict, template: str, facts: dict) -> str:
-    headline = (copy.get("title") or story.get("title") or "").strip()
-    quote = (facts.get("quote") or "").strip()
-    author = (facts.get("attribution") or "").strip()
-    score = (facts.get("score") or "").strip()
-    amount = (facts.get("amount") or "").strip()
-    badge = badge_label(story, copy, template)
-    kind = CARD_KIND.get(template, CARD_KIND["main"])
-    art = _template_art(template, badge)
-    banned = ", ".join(f"«{item}»" for item in forbidden_badges(badge)[:12])
-    lines = [
-        "Image 1 — контент-борд канала: бери только палитру, рамку и общий стиль. Это справочник, а не макет для копирования.",
-        "Не копируй чужие примеры с борда: чужие заголовки, кота, чужие бейджи, лишние иконки, дату и просмотры.",
-        f"Нужная картинка: {kind}.",
-        f"Смысл карточки должен совпадать с заголовком ниже. Не добавляй визуальные намёки на другой тип события (трансферные стрелки, табло счёта, кавычки), если этого нет в заданном шаблоне.",
-        "Никаких логотипов: ни эмблем FC, ни эмблем клубов, ни значков СМИ. Картинка строго без логотипов.",
-        "Image 2 — фото события. Сохрани этот кадр: лицо, форму, трофей и реальный момент. Сделай апскейл и поправь свет, фигуру с этого фото не подменяй и второго героя не рисуй.",
-        f"Визуальная подача: {visual()['look']}. Палитра {palette_phrase()}.",
-        f"Композиция шаблона: {art}",
-        f"Бейдж строго один и только с текстом «{badge}». Другие бейджи с контент-борда запрещены, в том числе {banned}.",
-        "Собери одну квадратную карточку 1:1.",
-        "Весь текст карточки только по-русски и дословно. Ничего не переводи и не перефразируй. Шрифт плотный геометрический гротеск как Montserrat ExtraBold, идеальная резкость букв без искажений.",
-        f"В верхней шапке не пиши {channel_footer()} и не добавляй новую плашку. Плашки, цифры и схему, которые уже есть на исходном фото, оставь.",
-        f"Ссылка на бренд: в нижней части карточки по центру размести аккуратную компактную тёмную плашку-капсулу с надписью «{channel_footer()}»: Montserrat Bold, цвет {visual()['footer_color']}. Нигде больше {channel_footer()} не дублируй.",
-        "Не пиши просмотры, дату и время.",
-        f"Заголовок дословно: {headline}",
-    ]
-    if quote:
-        who = f" Автор: {author}." if author else ""
-        lines.append(f"Вставь цитату дословно: «{quote}».{who}")
-    if template == "result" and score:
-        lines.append(f"Вставь только этот счёт: {score}")
-    elif template == "transfer" and amount:
-        lines.append(f"Вставь только эту цифру суммы: {amount}")
-    elif template == "transfer" and not amount:
-        lines.append("Сумму трансфера не указывай и не выдумывай.")
-    elif template == "stats" and (facts.get("stat_value") or "").strip():
-        lines.append(f"Вставь только этот показатель: {facts['stat_value'].strip()}")
-    elif not quote:
-        lines.append("Цитату, счёт и сумму не придумывай.")
-    if template != "transfer":
-        lines.append("Это не трансферная карточка: не ставь бейдж «ТРАНСФЕР», стрелки обмена и HUD-рамку перехода.")
-    lines.append(
-        "Если на исходном фото уже есть инфографика, список, плашка, цифры или схема, композиция портрета отменяется. "
-        "Оставь фото и эту графику, переложи их в стиль канала, факты, числа и имена сохрани дословно. "
-        "Голым портретом такую графику не заменяй. Убери водяной знак, логотип, юзернейм и плашку чужого канала."
-    )
-    return "\n".join(lines)
-
-
 def _auth() -> dict[str, str]:
     return {"Authorization": f"Bearer {_key()}"}
 
@@ -224,8 +114,8 @@ def upload_image(path: Path) -> str:
         response = httpx.post(
             f"{UPLOAD}/api/file-stream-upload",
             headers=_auth(),
-            files={"file": (path.name, handle, "image/jpeg")},
-            data={"uploadPath": "newsagent", "fileName": f"{int(time.time())}-{path.name}"},
+            files={"file": (path.name, handle, mimetypes.guess_type(path.name)[0] or "image/jpeg")},
+            data={"uploadPath": "newsagent", "fileName": f"{time.time_ns()}-{path.name}"},
             timeout=60,
         )
     response.raise_for_status()
@@ -247,8 +137,10 @@ def task_payload(
     resolution: str = CARD_RESOLUTION,
 ) -> dict:
     """Карточки Nano Banana запрашиваются в 1K. Economy у GPT Image 2.6 и так только 1K, поле resolution ей не передаём."""
+    if len(prompt) > 20000:
+        raise ValueError("Kie prompt exceeds limit")
     payload = {
-        "prompt": prompt[:20000],
+        "prompt": prompt,
         spec["images"]: image_urls,
         "aspect_ratio": aspect_ratio,
         "output_format": spec.get("format") or "jpg",
@@ -310,17 +202,33 @@ def upload_reference_cached(reference: Path) -> str:
     return url
 
 
+def _read_url(url: str, **kwargs) -> httpx.Response:
+    """Повтор безопасен только для чтения статуса или скачивания готового файла."""
+    for attempt in range(3):
+        try:
+            response = httpx.get(url, **kwargs)
+            response.raise_for_status()
+            return response
+        except httpx.HTTPStatusError as exc:
+            if attempt == 2 or exc.response.status_code not in {408, 429, 500, 502, 503, 504}:
+                raise
+        except httpx.TransportError:
+            if attempt == 2:
+                raise
+        time.sleep(1 + attempt)
+    raise FluxUnavailable("download failed")
+
+
 def _wait(task_id: str, timeout: float = 240) -> str:
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     delay = 2.5
-    while time.time() < deadline:
-        response = httpx.get(
+    while time.monotonic() < deadline:
+        response = _read_url(
             f"{API}/api/v1/jobs/recordInfo",
             headers=_auth(),
             params={"taskId": task_id},
             timeout=30,
         )
-        response.raise_for_status()
         payload = response.json()
         if payload.get("code") != 200:
             raise FluxUnavailable(payload.get("msg") or "recordInfo failed")
@@ -378,14 +286,15 @@ def _read_job(dest: Path) -> dict:
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        raise FluxUnavailable("cannot read previous Kie task") from exc
+    if not isinstance(data, dict) or not (data.get("task_id") or data.get("status") == "creating"):
+        raise FluxUnavailable("invalid previous Kie task")
+    return data
 
 
 def _write_job(dest: Path, payload: dict) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    _job_path(dest).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    write_json(_job_path(dest), payload)
 
 
 def _input_key(photo: Path, prompt: str, spec: dict, size: int) -> str:
@@ -398,15 +307,17 @@ def _input_key(photo: Path, prompt: str, spec: dict, size: int) -> str:
 
 
 def _save_card(result_url: str, dest: Path, size: int) -> None:
-    response = httpx.get(result_url, timeout=60, follow_redirects=True)
-    response.raise_for_status()
-    raw = dest.with_suffix(".flux.jpg")
-    raw.write_bytes(response.content)
-    image = Image.open(raw).convert("RGB")
-    fitted = ImageOps.fit(image, (size, size), method=Image.Resampling.LANCZOS)
+    response = _read_url(result_url, timeout=60, follow_redirects=True)
+    with Image.open(io.BytesIO(response.content)) as original:
+        if min(original.size) < OUT or abs(original.width / original.height - 1) > 0.02:
+            raise ValueError("Kie returned a small or non-square image")
+        # Не отрезать крайние ячейки таблицы и рамку при расхождении в несколько пикселей.
+        image = ImageOps.exif_transpose(original).convert("RGB")
+        fitted = image.resize((size, size), Image.Resampling.LANCZOS)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    fitted.save(dest, quality=92, subsampling=0)
-    raw.unlink(missing_ok=True)
+    temporary = dest.with_suffix(".part.jpg")
+    fitted.save(temporary, quality=95, subsampling=0)
+    temporary.replace(dest)
 
 
 def _render_once(
@@ -429,92 +340,34 @@ def _render_once(
         "model_label": spec["label"],
         "resolution": CARD_RESOLUTION,
     }
-    # Один run_dir — одна платная задача, даже если промпт чуть изменился.
-    if job.get("task_id") and job.get("status") == "success" and dest.exists():
-        return {**meta, "task_id": str(job["task_id"])}
-    if job.get("task_id") and job.get("status") == "fail":
-        raise FluxUnavailable(str(job.get("error") or "generation failed"))
-    if job.get("status") == "creating" and not job.get("task_id"):
-        raise FluxUnavailable("previous Kie task was not recorded")
+    # Отредактировать подпись можно, подменить исходную фотографию уже оплаченной задачи нельзя.
+    source_hash = hashlib.sha256(photo.read_bytes()).hexdigest()
+    if job.get("source_hash", source_hash) != source_hash:
+        raise ValueError("Kie job belongs to another photo")
+    state = {**meta, "input_key": job.get("input_key") or key, "source_hash": source_hash}
     task_id = str(job.get("task_id") or "")
+    if task_id and job.get("status") == "success" and dest.is_file():
+        return {**meta, "task_id": task_id}
+    if task_id and job.get("status") == "fail":
+        raise FluxUnavailable(str(job.get("error") or "generation failed"))
     if not task_id:
-        _write_job(
-            dest,
-            {
-                "status": "creating",
-                "input_key": key,
-                "model": spec["id"],
-                "model_label": spec["label"],
-            },
-        )
-        urls = []
-        if reference is not None:
-            urls.append(upload_reference_cached(reference))
+        if job.get("status") == "creating":
+            raise FluxUnavailable("previous Kie task was not recorded")
+        urls = [upload_reference_cached(reference)] if reference is not None else []
         urls.append(upload_image(photo))
+        _write_job(dest, {**state, "status": "creating"})
         task_id = _create_task(urls, prompt, model=spec)
-        _write_job(
-            dest,
-            {
-                "task_id": task_id,
-                "input_key": key,
-                "status": "pending",
-                "model": spec["id"],
-                "model_label": spec["label"],
-            },
-        )
+        _write_job(dest, {**state, "task_id": task_id, "status": "pending"})
     try:
         result_url = _wait(task_id, timeout=wait_timeout)
         _save_card(result_url, dest, size)
     except Exception as exc:
-        if timeout_error(str(exc)):
-            raise
-        _write_job(
-            dest,
-            {
-                "task_id": task_id,
-                "input_key": key,
-                "status": "fail",
-                "error": str(exc)[:300],
-                "model": spec["id"],
-                "model_label": spec["label"],
-            },
-        )
+        if not (timeout_error(str(exc)) or isinstance(exc, httpx.TransportError)):
+            error = type(exc).__name__ if isinstance(exc, httpx.HTTPError) else str(exc)[:300]
+            _write_job(dest, {**state, "task_id": task_id, "status": "fail", "error": error})
         raise
-    _write_job(
-        dest,
-        {
-            "task_id": task_id,
-            "input_key": key,
-            "status": "success",
-            "model": spec["id"],
-            "model_label": spec["label"],
-        },
-    )
+    _write_job(dest, {**state, "task_id": task_id, "status": "success"})
     return {**meta, "task_id": task_id}
-
-
-def infographic_prompt(kind: dict, headline: str) -> str:
-    """Перерисовка чужой инфографики в стиле канала. Цифры и порядок строк заданы дословно."""
-    facts = [str(item).strip() for item in (kind.get("facts") or []) if str(item).strip()]
-    numbers = [str(item).strip() for item in (kind.get("numbers") or []) if str(item).strip()]
-    summary = str(kind.get("summary_ru") or "").strip()
-    lines = [
-        "Image 1 — контент-борд канала: возьми только палитру, жёлтую рамку и общий стиль. Чужие примеры с борда не копируй.",
-        "Image 2 — инфографика новости. Перерисуй её заново как карточку этого канала, не вставляй исходник как есть.",
-        "Сохрани дословно каждую цифру, место, имя, клуб и порядок строк. Не добавляй строки, не выкидывай строки и не выдумывай факты.",
-        "Надписи не на русском переведи на русский. Цифры, даты и счёт не меняй и не округляй.",
-        "Убери чужой логотип СМИ, водяной знак и адрес чужого канала.",
-        f"Верх карточки чистый. Внизу по центру одна плашка «{channel_footer()}».",
-        f"Квадрат, текст крупный и читаемый, палитра {palette_phrase()}.",
-        f"Заголовок карточки дословно: {headline}",
-    ]
-    if summary:
-        lines.append(f"Смысл картинки: {summary}")
-    if facts:
-        lines.append("Факты дословно:\n" + "\n".join(f"- {item}" for item in facts[:12]))
-    if numbers:
-        lines.append("Числа, которые обязаны остаться все и без замен: " + ", ".join(numbers[:40]))
-    return "\n".join(lines)
 
 
 def render_infographic(

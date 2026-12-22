@@ -27,14 +27,16 @@ def main() -> int:
     run_id = f"R-{moment.strftime('%Y%m%d')}-{stamp}-{args.reason[:3]}"
     run_dir = root / "memory" / "runs" / run_id
     result_path = run_dir / "publish-result.json"
-    published = result_path.exists() and read_json(result_path).get("status") in {"sent", "scheduled"}
-    if run_dir.exists() and not published and not args.fresh and (run_dir / "story.json").exists():
+    if result_path.exists() and read_json(result_path).get("status") in {"sent", "scheduled", "delivery_unknown", "queued"}:
+        print("SLOT_BUSY")
+        return 2
+    if run_dir.exists() and not args.fresh and (run_dir / "story.json").exists():
         # Повторный prepare той же минуты не стирает уже выбранную новость и её карточку.
         print(f"run_dir={run_dir.relative_to(root)}")
         print(f"publish_at={iso(moment)} reason={args.reason}")
         print("reused=1")
         return 0
-    if run_dir.exists() and not published:
+    if run_dir.exists():
         # Замена сюжета: design.json, critic.json и фото прошлого сюжета не должны попасть в новую попытку.
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)

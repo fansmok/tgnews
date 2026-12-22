@@ -423,7 +423,7 @@ def list_scheduled(conn: sqlite3.Connection) -> list[dict]:
 
 def occupied_slots(conn: sqlite3.Connection) -> set[datetime]:
     rows = conn.execute(
-        "SELECT publish_at, status, updated_at FROM slots WHERE status IN ('preparing', 'scheduled', 'queued', 'sent')"
+        "SELECT publish_at, status, updated_at FROM slots WHERE status IN ('preparing', 'scheduled', 'queued', 'sent', 'delivery_unknown')"
     ).fetchall()
     taken: set[datetime] = set()
     now = datetime.now(MSK)
@@ -440,7 +440,7 @@ def try_lock_slot(conn: sqlite3.Connection, publish_at: datetime, run_id: str) -
     now = _now()
     conn.execute("BEGIN IMMEDIATE")
     row = conn.execute("SELECT status, updated_at, run_id FROM slots WHERE publish_at = ?", (key,)).fetchone()
-    if row and row["status"] in {"preparing", "scheduled", "queued", "sent"}:
+    if row and row["status"] in {"preparing", "scheduled", "queued", "sent", "delivery_unknown"}:
         updated = datetime.fromisoformat(row["updated_at"])
         stale = row["status"] == "preparing" and datetime.now(MSK) - updated > STALE_LOCK
         same_run = row["run_id"] == run_id and row["status"] == "preparing"
