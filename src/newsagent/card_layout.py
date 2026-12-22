@@ -82,7 +82,10 @@ def _fit(text, path, width, height, max_lines, largest, smallest):
     if not all(_has_glyph(path, char) for char in set(text) if not char.isspace()):
         raise ValueError("шрифт канала не содержит символ из надписи")
     words = _words(text)
+    candidate = None
     for size in range(largest, smallest - 1, -1):
+        if candidate and size < candidate["size"] * .9:
+            break
         face = _font(path, size * 2)
         leading = round(size * 1.18)
         lines = _lines(words, face, width * 2, min(max_lines, height // leading))
@@ -90,7 +93,16 @@ def _fit(text, path, width, height, max_lines, largest, smallest):
             boxes = [face.getbbox(line) for line in lines]
             top, bottom = min(b[1] for b in boxes), max(b[3] for b in boxes)
             if bottom - top <= leading * 2:
-                return {"lines": lines, "size": size, "leading": leading, "height": len(lines) * leading}
+                block = {"lines": lines, "size": size, "leading": leading, "height": len(lines) * leading}
+                # Если есть короткая строка, проверяем, можно ли убрать её ценой до 10% кегля.
+                if len(lines) == 1 or (candidate and len(lines) < len(candidate["lines"])):
+                    return block
+                if min(b[2] - b[0] for b in boxes) >= width:
+                    return block
+                if candidate is None:
+                    candidate = block
+    if candidate:
+        return candidate
     raise ValueError("текст не помещается без обрезки или мелкого шрифта")
 
 
@@ -275,6 +287,8 @@ def _background(image: Image.Image, layout: dict, panel: str, dark: str) -> None
     """Плавная подложка для фото. У графики вся область данных остаётся нетронутой."""
     slots, size = layout["slots"], layout["side"]
     start, end = ImageColor.getrgb(panel), ImageColor.getrgb(dark)
+    if layout.get("reference_style") == "feature":
+        start = tuple((a + 2 * b) // 3 for a, b in zip(start, end))
     strip = Image.new("RGBA", (1, size))
     for y in range(size):
         if "board" in slots:
@@ -291,6 +305,50 @@ def _background(image: Image.Image, layout: dict, panel: str, dark: str) -> None
         rgb = tuple(round(a + (b - a) * mix) for a, b in zip(start, end))
         strip.putpixel((0, y), (*rgb, alpha))
     image.alpha_composite(strip.resize(image.size))
+
+
+def _frame(draw, layout: dict, scale: int, gold: str, yellow: str) -> None:
+    """Меняем графические акценты в полях, оставляя окно сюжета и данные свободными."""
+    side = scale * layout["side"]
+    slots = layout["slots"]
+    style = layout.get("reference_style", "stadium")
+    edge = round(layout["side"] * .018) * scale
+    far = side - edge - 1
+    stroke = max(2, round(side * .002))
+    radius = edge * 2 if style == "feature" else edge
+    if "hero" in slots:
+        draw.rounded_rectangle((edge - 2, edge - 2, far + 2, far + 2), radius=radius + 2,
+                               outline=(0, 0, 0, 95), width=stroke + 4)
+    draw.rounded_rectangle((edge, edge, far, far), radius=radius, outline=gold, width=stroke)
+    if style == "pace":
+        # Диагональные засечки на противоположных сторонах рамки.
+        for i, width in enumerate((22, 8, 4)):
+            x = edge + scale * (18, 44, 56)[i]
+            for shift, sign in ((0, 1), (side - 1, -1)):
+                points = [(shift + sign * (x + dx * scale), shift + sign * (edge + dy * scale))
+                          for dx, dy in ((0, 5), (8, -5), (8 + width, -5), (width, 5))]
+                draw.polygon(points, fill=yellow)
+    elif style == "feature":
+        # Парный кант, как на воротнике формы.
+        for dx in (18, 21):
+            x = dx * scale
+            draw.line((x, slots["headline"][1] * scale, x, 532 * scale), fill=gold, width=scale)
+        inset = edge + 5 * scale
+        draw.arc((far - 2 * radius - 5 * scale, inset, far - 5 * scale, inset + 2 * radius),
+                 270, 360, fill=gold, width=stroke)
+    elif style == "tactics":
+        # Ритм разметки только в шапке. Не добавляем метки в саму область данных.
+        x, y, w, h = (n * scale for n in slots["badge"])
+        for i in range(13):
+            right = side - x - i * edge // 2
+            if right < x + w + edge:
+                break
+            length = h // 2 if i % 4 == 0 else h // 4
+            draw.line((right, y + h - length, right, y + h), fill=yellow if i % 4 == 0 else gold, width=stroke)
+    else:
+        for x, dx in ((edge, 1), (far, -1)):
+            for y in (edge, far):
+                draw.line((x + dx * edge, y, x + dx * edge * 3, y), fill=yellow, width=stroke * 2)
 
 
 def render_layout(base: Path, dest: Path, layout: dict) -> None:
@@ -313,15 +371,7 @@ def render_layout(base: Path, dest: Path, layout: dict) -> None:
     if layout.get("grid"):
         _draw_grid(draw, layout, spec)
     gold, yellow = visual()["footer_color"], colors["yellow"]
-    edge, sw = round(size * .018) * scale, max(2, round(size * .002 * scale))
-    far = size * scale - 1 - edge
-    if "hero" in slots:
-        draw.rounded_rectangle((edge - 2, edge - 2, far + 2, far + 2), radius=edge + 2,
-                               outline=(0, 0, 0, 95), width=sw + 4)
-    draw.rounded_rectangle((edge, edge, far, far), radius=edge, outline=gold, width=sw)
-    for x, dx in ((edge, 1), (far, -1)):
-        for y, dy in ((edge, 1), (far, -1)):
-            draw.line((x + dx * edge, y, x + dx * edge * 3, y), fill=yellow, width=sw * 2)
+    _frame(draw, layout, scale, gold, yellow)
 
     style = layout["badge_style"]
     bg, ink = {
@@ -337,9 +387,16 @@ def render_layout(base: Path, dest: Path, layout: dict) -> None:
         if key in {"badge", "footer"}:
             bottom = key == "footer"
             color = gold if bottom else ink
-            draw.rounded_rectangle((x, y, x + w - 1, y + h - 1), radius=h // (2 if bottom else 5),
-                                   fill=colors["black"] if bottom else bg,
-                                   outline=gold if bottom or style == "transfer" else None, width=scale)
+            variant = layout.get("reference_style")
+            outline = gold if bottom or style == "transfer" else None
+            if variant == "pace" and not bottom:
+                cut = 9 * scale
+                draw.polygon([(x, y), (x + w, y), (x + w - cut, y + h), (x, y + h)],
+                             fill=bg, outline=outline, width=scale)
+            else:
+                radius = h // 2 if bottom or variant == "feature" else h // 8 if variant == "tactics" else h // 5
+                draw.rounded_rectangle((x, y, x + w - 1, y + h - 1), radius=radius,
+                                       fill=colors["black"] if bottom else bg, outline=outline, width=scale)
             if bottom:
                 for pos, sign in ((x, -1), (x + w, 1)):
                     draw.line((pos + sign * h // 3, y + h // 2, pos + sign * h, y + h // 2), fill=gold, width=scale)

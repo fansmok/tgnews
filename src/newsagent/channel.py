@@ -35,8 +35,44 @@ def visual() -> dict:
     return load()["visual"]
 
 
-def reference_image() -> Path:
-    return repo_root() / visual()["reference"]
+def reference_image(style: str = "stadium") -> Path:
+    if style == "stadium":
+        return repo_root() / visual()["reference"]
+    return repo_root() / visual()["references"][style]["file"]
+
+
+def reference_look(style: str) -> str:
+    if style == "stadium":
+        return visual()["look"]
+    return visual()["references"][style]["look"]
+
+
+def check_reference(style: str) -> Path:
+    """Проверяем читаемость до отправки. Старые каналы могут использовать один образец."""
+    from PIL import Image
+
+    path = reference_image(style)
+    look = reference_look(style)
+    if not isinstance(look, str) or not look.strip():
+        raise ValueError("пустое описание света")
+    try:
+        with Image.open(path) as image:
+            if visual().get("references") and (image.width != image.height or image.width < 1024):
+                raise ValueError("нужен квадрат от 1024 пикселей")
+            image.load()
+    except Image.DecompressionBombError as exc:
+        raise ValueError("превышен размер референса") from exc
+    return path
+
+
+def resolve_reference(preferred: str) -> tuple[str, Path]:
+    """Дополнительный стиль необязателен. При сбое берём основной файл и его описание вместе."""
+    if preferred != "stadium" and preferred in visual().get("references", {}):
+        try:
+            return preferred, check_reference(preferred)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return "stadium", check_reference("stadium")
 
 
 def footer() -> str:

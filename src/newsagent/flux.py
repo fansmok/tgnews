@@ -6,13 +6,14 @@ import json
 import mimetypes
 import os
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import httpx
 from PIL import Image, ImageOps
 
 from newsagent.art import build_prompt as build_prompt, infographic_prompt as infographic_prompt
-from newsagent.runtime import write_json
+from newsagent.runtime import file_lock, write_json
 
 API = "https://api.kie.ai"
 UPLOAD = "https://kieai.redpandaai.co"
@@ -183,25 +184,28 @@ REFERENCE_TTL = 20 * 3600
 
 
 def upload_reference_cached(reference: Path) -> str:
-    import hashlib
-
-    cache_path = reference.parent / ".reference_url_cache.json"
-    content = reference.read_bytes()
-    digest = hashlib.sha256(content).hexdigest()
-    if cache_path.exists():
+    """Смена стиля не вытесняет другие файлы. Два параллельных слота делят одну загрузку."""
+    cache_path = reference.with_name(f".{reference.name}.reference_url_cache.json")
+    digest = hashlib.sha256(reference.read_bytes()).hexdigest()
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(file_lock(cache_path.with_suffix(".lock")))
+        except OSError:
+            # Каталог с ресурсами может быть доступен только на чтение.
+            return upload_image(reference)
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
-            fresh = time.time() - float(cached.get("uploaded_at") or 0) < REFERENCE_TTL
-            if cached.get("hash") == digest and cached.get("url") and fresh:
+            age = time.time() - float(cached["uploaded_at"])
+            if cached["hash"] == digest and cached.get("url") and 0 <= age < REFERENCE_TTL:
                 return str(cached["url"])
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError):
             pass
-    url = upload_image(reference)
-    try:
-        cache_path.write_text(json.dumps({"hash": digest, "url": url, "uploaded_at": time.time()}), encoding="utf-8")
-    except Exception:
-        pass
-    return url
+        url = upload_image(reference)
+        try:
+            write_json(cache_path, {"hash": digest, "url": url, "uploaded_at": time.time()})
+        except OSError:
+            pass
+        return url
 
 
 def _read_url(url: str, **kwargs) -> httpx.Response:

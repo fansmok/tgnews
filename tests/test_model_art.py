@@ -90,7 +90,7 @@ def test_photo_versioning_and_local_reflow(tmp_path, monkeypatch, model, profile
     calls = []
 
     def render(photo, reference, prompt, dest, *, model):
-        assert reference == reference_image() and photo.name == "source.jpg"
+        assert reference == reference_image("pace") and photo.name == "source.jpg"
         assert title not in prompt and footer() not in prompt and "Широкий кадр" in prompt
         assert ("Задача редактирования" in prompt) == (profile == "gpt-image")
         assert "табло" in prompt and "нижнюю подпись" in prompt
@@ -103,6 +103,7 @@ def test_photo_versioning_and_local_reflow(tmp_path, monkeypatch, model, profile
     assert compose_photo.compose(tmp_path, refresh_only=True) == 1
     assert compose_photo.compose(tmp_path) == 0
     first = read_json(tmp_path / "design.json")
+    assert first["reference_style"] == "pace"
     assert first["prompt_profile"] == profile and first["typography"]["headline"]["accent"] == "2:1"
     assert "detail" not in first["slots"]
     assert review_photo.review(tmp_path)["verdict"] == "PASS"
@@ -112,6 +113,7 @@ def test_photo_versioning_and_local_reflow(tmp_path, monkeypatch, model, profile
     assert compose_photo.compose(tmp_path, refresh_only=True) == 0
     assert compose_photo.compose(tmp_path) == 0
     updated = read_json(tmp_path / "design.json")
+    assert updated["reference_hash"] == first["reference_hash"] and updated["reference_style"] == "pace"
     assert updated["headline"] == copy["title"] and updated["copy_key"] == copy_key(copy)
     assert updated["typography"]["detail"]["lines"] == ["2 : 1"]
     assert updated["slots"]["badge"][1] >= first["safe_top"]
@@ -139,6 +141,7 @@ def test_board_reflow_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch
     calls = []
 
     def render(photo, reference, prompt, dest, side, model):
+        assert reference == reference_image("tactics")
         assert side == 1080 and (data["facts"][-1] in prompt) != grid
         assert ("Все данные и оформление будут наложены отдельно" in prompt) == grid
         calls.append("render")
@@ -337,7 +340,7 @@ def test_two_reference_request_order(tmp_path, monkeypatch, model, field):
     _source(tmp_path, "Капитан вернулся на поле", "news", size=(720, 1200))
     monkeypatch.setenv("KIE_MODEL", model)
     monkeypatch.delenv("KIE_MODELS", raising=False)
-    monkeypatch.setattr(flux, "upload_reference_cached", lambda path: "style" if path == reference_image() else None)
+    monkeypatch.setattr(flux, "upload_reference_cached", lambda path: "style" if path == reference_image("feature") else None)
     monkeypatch.setattr(flux, "upload_image", lambda path: "source" if path.name == "source.jpg" else None)
     payloads = []
 

@@ -25,6 +25,7 @@ memory/emoji-cache/
 memory/feed-cache/
 .reference_url_cache.json
 *.reference_url_cache.json
+*.reference_url_cache.lock
 memory/last-push.json
 memory/ads-inbox.json
 memory/sportonkp-posts.jsonl

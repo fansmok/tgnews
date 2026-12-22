@@ -10,7 +10,7 @@
 2. **Откуда новости.** `shared/sources.json`, список `telegram_channels`: `handle` без `@` и `weight`. Лишний канал убери из списка, новый добавь строкой. RSS по умолчанию выключен (`rss_enabled: false`).
 3. **Как звучит пост.** `shared/editorial-policy.md`. Тема одной фразой — поле `topic` в `shared/channel.json`. Её видит копирайтер.
 4. **Реплика в конце поста.** `shared/voice.md`. Пока в файле нет строки `STATUS: ready`, реплика не пишется.
-5. **Обложка.** Замени картинку `assets/brand/reference/channel-style.jpg` или укажи другой путь в `visual.reference`. Kie берёт с этого кадра цвет и свет. Стиль фотосцены — `visual.look`. Скрипт ставит рамку и нижнюю подпись `visual.footer` цветом `visual.footer_color`. Цвета `#…` — `shared/brand.json`, объект `colors`. Имена цветов для промпта — `visual.color_roles`.
+5. **Обложка.** Основной образец и характер света задают `visual.reference` и `visual.look`. В `visual.references` хранятся дополнительные пары `file` и `look` для `pace`, `feature`, `tactics`. При смене канала обнови их вместе с основным образцом или убери раздел `references` для одного общего стиля. Для набора нужны квадратные файлы от 1024 пикселей без надписей, цифр, лиц и логотипов. Проверь [примеры вёрстки](photo-design.md) через `python scripts/preview_references.py`. Скрипт ставит рамку и нижнюю подпись `visual.footer` цветом `visual.footer_color`. Цвета `#…` — `shared/brand.json`, объект `colors`. Имена цветов для промпта — `visual.color_roles`.
 6. **Что своё, а что выбрасывать.** `shared/football_lexicon.json`: клубы, лиги, чужие виды спорта. Для другой темы заведи свой файл и поменяй `files.lexicon`.
 
 ## Что ещё завязано на футбол

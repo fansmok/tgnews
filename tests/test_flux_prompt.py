@@ -10,15 +10,15 @@ from newsagent.flux import (
 )
 
 
-def test_prompt_uses_content_board_and_centers_the_news_photo():
+def test_prompt_uses_light_reference_and_centers_the_news_photo():
     text = build_prompt(
         {"title": "English title"},
         {"title": "Винисиус думает об уходе"},
         "quote",
         {"quote": "Я хочу играть", "attribution": "Винисиус", "score": "", "amount": "", "stat_value": ""},
     )
-    assert text.startswith("Image 1 — контент-борд канала")
-    assert "палитру, рамку и общий стиль" in text
+    assert text.startswith("Image 1 — референс канала")
+    assert "только палитру и свет" in text and "Не переноси объекты" in text
     assert "Image 2 — фото события" in text
     assert "апскейл" in text.lower()
     assert "фигуру с этого фото" in text

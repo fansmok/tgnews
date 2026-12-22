@@ -148,18 +148,24 @@ def main() -> int:
         errors += 1
 
     try:
-        from PIL import Image, ImageFont
-        from newsagent.channel import file, reference_image, visual
+        from PIL import ImageFont
+        from newsagent.channel import check_reference, file, visual
 
-        with Image.open(reference_image()) as reference:
-            reference.verify()
+        check_reference("stadium")
+        for style in visual().get("references", {}):
+            try:
+                check_reference(style)
+                print(f"OK reference {style}")
+            except (OSError, KeyError, ValueError, TypeError):
+                print(f"WARN reference {style} unavailable, using default")
+                warnings += 1
         brand = json.loads(file("brand").read_text(encoding="utf-8"))
         for font in brand["fonts"].values():
             ImageFont.truetype(str(root / font), 20)
         if not visual()["footer"].strip():
             raise ValueError("empty footer")
         print("OK brand reference, fonts and footer")
-    except (ImportError, OSError, ValueError, KeyError) as exc:
+    except (ImportError, OSError, TypeError, ValueError, KeyError) as exc:
         print(f"ERROR brand assets {type(exc).__name__}")
         errors += 1
 

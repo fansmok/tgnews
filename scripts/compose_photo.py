@@ -14,10 +14,10 @@ from PIL import Image, ImageOps
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.art import card_facts, prompt_profile  # noqa: E402
+from newsagent.art import card_facts, prompt_profile, reference_style  # noqa: E402
 from newsagent.card_layout import copy_key, plan_grid, plan_layout, render_layout  # noqa: E402
 from newsagent.branding import badge_label, infographic_side, pick_template  # noqa: E402
-from newsagent.channel import reference_image  # noqa: E402
+from newsagent.channel import resolve_reference  # noqa: E402
 from newsagent.flux import (  # noqa: E402
     FluxUnavailable, build_prompt, infographic_prompt, load_model, non_retryable_error, render_card, render_infographic,
 )
@@ -72,6 +72,7 @@ def _refresh(run_dir: Path, previous: dict, story: dict, copy: dict) -> int:
     top = 0 if board else previous.get("safe_top", previous["slots"]["badge"][1])
     try:
         layout = plan_layout(template, badge, title, card_facts(story, copy), min_top=top)
+        layout["reference_style"] = previous.get("reference_style", "stadium")
         if previous.get("grid"):
             layout["grid"] = previous["grid"]
         previous.update(template=template, badge=badge, headline=title)
@@ -167,9 +168,18 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
                 return original_photo("KIE_API_KEY is empty")
             return fail("исходная таблица прочитана не полностью")
         meta["numbers_before"] = kind.get("numbers") or []
+    preferred = reference_style(template, meta["badge"], kind, source_size, story.get("url") or source_hash)
+    try:
+        style, reference = resolve_reference(preferred)
+        meta.update(reference_style=style, reference_file=reference.name, reference_hash=_hash(reference))
+    except (OSError, ValueError, TypeError, KeyError):
+        return original_photo("channel style reference is unavailable")
+    if style != preferred:
+        meta["unavailable_reference"] = preferred
     facts = card_facts(story, copy)
     try:
         layout = plan_layout(template, meta["badge"], headline, facts)
+        layout["reference_style"] = style
         if board:
             if grid := plan_grid(kind, layout):
                 meta["grid"] = layout["grid"] = grid
@@ -183,9 +193,8 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
     base = run_dir / "design-base.jpg"
     if len(prompt) > 20000:
         return fail("промпт не помещается целиком, обрезать данные нельзя")
-    meta["input_hash"] = hashlib.sha256((source_hash + spec["id"] + prompt).encode()).hexdigest()
+    meta["input_hash"] = hashlib.sha256((source_hash + meta["reference_hash"] + spec["id"] + prompt).encode()).hexdigest()
     (run_dir / "design-prompt.txt").write_text(prompt, encoding="utf-8")
-    reference = reference_image()
     try:
         if not reference.is_file():
             raise FluxUnavailable("channel style reference is missing")
@@ -218,7 +227,7 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
             return fail(error)
         meta["numbers_ok"] = True
     write_json(design_path, {**meta, "status": "ok", "file": out.name})
-    print(f"designed template={template} {side}x{side}")
+    print(f"designed template={template} reference={style} {side}x{side}")
     return 0
 
 
