@@ -172,7 +172,7 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
     if board:
         # Если Kie уже ответила, ошибка сверки никогда не разрешает исходник.
         try:
-            after = read_board(out)
+            after = read_board(out, crop=tuple(layout["slots"]["board"]))
             error = board_error(kind, after)
             meta.update(numbers_after=after["numbers"], rows_ok=not error, rows=len(kind["facts"]))
         except Exception as exc:

@@ -107,13 +107,35 @@ def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkey
     assert inspect_photo.main() == 0 and len(calls) == 2
 
 
+def test_compose_verifies_board_crop_not_full_card(tmp_path, monkeypatch):
+    _source(tmp_path)
+    monkeypatch.setenv("KIE_API_KEY", "fake")
+    crops = []
+
+    def read_board(path, *, source=False, crop=None):
+        if not source:
+            crops.append(crop)
+        return board()
+
+    def render(photo, reference, prompt, dest, side, model):
+        with Image.open(photo) as image:
+            image.resize((side, side)).save(dest)
+        return {"model": "test", "task_id": "id"}
+
+    monkeypatch.setattr(compose_photo, "render_infographic", render)
+    monkeypatch.setattr(compose_photo, "read_board", read_board)
+    monkeypatch.setattr(sys, "argv", ["compose", "--run-dir", str(tmp_path)])
+    assert compose_photo.main() == 0
+    assert crops == [tuple(read_json(tmp_path / "design.json")["slots"]["board"])]
+
+
 def test_compose_always_reads_source_board_after_inspect(tmp_path, monkeypatch):
     _source(tmp_path)
     write_json(tmp_path / "photo-kind.json", board(data_complete=False, facts=[]))
     monkeypatch.setenv("KIE_API_KEY", "fake")
     source_reads = []
 
-    def read_board(path, *, source=False):
+    def read_board(path, *, source=False, crop=None):
         if source:
             source_reads.append(1)
             return board()
@@ -148,7 +170,7 @@ def test_card_verification_fallback_and_reuse(tmp_path, monkeypatch, case):
             image.resize((side, side)).save(dest)
         return {"model": "test", "task_id": "id"}
 
-    def verify(path, *, source=False):
+    def verify(path, *, source=False, crop=None):
         if case == "no_ocr" and not source:
             raise gemini.GeminiUnavailable("offline")
         if case == "unreadable" and source:

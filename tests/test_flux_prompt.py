@@ -238,7 +238,7 @@ def _infographic_run(tmp_path):
     )
 
 
-def _legacy_ocr(path, *, source=False, numbers=("4", "2")):
+def _legacy_ocr(path, *, source=False, crop=None, numbers=("4", "2")):
     assert path.name == ("photo.jpg" if source else "designed.jpg")
     return {"data_complete": True, "numbers": ["4", "2"] if source else list(numbers),
             "facts": ["Реал | 4", "Арсенал | 2"]}

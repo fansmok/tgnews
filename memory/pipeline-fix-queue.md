@@ -1843,3 +1843,30 @@ category: other
 ### Fixer resolution
 - fixed
 - compose_photo всегда делает read_board(source=True) перед Kie, а не только когда в photo-kind ещё не было data_complete от inspect_photo.
+
+## INC-20261223-1437-fn-design-other-f80b5aa12d
+status: fixed
+run_date: 2026-12-23
+role: fn-design
+run_id: R-20261223-1600-ad_
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED область данных прочитана не полностью
+
+### How the agent recovered this run
+- инфографика с построчной сверкой
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- сверка designed.jpg читает только слот board, без бейджа и заголовка канала на полном кадре
