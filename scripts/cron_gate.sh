@@ -13,7 +13,8 @@ cd "$ROOT"
 # Читаем из профиля те же адреса и каталог памяти, что и pipeline.py.
 settings="$(PYTHONPATH="$ROOT/src" "$PYTHON" - <<'PYTHON'
 import shlex
-from newsagent.runtime import channel_env, memory_dir, repo_root
+from newsagent.runtime import channel_env, memory_dir, profile_id, repo_root
+print("PROFILE=" + shlex.quote(profile_id()))
 print("MEMORY=" + shlex.quote(str(memory_dir(repo_root()))))
 for var, key in (("WEBHOOK_URL", "CURSOR_AUTOMATION_WEBHOOK_URL"),
                  ("WEBHOOK_TOKEN", "CURSOR_AUTOMATION_WEBHOOK_TOKEN"), ("NOTIFY", "NEWS_AGENT_NOTIFY_CMD")):
@@ -53,11 +54,11 @@ elif [[ $code -eq 0 && -n "$publish_at" ]]; then
   fi
   if [[ -n "$WEBHOOK_URL" && -n "$WEBHOOK_TOKEN" ]]; then
     set +e
-    printf '%s' "$line" | CURSOR_AUTOMATION_WEBHOOK_URL="$WEBHOOK_URL" CURSOR_AUTOMATION_WEBHOOK_TOKEN="$WEBHOOK_TOKEN" python3 -c '
-import os, sys, urllib.request
+    printf '%s' "$line" | TGNEWS_PROFILE="$PROFILE" CURSOR_AUTOMATION_WEBHOOK_URL="$WEBHOOK_URL" CURSOR_AUTOMATION_WEBHOOK_TOKEN="$WEBHOOK_TOKEN" python3 -c '
+import os, sys, urllib.request, json
 req = urllib.request.Request(
     os.environ["CURSOR_AUTOMATION_WEBHOOK_URL"],
-    data=sys.stdin.buffer.read(),
+    data=json.dumps({**json.load(sys.stdin), "source": "gate", "profile": os.environ["TGNEWS_PROFILE"]}).encode(),
     method="POST",
     headers={
         "Authorization": "Bearer " + os.environ["CURSOR_AUTOMATION_WEBHOOK_TOKEN"],

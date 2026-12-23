@@ -100,6 +100,12 @@ class AdsWebhookHandler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             payload = {}
 
+        if not isinstance(payload, dict):
+            self._reply(400, {"ok": False})
+            return
+        if "profile" in payload and payload["profile"] != profile_id():
+            self._reply(200, {"status": "ignored"})
+            return
         if self.path == "/trigger":
             threading.Thread(target=react, daemon=True).start()
             self._reply(200, {"status": "triggered"})

@@ -26,7 +26,7 @@ from newsagent.memory import (  # noqa: E402
     reserve_story,
     set_slot_status,
 )
-from newsagent.runtime import channel_env, memory_dir, profile_id, MSK, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import publication_allowed, channel_env, memory_dir, profile_id, MSK, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import OVERWRITE_MERGE, SCHEDULE_BUFFER, delivery_mode, in_blackout, overwrite_minutes  # noqa: E402
 
 
@@ -173,7 +173,7 @@ def send_bot(
     plain_caption: str,
     entities: list[dict],
 ) -> dict:
-    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    token = channel_env("TELEGRAM_BOT_TOKEN")
     data = {"chat_id": chat}
     if entities:
         data["caption"] = plain_caption
@@ -318,7 +318,7 @@ def publish(run_dir: Path) -> int:
     story = read_json(run_dir / "story.json")
     context = read_json(run_dir / "context.json")
     publish_at = parse_iso(plan["publish_at"])
-    allow = os.environ.get("PUBLISH_ALLOW", "no").strip().lower() == "yes"
+    allow = publication_allowed()
     conn = connect(memory_dir(repo_root()) / "news.db")
     existing = slot_already_done(conn, publish_at)
     result = {"publish_at": iso(publish_at), "reason": plan["reason"]}
@@ -371,7 +371,7 @@ def publish(run_dir: Path) -> int:
         clash = channel_clash(posts, caption["plain"], publish_at, live=mode != "schedule")
         if clash:
             return stop("abort_too_close" if clash == "too_close" else "duplicate", clash)
-    elif not os.environ.get("TELEGRAM_BOT_TOKEN", "").strip():
+    elif not channel_env("TELEGRAM_BOT_TOKEN"):
         return stop("error", "missing TELEGRAM_BOT_TOKEN")
 
     # Чтение канала могло занять время. Перепроверяем минуту и последнюю версию рекламы.

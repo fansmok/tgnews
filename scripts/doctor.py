@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import channel_env, env_key, memory_dir, profile_id, clock_status, load_dotenv, now_msk, repo_root  # noqa: E402
+from newsagent.runtime import publication_allowed, channel_env, env_key, memory_dir, profile_id, clock_status, load_dotenv, now_msk, repo_root  # noqa: E402
 
 REQUIRED_DIRS = [
     "agents",
@@ -53,7 +53,9 @@ def tree_hash(path: Path) -> str:
 def main() -> int:
     load_dotenv()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--production", action="store_true", help="проверить настройки дневного выпуска без отправки постов")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--offline", action="store_true", help="Локальная проверка файлов без подключения к аккаунту")
+    mode.add_argument("--production", action="store_true", help="проверить настройки дневного выпуска без отправки постов")
     args = parser.parse_args()
     root = repo_root()
     errors = 0
@@ -76,6 +78,8 @@ def main() -> int:
     try:
         from newsagent.channel import load
         load()
+        channel_env("NEWS_CHANNEL_ID")
+        channel_env("ADS_CHANNEL")
         print(f"OK profile {profile_id()}")
     except (OSError, KeyError, TypeError, ValueError) as exc:
         print(f"ERROR profile {exc}")
@@ -121,15 +125,18 @@ def main() -> int:
         print("ERROR timezone Europe/Moscow")
         errors += 1
 
-    status = clock_status()
-    moment = now_msk().isoformat(timespec="seconds")
-    if status == "ok":
-        print(f"OK clock Moscow {moment}")
-    elif status == "corrected":
-        print(f"OK clock corrected, Moscow {moment}")
+    if args.offline:
+        print("OK offline checks only")
     else:
-        print(f"WARN clock unverified, system Moscow {moment}")
-        warnings += 1
+        status = clock_status()
+        moment = now_msk().isoformat(timespec="seconds")
+        if status == "ok":
+            print(f"OK clock Moscow {moment}")
+        elif status == "corrected":
+            print(f"OK clock corrected, Moscow {moment}")
+        else:
+            print(f"WARN clock unverified, system Moscow {moment}")
+            warnings += 1
 
     for name in ENV_REQUIRED:
         if channel_env(name):
@@ -168,7 +175,27 @@ def main() -> int:
                 print(f"WARN reference {style} unavailable, using default")
                 warnings += 1
         brand = channel_brand()
-        print(f"OK Telegram sources {len(sources().get('telegram_channels') or [])}")
+        from newsagent.telegram_ids import is_private, source_address
+        rows = sources().get("telegram_channels") or []
+        private = [s for s in rows if s.get("enabled", True) and is_private(s["handle"])]
+        print(f"OK Telegram sources {len(rows)}, private={len(private)}")
+        for row in private:
+            try:
+                source_address(row["handle"])
+            except ValueError as exc:
+                blocking = args.production or (not args.offline and len(private) == len(rows))
+                print(f"{'ERROR' if blocking else 'WARN'} {exc}")
+                if blocking:
+                    errors += 1
+                else:
+                    warnings += 1
+        if private and not all(channel_env(k) for k in ("TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_STRING_SESSION")):
+            if (not args.offline and len(private) == len(rows)) or args.production:
+                print("ERROR закрытые источники требуют Telethon")
+                errors += 1
+            else:
+                print("WARN без Telethon доступны только открытые источники")
+                warnings += 1
         for font in brand["fonts"].values():
             ImageFont.truetype(str(root / font), 20)
         if not visual()["footer"].strip():
@@ -179,9 +206,16 @@ def main() -> int:
         errors += 1
 
     backend = os.environ.get("PUBLISH_BACKEND", "user").strip() or "user"
-    live = os.environ.get("PUBLISH_ALLOW", "").strip().lower() == "yes"
+    live = publication_allowed()
     print(f"OK publishing {'enabled' if live else 'dry_run'}, backend={backend}")
-    if profile_id() != "football" and live and not args.production:
+    if not args.offline and live and not args.production:
+        from newsagent.telegram_ids import private_id
+        if any(private_id(channel_env(key)) for key in ("ADS_CHANNEL", "NEWS_CHANNEL_ID")):
+            from newsagent.sender import user_ready
+            if not user_ready():
+                print("ERROR для закрытого канала в автоматическом выпуске нужна сессия Telethon")
+                errors += 1
+    if profile_id() != "football" and live and not args.production and not args.offline:
         for name in ("NEWS_CHANNEL_ID", "ADS_CHANNEL"):
             if not channel_env(name):
                 print(f"ERROR publishing requires {env_key(name)}")
@@ -199,12 +233,16 @@ def main() -> int:
                    ("QSTASH_TOKEN", "CURSOR_AUTOMATION_WEBHOOK_URL", "CURSOR_AUTOMATION_WEBHOOK_TOKEN")):
             print("WARN QStash not configured, later slots need an external scheduler")
             warnings += 1
-    if backend == "user" and os.environ.get("TELEGRAM_STRING_SESSION", "").strip():
+    if not args.offline and backend == "user" and channel_env("TELEGRAM_STRING_SESSION"):
         try:
             proc = subprocess.run(
-                [sys.executable, str(root / "scripts" / "telethon_ping.py")],
+                [sys.executable, str(root / "scripts" / "telethon_ping.py"), *(["--access"] if args.production else [])],
                 cwd=str(root), capture_output=True, text=True, timeout=90,
             )
+            if args.production:
+                for line in proc.stdout.splitlines():
+                    if line.startswith(("OK ", "ERROR ")):
+                        print(line)
             connected = proc.returncode == 0
         except subprocess.TimeoutExpired:
             connected = False

@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import memory_dir, profile_id, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import publication_allowed, memory_dir, profile_id, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 
 def main() -> int:
@@ -52,7 +52,7 @@ def main() -> int:
         "profile": profile_id(),
         "started_at": iso(now),
         "timezone": "Europe/Moscow",
-        "publish_allow": os.environ.get("PUBLISH_ALLOW", "no").strip().lower() == "yes",
+        "publish_allow": publication_allowed(),
         "publish_backend": os.environ.get("PUBLISH_BACKEND", "bot").strip() or "bot",
         "run_dir": str(run_dir.relative_to(root)),
     }

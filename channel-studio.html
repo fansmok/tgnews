@@ -44,6 +44,10 @@ aside{position:sticky;top:16px;padding:20px}.overline{display:flex;justify-conte
 <main>
 <div class="intro"><div><h1>Редактор канала</h1><p>Настройте отбор новостей, голос редакции и оформление постов.</p></div>
 <label>Начать с шаблона<select id="preset"><option value="football">Общий футбол</option><option value="epl">Лига · АПЛ</option><option value="arsenal">Клуб · Арсенал</option><option value="hockey">Хоккей · КХЛ и НХЛ</option><option value="basketball">Баскетбол · НБА и Евролига</option><option value="blank">С чистого листа</option><option value="custom" disabled>Свой профиль</option></select></label></div>
+<details><summary>Создать по описанию в Cursor</summary>
+<p>В чате проекта введите <b>/tg-channel</b> и надиктуйте пожелания голосовым вводом. Cursor подготовит отдельный профиль, примеры и файлы подключения. Секреты и приглашения оставьте в Dashboard.</p>
+<p>Например, «Сделай отдельный канал про КХЛ. Только новости лиги, без НХЛ. Спокойное мнение автора раз в три поста. Цвета графит и голубой. Источники @championat и private:club».</p>
+<p>Полученный JSON можно открыть в этом редакторе.</p></details>
 <div class="layout"><form id="form" autocomplete="off">
 <section><h2><b class="num">01</b>О канале</h2>
 <div class="fields">
@@ -57,7 +61,7 @@ aside{position:sticky;top:16px;padding:20px}.overline{display:flex;justify-conte
 <section><h2><b class="num">02</b>Темы и источники</h2>
 <div class="fields"><label class="wide">Хотя бы одно совпадение<textarea id="include" rows="3" placeholder="КХЛ, шайб*, Кубок Гагарина"></textarea><small>Через запятую или с новой строки. Звёздочка в конце учитывает разные окончания. Для общего футбола можно оставить пустым.</small></label>
 <label>Исключить<textarea id="exclude" rows="2" placeholder="юниор*, женск*"></textarea></label><label>Поднять в отборе<textarea id="prioritize" rows="2" placeholder="рекорд*, плей-офф"></textarea></label>
-<label class="wide">Публичные каналы Telegram<textarea rows="5" id="sources" required placeholder="@sportsru 8&#10;https://t.me/flownews"></textarea><small>По одному адресу на строку. Через пробел можно задать вес от 1 до 10. Без числа вес равен 5. Доступность канала проверяется при сборе.</small></label>
+<label class="wide">Открытые и закрытые каналы Telegram<textarea rows="5" id="sources" required placeholder="@sportsru 8&#10;https://t.me/flownews"></textarea><small>По одному адресу на строку. После пробела можно задать вес 1–10, обычно 5. Для закрытой ленты укажите private:club, ID -100… или ссылку t.me/c/… на пост. Приглашения храните в секретах. Аккаунт должен состоять в канале.</small><small id="privateHelp" style="overflow-wrap:anywhere;color:#2158df"></small></label>
 </div></section>
 <section><h2><b class="num">03</b>Голос редакции</h2><div class="fields">
 <label class="wide">Как писать новости<textarea rows="3" id="editorial" maxlength="500" placeholder="Главный факт в первой строке. Отмечай, что изменилось для клуба."></textarea></label>
@@ -89,8 +93,8 @@ aside{position:sticky;top:16px;padding:20px}.overline{display:flex;justify-conte
 </div>
 <div class="post"><h3 id="headline"></h3><p id="remark"></p></div>
 <div class="test"><label>Проверить ключевые слова<input id="test" placeholder="Вставьте заголовок"></label><small id="hit" aria-live="polite"></small></div>
-<h3>Подключение</h3><p id="hint"></p><pre class="code" id="command"></pre>
-<small>Эскиз показывает палитру и подпись. Команда проверит файлы и соберёт примеры вёрстки локально. Публикаций и запросов к ИИ нет.</small>
+<h3>Подключение отдельной Automation</h3><p id="hint"></p><pre class="code" id="command"></pre>
+<small>Эскиз показывает палитру и подпись. Команда соберёт примеры и файлы для Cursor в tmp/automation/. Публикаций и запросов к ИИ нет.</small>
 <button class="primary save" id="save">Скачать JSON</button><p role="status" id="status"></p>
 </aside>
 </div></main>
@@ -165,7 +169,10 @@ function refresh(){
   text('summary','Источников '+val('sources').split('\n').filter(s=>s.trim()).length+' · Окон '+split('windows').length);
   text('hint',id?'Поместите '+id+'.json в profiles/. Для запуска задайте TGNEWS_PROFILE='+id+' и адреса NEWS_CHANNEL_ID_'+id.replaceAll('-','_').toUpperCase()+' и ADS_CHANNEL_'+id.replaceAll('-','_').toUpperCase()+'.':'Укажите имя файла. football зарезервировано для основного канала.');
   by('hint').style.overflowWrap='anywhere';
-  text('command',id?'python3 scripts/channel_profile.py '+id+' --preview':'');keywordTest();
+  const aliases=Array.from(val('sources').matchAll(/(?:^|\n)\s*private:([a-z][a-z0-9_]{0,31})(?=\s|$)/gi),m=>m[1].toUpperCase());
+  const suffix=id.toUpperCase().replaceAll('-','_');
+  text('privateHelp',aliases.length&&id?'В Secrets добавьте адреса с именами '+[...new Set(aliases)].map(a=>'TG_SOURCE_'+a+'_'+suffix).join(', ')+'. Потребуется сессия Telegram.':'');
+  text('command',id?'python3 scripts/channel_profile.py '+id+' --preview --automation':'');keywordTest();
 }
 function ensure(ok,msg){if(!ok)throw new Error(msg)}
 function readForm(){
@@ -184,10 +191,15 @@ function readForm(){
   ensure(soccer()||data.include,'Для выбранного вида спорта нужны ключевые слова.');
   const seen=new Set();
   data.sources=val('sources').split('\n').map(x=>x.trim()).filter(Boolean).map(raw=>{
-    const m=raw.match(/^(?:@|(?:https?:\/\/)?t\.me\/(?:s\/)?)?([a-z][a-z0-9_]{3,31})\/?(?:\s+([1-9]|10))?$/i);
-    ensure(m,'Проверьте адрес и вес канала в строке «'+raw+'».');
-    const handle=m[1].toLowerCase();ensure(!seen.has(handle),'Источник @'+handle+' повторяется.');seen.add(handle);
-    return m[2]?{handle,weight:Number(m[2])}:'@'+handle;
+    const parts=raw.split(/\s+/), address=parts[0], weight=parts[1];
+    ensure(parts.length<=2&&(!weight||/^(?:[1-9]|10)$/.test(weight)),'Задайте вес канала целым числом от 1 до 10.');
+    const link=address.match(/^(?:https?:\/\/)?t\.me\/c\/([1-9]\d{0,11})(?:\/[1-9]\d*){0,2}\/?(?:\?[^\s#]*)?$/i);
+    const pub=address.match(/^(?:@|(?:https?:\/\/)?t\.me\/(?:s\/)?)?([a-z][a-z0-9_]{3,31})\/?$/i);
+    const secret=/^private:[a-z][a-z0-9_]{0,31}$/i.test(address);
+    ensure(pub||secret||link||(/^-\d{13}$/.test(address)&&Number(address)<-1000000000000&&Number(address)>-2000000000000),'Проверьте адрес. Пригласительную ссылку замените меткой private:club.');
+    const handle=link?String(-1000000000000-Number(link[1])):(pub?pub[1]:address).toLowerCase();
+    ensure(!seen.has(handle),'Источник повторяется.');seen.add(handle);
+    return weight?{handle,weight:Number(weight)}:(pub?'@':'')+handle;
   });
   ensure(data.sources.length,'Добавьте хотя бы один источник.');
   if(line('editorial'))data.editorial=line('editorial');
@@ -222,6 +234,7 @@ function readForm(){
     const pair=range.split('-').map(x=>minutes(x.trim()));
     ensure(pair.length===2&&pair[0]>=end+15&&pair[1]>=pair[0],'Оставьте минимум 15 минут между окнами. Первое заканчивается через 30 минут после открытия.');end=pair[1];
   }
+  ensure(!/(?:t\.me\/(?:\+|joinchat\/)|tg:\/\/join|Bearer\s+\S+)/i.test(JSON.stringify(data)),'Храните приглашения и ключи только в Secrets.');
   return data;
 }
 function save(){

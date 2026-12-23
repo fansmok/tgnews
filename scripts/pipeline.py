@@ -46,7 +46,8 @@ from newsagent.difficulties import EXPECTED, collect_difficulties, report_diffic
 from newsagent.flux import load_model, non_retryable_error  # noqa: E402
 from newsagent.memory import canonical_url, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
-from newsagent.runtime import handoff_path, memory_dir, profile_id, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.telegram_ids import private_id  # noqa: E402
+from newsagent.runtime import channel_env, publication_allowed, handoff_path, memory_dir, profile_id, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import (  # noqa: E402
     BATCH_FROM,
     DAILY_REGULAR_POSTS,
@@ -185,6 +186,10 @@ def stage_day(args) -> int:
     ads_payload = read_json(run_dir / "ads.json") if (run_dir / "ads.json").exists() else {}
     warning = ""
     if code != 0 or ads_payload.get("status") != "ok":
+        if publication_allowed() and private_id(channel_env("ADS_CHANNEL")):
+            shutil.rmtree(run_dir, ignore_errors=True)
+            return emit({"stage": args.stage, "status": "ads_unavailable",
+                         "detail": "Закрытое расписание недоступно. Выпуск и переносы остановлены."}, 1)
         warning = f"канал рекламы не прочитан ({out}); взят последний известный список и текст из вебхука"
         items = _fallback_ads()
         ads_payload = {"status": "ok", "reader": "fallback", "stale": True, "items": items, "slots": [item["time"] for item in items]}
@@ -199,6 +204,9 @@ def stage_day(args) -> int:
             channel_warning = f"отложка канала не сверена: {adopted.get('why')}"
     except Exception as exc:  # noqa: BLE001
         channel_warning = f"отложка канала не прочитана: {safe_error(exc)}"
+    if channel_warning and publication_allowed() and private_id(channel_env("NEWS_CHANNEL_ID")):
+        return emit({"stage": args.stage, "status": "channel_unavailable",
+                     "detail": "Не удалось проверить отложку закрытого канала."}, 1)
     moved = _move_blocked(ads, ads_payload.get("reader") or "")
     alerts = [move for move in moved if move.get("status") != "moved"]
     now = now_msk()

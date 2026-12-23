@@ -1,1 +1,1 @@
-Выполни Instructions Automation для Director tgnews. Начни с входящей рекламы, если она есть, затем day --compact. При idle закончи.
+Выполни Instructions Automation для Director tgnews. Используй указанный там вход один раз. При idle закончи.

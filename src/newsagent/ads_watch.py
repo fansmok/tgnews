@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from newsagent import outbox
+from newsagent.telegram_ids import private_id
 from newsagent.ads import select_ad_entries
 from newsagent.channels import load_messages, normalize_messages
 from newsagent.checks import critic_approved, freshness_issue, machine_check
@@ -22,7 +22,7 @@ from newsagent.memory import (
     set_slot_status,
 )
 from newsagent.replan import replan_pending
-from newsagent.runtime import channel_env, memory_dir, file_lock, iso, now_msk, parse_iso, read_json, repo_root, write_json
+from newsagent.runtime import publication_allowed, channel_env, memory_dir, file_lock, iso, now_msk, parse_iso, read_json, repo_root, write_json
 from newsagent.schedule import SCHEDULE_BUFFER, in_blackout, overwrite_minutes
 from newsagent.sender import reschedule_user, safe_error, send_bot, user_ready
 
@@ -132,7 +132,7 @@ def mover(conn, chat: str):
         elif row["status"] == "scheduled":
             if not chat:
                 return False, "не указан адрес канала для переноса"
-            if os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes":
+            if not publication_allowed():
                 return False, "dry_run: отложка в Telegram не изменена"
             if not row.get("message_id"):
                 return False, "у отложенного поста нет message_id"
@@ -238,7 +238,7 @@ def _send_entry(entry: dict) -> tuple[str, str]:
     if not owner or owner["run_id"] != run_dir.name or owner["status"] != "queued":
         return "failed", "слот больше не принадлежит этой очереди"
     try:
-        if os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes" or not critic_approved(run_dir):
+        if not publication_allowed() or not critic_approved(run_dir):
             raise ValueError("нет разрешения или вердикта критика на эту версию")
         plan = read_json(run_dir / "slot-plan.json")
         story = read_json(run_dir / "story.json")
@@ -295,13 +295,13 @@ def _blocked(now: datetime) -> bool:
 
 def flush_outbox(lead_seconds: float = 0) -> list[dict]:
     """Пересчёт до захвата outbox.lock, иначе перенос очереди ждёт собственную блокировку."""
-    if os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes" or not outbox.queued_runs():
+    if not publication_allowed() or not outbox.queued_runs():
         return []
     if cached_ads() is None:
         try:
             ads, reader = current_ads()
         except Exception:  # noqa: BLE001
-            if "items" not in read_state():
+            if private_id(channel_env("ADS_CHANNEL")) or "items" not in read_state():
                 return []
         else:
             sync(ads, reader=reader)

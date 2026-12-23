@@ -272,6 +272,8 @@ def dedupe_batch(items: list[dict]) -> list[dict]:
             ]
             images = list(lead.get("image_urls") or [])
             for member in cluster["members"][1:]:
+                if lead["url"].startswith("tgpost:") or member["url"].startswith("tgpost:"):
+                    continue  # Приватное медиа связано только с исходным постом.
                 for url in member.get("image_urls") or []:
                     if url not in images:
                         images.append(url)

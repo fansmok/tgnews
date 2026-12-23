@@ -43,7 +43,11 @@ def load_dotenv() -> None:
 def profile_id() -> str:
     """Один профиль на процесс. Сетка и палитра загружаются ещё до main()."""
     load_dotenv()
-    name = os.environ.get("TGNEWS_PROFILE", "football").strip()
+    pin = repo_root() / ".tgnews-profile.local"
+    bound = pin.read_text(encoding="utf-8").strip() if pin.is_file() else None
+    name = os.environ.get("TGNEWS_PROFILE", bound if bound is not None else "football").strip()
+    if bound is not None and bound != name:
+        raise ValueError("Рабочая копия Automation закреплена за другим профилем")
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", name):
         raise ValueError("TGNEWS_PROFILE должен содержать 1–40 символов a-z, 0-9 и дефис, первый символ — буква")
     return name
@@ -62,16 +66,36 @@ def handoff_path(root: Path) -> Path:
 
 def env_key(name: str) -> str:
     """Другой канал не наследует адрес публикации и триггеры основного канала."""
-    if profile_id() != "football" and name in {
+    profile = profile_id()
+    if profile == "football":
+        return name
+    key = name + "_" + profile.upper().replace("-", "_")
+    if name in {
         "NEWS_CHANNEL_ID", "ADS_CHANNEL", "CURSOR_AUTOMATION_WEBHOOK_URL",
-        "CURSOR_AUTOMATION_WEBHOOK_TOKEN", "WEBHOOK_SECRET", "NEWS_AGENT_NOTIFY_CMD",
-    }:
-        return name + "_" + profile_id().upper().replace("-", "_")
+        "CURSOR_AUTOMATION_WEBHOOK_TOKEN", "WEBHOOK_SECRET", "NEWS_AGENT_NOTIFY_CMD", "TGNEWS_EXTRA_SOURCES",
+    } or name.startswith("TG_SOURCE_"):
+        return key
+    if name in {"TELEGRAM_API_ID", "TELEGRAM_API_HASH", "TELEGRAM_STRING_SESSION", "TELEGRAM_BOT_TOKEN"} and key in os.environ:
+        return key
     return name
 
 
 def channel_env(name: str) -> str:
-    return os.environ.get(env_key(name), "").strip()
+    value = os.environ.get(env_key(name), "").strip()
+    if name in {"NEWS_CHANNEL_ID", "ADS_CHANNEL"}:
+        from newsagent.telegram_ids import chat_address
+        return chat_address(value)
+    return value
+
+
+def publication_allowed() -> bool:
+    """Общий запрет имеет приоритет. Именованный канал можно отдельно оставить в dry-run."""
+    if os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes":
+        return False
+    name = profile_id()
+    key = "PUBLISH_ALLOW_" + name.upper().replace("-", "_")
+    default = "no" if (repo_root() / ".tgnews-profile.local").is_file() else "yes"
+    return name == "football" or os.environ.get(key, default).strip().lower() == "yes"
 
 
 def utc_now() -> datetime:

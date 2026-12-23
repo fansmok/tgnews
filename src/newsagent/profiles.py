@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from newsagent.telegram_ids import is_private, private_tag, source_handle
+
 STYLES = {"pace", "feature", "tactics"}
 VISUAL_KEYS = {"footer", "primary", "accent", "panel", "footer_color", "look", "reference", "references"}
 ALLOWED = {"name", "sport", "topic", "include", "exclude", "prioritize", "sources", "voice",
@@ -27,21 +29,20 @@ def _text(value, field: str, limit: int = 120) -> str:
 
 def source_rows(sources: list) -> list[dict]:
     if not isinstance(sources, list) or not sources:
-        raise ValueError("Добавьте хотя бы один публичный источник в sources")
+        raise ValueError("Добавьте хотя бы один источник в sources")
     rows = {}
     for source in sources:
         item = {"handle": source} if isinstance(source, str) else _object(source, {"handle", "weight"}, "sources")
         raw = _text(item.get("handle"), "sources.handle")
-        match = re.fullmatch(r"(?:@|(?:https?://)?t\.me/(?:s/)?)?([a-z][a-z0-9_]{3,31})/?", raw, re.I)
-        if not match:
-            raise ValueError(f"Нужен публичный адрес канала без номера поста, получено {raw}")
-        handle = match[1].lower()
+        handle = source_handle(raw)
         weight = item.get("weight", 5)
+        label = "закрытого канала" if is_private(handle) else f"@{handle}"
         if type(weight) is not int or not 1 <= weight <= 10:
-            raise ValueError(f"Вес @{handle} должен быть целым от 1 до 10")
+            raise ValueError(f"Вес {label} должен быть целым от 1 до 10")
         if handle in rows:
-            raise ValueError(f"Источник @{handle} указан дважды")
-        rows[handle] = {"id": f"tg-{handle}", "handle": handle, "weight": weight}
+            raise ValueError(f"Один и тот же источник указан дважды")
+        source_id = f"private-{private_tag(handle)}" if is_private(handle) else f"tg-{handle}"
+        rows[handle] = {"id": source_id, "handle": handle, "weight": weight}
     return list(rows.values())
 
 
@@ -85,6 +86,8 @@ def _reference(root: Path, filename: str) -> None:
 
 def validate(data: dict, root: Path) -> None:
     _object(data, ALLOWED, "Профиль")
+    if re.search(r"(?:t\.me/(?:\+|joinchat/)|tg://join|https?://[^\s]+/automations?/|Bearer\s+\S+)", str(data), re.I):
+        raise ValueError("Приглашения, адреса автоматизации и ключи должны оставаться в секретах")
     for key in ("name", "sport", "topic"):
         _text(data.get(key), key)
     if "editorial" in data:

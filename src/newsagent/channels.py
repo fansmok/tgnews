@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -8,7 +7,8 @@ import httpx
 from bs4 import BeautifulSoup
 
 from newsagent.ads import latest_versions
-from newsagent.runtime import memory_dir, MSK, file_lock, iso, parse_iso, read_json, repo_root, write_json
+from newsagent.telegram_ids import chat_address
+from newsagent.runtime import channel_env, memory_dir, MSK, file_lock, iso, parse_iso, read_json, repo_root, write_json
 
 # Веб-превью канала может отставать на минуты: свежий текст из вебхука берётся, даже если его ещё не видно.
 INBOX_FRESH = timedelta(minutes=15)
@@ -175,7 +175,7 @@ def same_channel(chat: dict, channel: str) -> bool:
     username = username_of(channel)
     if username and str(chat.get("username") or "").lower() == username.lower():
         return True
-    raw = channel.strip()
+    raw = chat_address(channel.strip())
     return raw.startswith("-") and str(chat.get("id")) == raw
 
 
@@ -231,7 +231,7 @@ def remember_updates(fresh: list[dict]) -> None:
 
 
 def pull_bot_updates(channel: str) -> list[dict]:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    token = channel_env("TELEGRAM_BOT_TOKEN")
     if not token:
         return []
     response = httpx.get(
@@ -311,7 +311,8 @@ def _merge_inbox(messages: list[dict], now: datetime | None = None) -> list[dict
 
 
 def load_messages(channel: str) -> tuple[list[dict], str]:
-    session = os.environ.get("TELEGRAM_STRING_SESSION", "").strip()
+    session = channel_env("TELEGRAM_STRING_SESSION")
+    channel = chat_address(channel)
     username = username_of(channel)
     public: list[dict] = []
     hidden = False
@@ -324,11 +325,11 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
             public_error = f"{type(exc).__name__}: {exc}"
     if public:
         return _merge_inbox(public), "web"
-    if session and os.environ.get("TELEGRAM_API_ID") and os.environ.get("TELEGRAM_API_HASH"):
+    if session and channel_env("TELEGRAM_API_ID") and channel_env("TELEGRAM_API_HASH"):
         rows = fetch_telethon(channel)
-        if rows:
+        if rows or not username:
             return _merge_inbox(rows), "telethon"
-    if os.environ.get("TELEGRAM_BOT_TOKEN", "").strip():
+    if channel_env("TELEGRAM_BOT_TOKEN"):
         bot_messages = pull_bot_updates(channel)
         if bot_messages:
             return sorted(bot_messages, key=lambda row: row["message_at"], reverse=True), "bot"
@@ -345,7 +346,7 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
 
 
 def delete_scheduled(chat: str, message_id: str) -> bool:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    token = channel_env("TELEGRAM_BOT_TOKEN")
     if not token or not chat or not message_id:
         return False
     response = httpx.post(

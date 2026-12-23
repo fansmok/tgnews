@@ -1,5 +1,7 @@
 # Cloud runbook
 
+Для именованных каналов используйте [комплект конкретной Automation](shared/automation.md). Ниже указаны настройки по умолчанию для football. Вход `scripts/automation.py` принимает полное тело события, проверяет профиль и вызывает день один раз. Установка зависимостей проверяет файлы офлайн, доступ к Telegram проверяется отдельно через `doctor.py --production`.
+
 Репозиторий: **https://github.com/fansmok/tgnews** (ветка `main` для Automation).
 
 Репозиторий клонируется в чистую Ubuntu VM. Зависимости ставит `.cursor/environment.json`. Секреты VM берёт из Cursor Dashboard, не из git.

@@ -16,6 +16,8 @@ from telethon.network.connection.tcpfull import ConnectionTcpFull
 from telethon.sessions import StringSession
 from telethon.sync import TelegramClient
 
+from newsagent.runtime import channel_env
+
 HTTP_PORT = 80
 CONNECT_DEADLINE = 12
 
@@ -107,7 +109,13 @@ def _proxy():
 
 
 def _client(transport: str, session: str | None = None) -> TelegramClient:
-    string = StringSession(session if session is not None else os.environ["TELEGRAM_STRING_SESSION"])
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = None
+    if loop is None or loop.is_closed():
+        asyncio.set_event_loop(asyncio.new_event_loop())
+    string = StringSession(session if session is not None else channel_env("TELEGRAM_STRING_SESSION"))
     connection = ConnectionTcpFull
     if transport == "http":
         connection = ConnectionHttpPool
@@ -115,8 +123,8 @@ def _client(transport: str, session: str | None = None) -> TelegramClient:
             string.set_dc(string.dc_id, string.server_address, HTTP_PORT)
     return TelegramClient(
         string,
-        int(os.environ["TELEGRAM_API_ID"]),
-        os.environ["TELEGRAM_API_HASH"],
+        int(channel_env("TELEGRAM_API_ID")),
+        channel_env("TELEGRAM_API_HASH"),
         connection=connection,
         proxy=_proxy(),
         connection_retries=1,
@@ -172,6 +180,8 @@ def connect_user(session: str | None = None, attempts: int = 2) -> TelegramClien
 
 
 def resolve_chat(client: TelegramClient, chat: str):
+    from newsagent.telegram_ids import chat_address
+    chat = chat_address(chat)
     target = int(chat) if chat.lstrip("-").isdigit() else chat
     try:
         return client.get_input_entity(target)

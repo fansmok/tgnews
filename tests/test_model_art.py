@@ -151,7 +151,13 @@ def test_board_reflow_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch
         im.save(dest)
         return {"task_id": "table", "model": model["id"]}
 
-    def verify(path):
+    monkeypatch.setenv("KIE_API_KEY", "fake")
+
+    def verify(path, *, source=False):
+        if source:
+            assert path.name == "source.jpg"
+            calls.append("source")
+            return data
         assert path.name == "designed.jpg"
         calls.append("read")
         return data
@@ -167,7 +173,7 @@ def test_board_reflow_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch
     assert compose_photo.compose(tmp_path, refresh_only=True) == 0
     after = read_json(tmp_path / "design.json")
     assert after["data_hash"] == before["data_hash"] and after["card_hash"] != before["card_hash"]
-    assert calls == ["render", "read"]
+    assert calls == ["source", "render", "read"]
     assert review_photo.review(tmp_path)["verdict"] == "PASS"
 
 

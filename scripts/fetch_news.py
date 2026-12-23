@@ -18,6 +18,7 @@ from newsagent.channels import fetch_public_posts  # noqa: E402
 from newsagent.feeds import apply_views, dedupe_batch, parse_feed  # noqa: E402
 from newsagent.lexicon import load_lexicon  # noqa: E402
 from newsagent.runtime import memory_dir, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.telegram_ids import is_private  # noqa: E402
 from newsagent.telegram_news import channel_items  # noqa: E402
 
 CACHE_TTL = 10 * 60
@@ -100,7 +101,11 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
     errors: list[str] = []
     stale: list[dict] = []
     pages = max(1, int(sources.get("preview_pages", 1)))
+    private = []
     for channel in enabled(sources.get("telegram_channels") or []):
+        if is_private(channel["handle"]):
+            private.append(channel)
+            continue
         cache_path = cache_dir / f"{channel['id']}-p{pages}.json"
         if cache_path.exists() and time.time() - cache_path.stat().st_mtime < TG_CACHE_TTL:
             try:
@@ -113,6 +118,11 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
         futures = {
             pool.submit(fetch_public_posts, channel["handle"], 20, pages): channel for channel in stale
         }
+        if private:
+            from newsagent.private_news import read_sources
+            extra, failures = read_sources(private, pages * 20)
+            posts.update(extra)
+            errors.extend(failures)
         for future in as_completed(futures):
             channel = futures[future]
             try:

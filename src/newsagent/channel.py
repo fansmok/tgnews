@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from newsagent.profiles import apply, source_rows
-from newsagent.runtime import profile_id, read_json, repo_root
+from newsagent.runtime import channel_env, profile_id, read_json, repo_root
 
 _CACHE: dict | None = None
 
@@ -37,6 +37,19 @@ def sources() -> dict:
     profile = load()
     if "sources" in profile:
         conf.update(telegram_channels=source_rows(profile["sources"]), rss_enabled=False, feeds=[])
+    else:
+        from newsagent.telegram_ids import source_handle
+        for row in conf["telegram_channels"]:
+            row["handle"] = source_handle(row["handle"])
+    extra = channel_env("TGNEWS_EXTRA_SOURCES")
+    if extra:
+        # Добавить источники в готовую Automation можно без изменения репозитория.
+        old = conf["telegram_channels"]
+        rows = source_rows([s.strip() for s in extra.replace("\n", ",").split(",") if s.strip()])
+        known = {v["handle"] for v in old}
+        if any(r["handle"] in known for r in rows):
+            raise ValueError("Источник из TGNEWS_EXTRA_SOURCES уже есть в профиле")
+        conf["telegram_channels"] = [*old, *rows]
     if "hours" in profile:
         conf["max_age_hours"], conf["expand_age_hours"], conf["deeper_age_hours"] = profile["hours"]
     return conf
