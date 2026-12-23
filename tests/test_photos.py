@@ -51,3 +51,10 @@ def test_stitcher_url_is_rejected():
     assert ok is False
     assert reason == "bad_url"
 
+
+
+def test_large_empty_images_are_rejected_before_generation():
+    image = Image.new("RGB", (900, 900), "white")
+    data = io.BytesIO()
+    image.save(data, "PNG", compress_level=0)
+    assert acceptable("https://example.test/cover.png", data.getvalue())[:2] == (False, "empty_image")

@@ -45,6 +45,10 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
     out = run_dir / "designed.jpg"
     design_path = run_dir / "design.json"
     source_hash = _hash(src)
+    if (photo.get("sha256", source_hash) != source_hash or
+            any(item.get("story_url", story.get("url")) != story.get("url") for item in (photo, kind))):
+        print("DESIGN_FAILED фотография или распознавание относятся к другой новости")
+        return 1
     if design_path.exists():
         previous = read_json(design_path)
         same = previous.get("story_url") == story.get("url") and previous.get("source_hash", source_hash) == source_hash
@@ -114,7 +118,7 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
         return fail("распознавание относится к другому изображению")
     if board:
         meta.update(subtype=kind.get("subtype"), numbers_ok=False)
-        # Построчный OCR исходника отделён от общего analyze в inspect_photo.
+        # Поддерживаем старые прогоны и прямой вызов без предварительного OCR.
         if not kind.get("board_from_source"):
             if not os.environ.get("KIE_API_KEY", "").strip():
                 return original_photo("KIE_API_KEY is empty")

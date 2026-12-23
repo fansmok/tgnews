@@ -112,6 +112,24 @@ def _auth() -> dict[str, str]:
     return {"Authorization": f"Bearer {_key()}"}
 
 
+class _IncompleteResponse(FluxUnavailable):
+    """Оборванный ответ сервиса. Можно повторять только GET."""
+
+
+def _response_data(response: httpx.Response, operation: str) -> dict:
+    try:
+        payload = response.json()
+    except ValueError:
+        raise _IncompleteResponse(f"{operation}: invalid JSON") from None
+    if not isinstance(payload, dict) or "code" not in payload:
+        raise _IncompleteResponse(f"{operation}: missing response code")
+    if payload["code"] != 200 or (operation == "upload" and not payload.get("success")):
+        raise FluxUnavailable(payload.get("msg") or f"{operation} failed")
+    if not isinstance(payload.get("data"), dict):
+        raise _IncompleteResponse(f"{operation}: missing response data")
+    return payload["data"]
+
+
 def upload_image(path: Path) -> str:
     with path.open("rb") as handle:
         response = httpx.post(
@@ -122,10 +140,7 @@ def upload_image(path: Path) -> str:
             timeout=60,
         )
     response.raise_for_status()
-    payload = response.json()
-    if not payload.get("success") or payload.get("code") != 200:
-        raise FluxUnavailable(payload.get("msg") or "upload failed")
-    data = payload.get("data") or {}
+    data = _response_data(response, "upload")
     url = data.get("downloadUrl") or data.get("fileUrl") or data.get("url")
     if not url:
         raise FluxUnavailable("upload returned no url")
@@ -170,13 +185,10 @@ def _create_task(
         timeout=60,
     )
     response.raise_for_status()
-    payload = response.json()
-    if payload.get("code") != 200:
-        raise FluxUnavailable(payload.get("msg") or "createTask failed")
-    task_id = ((payload.get("data") or {}).get("taskId") or "").strip()
-    if not task_id:
+    task_id = _response_data(response, "createTask").get("taskId")
+    if not isinstance(task_id, str) or not task_id.strip():
         raise FluxUnavailable("createTask returned no taskId")
-    return task_id
+    return task_id.strip()
 
 
 # Kie удаляет загруженные файлы через 24 часа.
@@ -225,9 +237,22 @@ def _read_url(url: str, **kwargs) -> httpx.Response:
     raise FluxUnavailable("download failed")
 
 
+def _result_url(data: dict) -> str:
+    raw = data.get("resultJson")
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        raise _IncompleteResponse("invalid result JSON") from None
+    urls = parsed.get("resultUrls") if isinstance(parsed, dict) else None
+    if not isinstance(urls, list) or not urls or not isinstance(urls[0], str) or not urls[0].strip():
+        raise _IncompleteResponse("result has no image")
+    return urls[0].strip()
+
+
 def _wait(task_id: str, timeout: float = 240) -> str:
     deadline = time.monotonic() + timeout
     delay = 2.5
+    incomplete = 0
     while time.monotonic() < deadline:
         response = _read_url(
             f"{API}/api/v1/jobs/recordInfo",
@@ -235,20 +260,20 @@ def _wait(task_id: str, timeout: float = 240) -> str:
             params={"taskId": task_id},
             timeout=30,
         )
-        payload = response.json()
-        if payload.get("code") != 200:
-            raise FluxUnavailable(payload.get("msg") or "recordInfo failed")
-        data = payload.get("data") or {}
-        state = data.get("state") or ""
-        if state == "success":
-            raw = data.get("resultJson") or "{}"
-            parsed = json.loads(raw) if isinstance(raw, str) else raw
-            urls = parsed.get("resultUrls") or []
-            if not urls:
-                raise FluxUnavailable("result has no image")
-            return str(urls[0])
-        if state == "fail":
-            raise FluxUnavailable(data.get("failMsg") or "generation failed")
+        try:
+            data = _response_data(response, "recordInfo")
+            state = data.get("state")
+            if not state:
+                raise _IncompleteResponse("missing generation state")
+            if state == "success":
+                return _result_url(data)
+            if state == "fail":
+                raise FluxUnavailable(data.get("failMsg") or "generation failed")
+            incomplete = 0
+        except _IncompleteResponse:
+            incomplete += 1
+            if incomplete >= 3:
+                raise
         time.sleep(delay)
         delay = min(4.0, delay * 1.25)
     raise FluxUnavailable("generation timed out")
@@ -317,7 +342,9 @@ def _input_key(photo: Path, prompt: str, spec: dict, size: int, reference: Path 
 def _save_card(result_url: str, dest: Path, size: int) -> None:
     response = _read_url(result_url, timeout=60, follow_redirects=True)
     with Image.open(io.BytesIO(response.content)) as original:
-        if min(original.size) < OUT or abs(original.width / original.height - 1) > 0.02:
+        # Результат для плотной инфографики должен быть близок к запрошенному 1K.
+        # Растягивание превью 600×600 до 1080 не восстанавливает мелкий шрифт.
+        if min(original.size) < min(size, 960) or abs(original.width / original.height - 1) > 0.02:
             raise ValueError("Kie returned a small or non-square image")
         # Не отрезать крайние ячейки таблицы и рамку при расхождении в несколько пикселей.
         image = ImageOps.exif_transpose(original).convert("RGB")
@@ -358,7 +385,11 @@ def _render_once(
     if reference is not None and job and job.get("input_key") != key:
         raise ValueError("Kie task was created with different layout or data")
     if task_id and job.get("status") == "success" and dest.is_file():
+        if job.get("card_hash") and job["card_hash"] != hashlib.sha256(dest.read_bytes()).hexdigest():
+            raise ValueError("Kie result file changed")
         return {**meta, "task_id": task_id}
+    if task_id and job.get("status") == "invalid_card":
+        raise ValueError("Kie returned an invalid card")
     if task_id and job.get("status") == "fail":
         raise FluxUnavailable(str(job.get("error") or "generation failed"))
     if not task_id:
@@ -372,12 +403,18 @@ def _render_once(
     try:
         result_url = _wait(task_id, timeout=wait_timeout)
         _save_card(result_url, dest, size)
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        # При сбое между записью задания и design.json повтор не должен
+        # превратить брак изображения в разрешение на публикацию исходника.
+        _write_job(dest, {**state, "task_id": task_id, "status": "invalid_card", "error": type(exc).__name__})
+        raise
     except Exception as exc:
         if not (timeout_error(str(exc)) or isinstance(exc, httpx.TransportError)):
             error = type(exc).__name__ if isinstance(exc, httpx.HTTPError) else str(exc)[:300]
             _write_job(dest, {**state, "task_id": task_id, "status": "fail", "error": error})
         raise
-    _write_job(dest, {**state, "task_id": task_id, "status": "success"})
+    _write_job(dest, {**state, "task_id": task_id, "status": "success",
+                      "card_hash": hashlib.sha256(dest.read_bytes()).hexdigest()})
     return {**meta, "task_id": task_id}
 
 
@@ -390,7 +427,7 @@ def render_infographic(
     model: dict | None = None,
 ) -> dict:
     """Одна перерисовка инфографики. Второй платный вызов на ту же картинку не открывается."""
-    return _render_once(photo, reference, prompt, dest, size=side, model=model)
+    return _render_once(photo, reference, prompt, dest, size=side, wait_timeout=RENDER_BUDGET, model=model)
 
 
 ASPECTS = {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
-from newsagent.vision import analyze, is_infographic, label_for, needs_translation  # noqa: E402
+from newsagent.vision import analyze, is_infographic, label_for, needs_translation, read_board  # noqa: E402
 
 
 def main() -> int:
@@ -29,6 +30,9 @@ def main() -> int:
     story = read_json(run_dir / "story.json")
     image = run_dir / photo["file"]
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    if photo.get("story_url", story.get("url")) != story.get("url") or photo.get("sha256", digest) != digest:
+        print("PHOTO_FAILED файл не соответствует выбранной новости")
+        return 1
     cache = run_dir / "photo-kind.json"
     analysis = read_json(cache) if cache.exists() else {}
     context = "\n".join(str(story.get(key) or "") for key in ("title", "summary", "action"))
@@ -37,7 +41,20 @@ def main() -> int:
               and analysis.get("context_hash") == context_hash)
     if not reused:
         analysis = analyze(story, image)
-    visual = "infographic" if is_infographic(analysis) else "photo"
+    visual = "infographic" if analysis.get("board_from_source") or is_infographic(analysis) else "photo"
+    if (visual == "infographic" and os.environ.get("KIE_API_KEY", "").strip()
+            and not analysis.get("board_from_source") and not (run_dir / "design.json").exists()):
+        # Построчное чтение нужно до написания текста. Эти же строки пойдут
+        # в запрос Kie и независимую сверку готовой карточки.
+        try:
+            rows = read_board(image, source=True)
+        except Exception as exc:
+            print(f"PHOTO_FAILED не удалось прочитать инфографику ({type(exc).__name__})")
+            return 1
+        if not rows.get("data_complete") or not rows.get("facts"):
+            print("PHOTO_FAILED исходная таблица прочитана не полностью")
+            return 1
+        analysis.update(rows, board_from_source=True)
     payload = {
         **analysis,
         "source_hash": digest,

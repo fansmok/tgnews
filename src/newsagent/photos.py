@@ -6,7 +6,7 @@ from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
-from PIL import Image
+from PIL import Image, ImageStat
 
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
 BAD_URL = re.compile(r"logo|sprite|favicon|avatar|placeholder|1x1|pixel|doubleclick|adservice|banner|stitcher", re.IGNORECASE)
@@ -50,6 +50,11 @@ def acceptable(url: str, payload: bytes) -> tuple[bool, str, int, int]:
         # verify() у JPEG может не заметить обрыв после заголовка.
         with Image.open(io.BytesIO(payload)) as image:
             image.load()
+            # Не тратим генерацию на одноцветную заглушку или пустой слой.
+            if "A" in image.getbands() and not image.getchannel("A").getbbox():
+                return False, "empty_image", width, height
+            if max(ImageStat.Stat(image.convert("RGB").resize((96, 96))).stddev) < 3:
+                return False, "empty_image", width, height
     except (Image.DecompressionBombError, OSError, SyntaxError, ValueError):
         return False, "bad_image", 0, 0
     if min(width, height) < MIN_SIDE:

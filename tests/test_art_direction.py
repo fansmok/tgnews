@@ -97,6 +97,7 @@ def _source(tmp_path):
 
 
 def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkeypatch):
+    monkeypatch.delenv("KIE_API_KEY", raising=False)
     _source(tmp_path)
     rows = [f"Игрок {i}" for i in range(11)]
     assert vision.is_infographic(board(subtype="lineup", facts=rows))
@@ -260,3 +261,92 @@ def test_kie_status_retry_does_not_create_new_task(tmp_path, monkeypatch):
 def test_prefix_currency_and_declined_deal():
     assert card_facts({}, {"title": "Сделка на €42,5 млн"})["amount"] == "€42,5 млн"
     assert pick_template({"title": "Клуб не купит игрока за 35 млн евро", "action": "transfer"}, {}) == "main"
+
+
+def test_one_set_of_source_rows_for_copy_generation_and_review(tmp_path, monkeypatch):
+    _source(tmp_path)
+    monkeypatch.setenv("KIE_API_KEY", "fake")
+    monkeypatch.setattr(sys, "argv", ["inspect_photo", "--run-dir", str(tmp_path)])
+    calls = []
+
+    def inspect(*args):
+        calls.append("classify")
+        return board(facts=["Милан | 40"], numbers=["40"])
+
+    def read(path, *, source=False):
+        calls.append(path.name)
+        return board() if source else _final_board()
+
+    def render(photo, reference, prompt, dest, side, model):
+        calls.append("render")
+        assert "Милан | 47" in prompt and "Милан | 40" not in prompt
+        with Image.open(photo) as image:
+            image.resize((side, side)).save(dest)
+        return {"model": "test", "task_id": "id"}
+
+    monkeypatch.setattr(inspect_photo, "analyze", inspect)
+    monkeypatch.setattr(inspect_photo, "read_board", read)
+    monkeypatch.setattr(compose_photo, "read_board", read)
+    monkeypatch.setattr(compose_photo, "render_infographic", render)
+    assert inspect_photo.main() == inspect_photo.main() == 0
+    story, kind = read_json(tmp_path / "story.json"), read_json(tmp_path / "photo-kind.json")
+    assert story["image_facts"]["facts"] == kind["facts"] == board()["facts"]
+    assert "Милан | 47" in write_copy.image_note(story, kind)
+    assert compose_photo.compose(tmp_path) == compose_photo.compose(tmp_path) == 0
+    assert calls == ["classify", "photo.png", "render", "designed.jpg"]
+
+
+@pytest.mark.parametrize("wrong", [{"story_url": "https://t.me/other/2"}, {"sha256": "unrelated"}])
+def test_source_mixup_stops_before_vision_or_kie(tmp_path, monkeypatch, wrong):
+    _source(tmp_path)
+    write_json(tmp_path / "photo.json", {"status": "ok", "file": "photo.png", **wrong})
+    monkeypatch.setattr(sys, "argv", ["inspect_photo", "--run-dir", str(tmp_path)])
+    monkeypatch.setattr(inspect_photo, "analyze", lambda *args: pytest.fail("wrong source"))
+    monkeypatch.setattr(compose_photo, "read_board", lambda *args, **kw: pytest.fail("wrong source"))
+    monkeypatch.setenv("KIE_API_KEY", "fake")
+    assert inspect_photo.main() == compose_photo.compose(tmp_path) == 1
+    assert not (tmp_path / "kie-job.json").exists()
+
+
+@pytest.mark.parametrize("payment,expected", [
+    ("Заплатили 1 200 000 евро.", "1 200 000 евро"),
+    ("Заплатили €12,5 млн.", "€12,5 млн"),
+    ("Цена — 15–20 млн евро.", ""),
+    ("Цена — €15–20 млн.", ""),
+    ("Цена — 5 млн + 2 млн евро.", ""),
+    ("Заплатят примерно 20 млн евро.", ""),
+    ("Игрок стоил около 12 млн евро.", ""),
+])
+def test_exact_price_only(payment, expected):
+    assert card_facts({}, {"title": "Переход", "paragraphs": [payment]})["amount"] == expected
+
+
+@pytest.mark.parametrize("context", [
+    "Серия пенальти решила исход. За 120 минут сыграли 1:1.",
+    "Первый матч закончился 2:0.", "К перерыву было 0:1.", "Победа по сумме двух встреч — 3:2.",
+])
+def test_partial_scores_are_not_a_final_score_plaque(context):
+    post = {"title": "«Север» победил в дерби", "paragraphs": [context]}
+    facts = card_facts({}, post)
+    assert not facts["score"] and "Выноска:" not in build_prompt({}, post, "result", facts)
+
+
+@pytest.mark.parametrize("title,body,expected", [
+    ("Волков перешёл в «Север»", "Игрок перешёл на правах аренды с правом выкупа.", "АРЕНДА"),
+    ("«Север» выкупил защитника после аренды", "", "ТРАНСФЕР"),
+    ("«Север» не выкупил защитника", "", "СИТУАЦИЯ"),
+    ("Вратарь не получил серьёзной травмы", "", "СИТУАЦИЯ"),
+])
+def test_badge_tracks_actual_event(title, body, expected):
+    story = {"title": title, "action": detect_action(title)}
+    copy = {"title": title, "paragraphs": [body]}
+    assert badge_label(story, copy, pick_template(story, copy)) == expected
+
+
+def test_long_headlines_and_multiple_scores_keep_their_context():
+    title = "Волков вернулся к тренировкам с основной командой после двух месяцев восстановления"
+    prompt = build_prompt({}, {"title": title}, "main", {}, source_size=(720, 1280))
+    assert prompt.count(title) == 1 and "всю доступную ширину" in prompt
+    title = "После 1:1 «Север» победил по пенальти 4:2"
+    prompt = build_prompt({}, {"title": title}, "result", {"score": "4 : 2"})
+    assert prompt.count(title) == 1 and "без отдельного табло" in prompt and "Выноска:" not in prompt

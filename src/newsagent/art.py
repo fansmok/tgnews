@@ -83,10 +83,22 @@ BOARD_LAYOUT = {
 }
 
 # Сумма без валюты или контекста (например, зарплата) не становится ценой трансфера.
-_NUMBER = r"\d+(?:[ \u00a0]\d{3})*(?:[,.]\d+)?"
-_SCALE = r"(?:[ \u00a0]*(?:млн|миллион\w*|млрд|миллиард\w*|тыс)\.?)?"
+_NUMBER = r"\d+(?:[ \u00a0\u202f]\d{3})*(?:[,.]\d+)?"
+_SCALE = r"(?:[ \u00a0\u202f]*(?:млн|миллион\w*|млрд|миллиард\w*|тыс)\.?)?"
 _MONEY = re.compile(
     rf"(?<![\d.,])(?:[€£$]\s*{_NUMBER}{_SCALE}|{_NUMBER}{_SCALE}\s*(?:евро|фунт\w*|доллар\w*|рубл\w*|[€£$]))", re.I,
+)
+_UNSAFE_PRICE = re.compile(
+    r"зарплат|оклад|бонус|рыночн\w* (?:цен|стоимост)|оценива|отступн|компенсац|бесплатн|"
+    r"около|примерно|ориентировочн|почти|свыше|менее|более|порядка|максимум|минимум|плюс|"
+    r"может достиг|не превыс|(?:\b(?:до|от)|[~≈<>])\s*[€£$]?\s*\d|"
+    rf"{_NUMBER}{_SCALE}\s*(?:[-–—/+]|\bили\b)\s*[€£$]?\s*\d", re.I,
+)
+# Счёт отдельного этапа или другой встречи не выносим как итог всей игры.
+_PARTIAL_SCORE = re.compile(
+    r"пенальти|буллит|после (?:перв\w*|втор\w*|90|120) (?:тайм|период|четверт|минут)|"
+    r"(?:перв|прошл|предыдущ)\w* (?:матч|встреч|игр)|по сумме|общ\w* сч[её]т|"
+    r"к перерыву|откры[лт]\w* сч[её]т|выш\w* впер[её]д", re.I,
 )
 _STAT = re.compile(
     r"(?<![\d.,])\d+(?:[,.]\d+)?\s*(?:%|гол(?:а|ов)?\b|очк\w*|ассист\w*|передач\w*|сейв\w*|матч\w*|побед\w*|удар\w*)", re.I,
@@ -98,13 +110,13 @@ def card_facts(story: dict, copy: dict) -> dict:
     text = "\n".join([copy.get("title") or story.get("title") or "", *(copy.get("paragraphs") or [])])
     quote = copy.get("quote") or {}
     scores = set(match_scores(text))
-    amounts = {match[0] for match in _MONEY.finditer(text)}
+    amounts = {_line(match[0]).rstrip(".") for match in _MONEY.finditer(text)}
     stats = {match[0] for match in _STAT.finditer(text)}
     return {
         "quote": quote.get("text") or "",
         "attribution": quote.get("author") or "",
-        "score": next(iter(scores)) if len(scores) == 1 else "",
-        "amount": next(iter(amounts)) if len(amounts) == 1 and not re.search(r"зарплат|оклад|бонус|рыночн\w* (?:цен|стоимост)|оценива|отступн|компенсац|около|почти|свыше|менее|более|порядка|максимум|минимум|плюс|может достиг|не превыс|\b(?:до|от)\s*[€£$]?\d", text, re.I) else "",
+        "score": next(iter(scores)) if len(scores) == 1 and not _PARTIAL_SCORE.search(text) else "",
+        "amount": next(iter(amounts)) if len(amounts) == 1 and not _UNSAFE_PRICE.search(text) else "",
         "stat_value": next(iter(stats)) if len(stats) == 1 else "",
     }
 
@@ -122,6 +134,8 @@ def reference_style(template: str, badge: str, kind: dict, size: tuple[int, int]
             or badge in {"ПАМЯТИ", "КАРЬЕРА", "ТРАВМА", "ОТСТАВКА", "ЗАЯВЛЕНИЕ"}):
         return "feature"
     if template == "result" or badge in {"ДЕБЮТ", "РЕКОРД", "СОСТАВ"}:
+        return "pace"
+    if badge == "ВОЗВРАЩЕНИЕ" and width >= height:
         return "pace"
     if template == "transfer" or badge in {"КОНТРАКТ", "ИНТЕРЕС", "ПРЕДЛОЖЕНИЕ", "НАЗНАЧЕНИЕ"}:
         return "feature" if height >= width else "pace"
@@ -154,7 +168,7 @@ def _detail(template: str, title: str, facts: dict) -> str:
         return ""
     if template == "result" and not match_scores(title):
         return facts.get("score") or ""
-    if template == "transfer" and not _MONEY.search(title):
+    if template == "transfer" and not _MONEY.search(title) and not re.search(r"\d+\s*(?:млн|млрд|тыс)", title, re.I):
         return facts.get("amount") or ""
     if template == "stats" and not re.search(r"\d", title):
         stat = facts.get("stat_value") or ""
@@ -185,8 +199,10 @@ def photo_scene(template: str, badge: str, story: dict, headline: str) -> str:
 def photo_variant(scene: str, kind: dict, size: tuple[int, int], key: str, headline: str) -> str:
     if scene == "memorial":
         return "quiet"
-    if kind.get("kind") in {"screenshot", "poster"}:
+    if kind.get("kind") in {"screenshot", "poster"} or kind.get("subtype") == "quote":
         return "type"
+    if len(headline) > 74:
+        return "wide"
     if scene in {"injury", "sack", "career", "discipline"}:
         variants = ("quiet", "wide")
     elif size[0] > size[1] * 1.3 or len(headline) > 58:
@@ -273,7 +289,8 @@ def _lettering(text: dict, scene: str, model: dict) -> list[str]:
 def _framing(kind: dict, source_size: tuple[int, int]) -> str:
     width, height = source_size
     if kind.get("kind") in {"screenshot", "poster"} or kind.get("subtype") == "quote":
-        return "Убери интерфейс, имена аккаунтов, счётчики и старую типографику. Если есть фотография, сохрани именно её. Не выдумывай героя."
+        return ("Убери интерфейс, прежние рамки и все печатные надписи исходника, даже частично видимые. "
+                "Сохрани исходное фото, восстанови фон под старым набором. Не выдумывай героя.")
     if width > height * 1.3:
         return "Широкий кадр. Сохрани крайних участников, продолжи фон по вертикали."
     if height > width * 1.15:
@@ -299,21 +316,25 @@ def build_prompt(story: dict, copy: dict, template: str, facts: dict, *, model: 
     if scene in {"transfer", "offer", "talks", "loan", "insider"} or (scene == "denial" and story.get("action") == "transfer"):
         lines.append("Оставь исходную экипировку. Не дорисовывай новый клуб, стрелку перехода, рукопожатие, подписание или деньги.")
     if scene != "memorial":
-        lines.append("Дай кадру глубину. Чистые насыщенные цвета, фактура ткани, контрастный свет по контуру, естественные лица. Локальная тень под буквами вместо сплошного тёмного подвала.")
+        lines.append("Глубина в три плана. Фактура в фокусе, насыщенный фон, направленный свет. Декор уходит за силуэт. Для букв — локальный контраст без глухой полосы внизу.")
+    if len(headline) > 74:
+        lines.append("Отдай заголовку всю доступную ширину. Убери вторичный декор, переноси по смысловым группам. Без сокращений и микрошрифта.")
     rows = 4 if variant == "edge" or len(headline) > 74 else 3 if len(headline) > 40 else 2
     accent = visual()["footer_color"] if scene == "memorial" else brand_spec()["colors"]["yellow"]
     lines.append(f"Заголовок крупный, Montserrat ExtraBold, до {rows} строк. Белые буквы, один смысловой акцент цветом {accent}. "
                  "Не разрывай слова, счёт и единицы. Всё читается с телефона.")
     if scene == "result":
-        if text["detail"] or match_scores(headline):
-            lines.append("Счёт оформи как крупное табло ровно один раз там, где он указан. Не повторяй отдельной строкой.")
+        if len(match_scores(headline)) > 1 or (_PARTIAL_SCORE.search(headline) and match_scores(headline)):
+            lines.append("Оставь каждый счёт при своём этапе игры прямо в заголовке, без отдельного табло.")
+        elif text["detail"] or match_scores(headline):
+            lines.append("Счёт — одно выразительное табло с равной шириной цифр и чётким разделителем. Не дублируй его в другой строке.")
         else:
             lines.append("Без табло и придуманного счёта.")
     elif scene in {"stats", "record", "transfer", "loan", "market"} and re.search(r"\d", headline):
         lines.append("Число из заголовка выделяй прямо в строке, без повтора.")
-    if text["detail"]:
+    if text["detail"] and scene != "result":
         lines.append("Выноска отдельно от заголовка. Имя автора мельче речи." if template == "quote"
-                     else "Сделай выноску главным числовым акцентом вместе с единицами.")
+                     else "Выноска на одном ярком цветовом мазке. Число и единица читаются вместе.")
     return "\n".join(lines + _lettering(text, scene, model))
 
 
@@ -353,12 +374,14 @@ def infographic_prompt(kind: dict, headline: str, *, model: dict | None = None, 
         BOARD_LAYOUT.get(subtype, BOARD_LAYOUT["other"]),
         ("Плотная сетка. Отдай данным 78% высоты. Компактная шапка с коротким цветовым срезом, тонкие разделители. Убери декоративные фото и пустоты, сохрани последнюю строку."
          if dense else
-         "Под данные не менее 70% высоты. Выразительный журнальный верх с цветным краем, крупные значения, воздух между группами. Только исходные портреты при своих именах."),
+         "Под данные не менее 70% высоты. Выразительный журнальный верх, крупные значения, воздух между группами. Ритм шапки продолжи на краях сетки. Только исходные портреты при своих именах."),
         "Рубрика рядом с заголовком Montserrat ExtraBold. Глубокий матовый центр, свет только на кромках. Белые подписи, табличные цифры равной ширины, контрастные ключевые значения. Нижняя подпись вне сетки.",
         "Сохрани порядок строк и столбцов, пустые клетки, повторы, нули, знаки, единицы, валюты и дроби. Не округляй, не сортируй, не добавляй итогов и выносок.",
         ("Проверь каждую ячейку слева направо и сверху вниз, включая последнюю." if prompt_profile(model) == "gpt-image" else
          "Сперва построй сетку по оригиналу. Распредели записи по порядку, соедини каждую подпись только со своим значением."),
         _grid_rule(rows, subtype),
+        ("В длинной шапке до трёх строк. Убери украшения, оставь поля по краям сетки." if len(text["headline"]) > 55 else
+         "В шапке один крупный смысловой акцент. Под буквами и цифрами всегда ровный тон."),
         *_lettering(text, "infographic", model),
         "Область данных дословно. Одна запись на строку. Символ | разделяет ячейки, не печатай его.",
         *rows,
