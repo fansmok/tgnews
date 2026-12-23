@@ -154,14 +154,15 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
         return fail("распознавание относится к другому изображению")
     if board:
         meta.update(subtype=kind.get("subtype"), numbers_ok=False)
-        # У старых прогонов до появления построчного OCR есть только список чисел.
-        if "data_complete" not in kind:
+        # Построчный OCR исходника отделён от общего analyze в inspect_photo.
+        if not kind.get("board_from_source"):
             if not os.environ.get("KIE_API_KEY", "").strip():
                 return original_photo("KIE_API_KEY is empty")
             try:
                 kind.update(read_board(src, source=True))
             except Exception as exc:
                 return fail(f"исходник не прочитан: {_error(exc)}")
+            kind["board_from_source"] = True
             write_json(kind_path, kind)
         if not kind.get("data_complete") or not kind.get("facts"):
             if not os.environ.get("KIE_API_KEY", "").strip():

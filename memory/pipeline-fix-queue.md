@@ -1816,3 +1816,30 @@ category: other
 
 ### Fixer resolution
 - pending
+
+## INC-20261223-0912-fn-design-other-f7ff118176
+status: fixed
+run_date: 2026-12-23
+role: fn-design
+run_id: R-20261223-1000-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED область данных прочитана не полностью
+
+### How the agent recovered this run
+- инфографика с построчной сверкой
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- compose_photo всегда делает read_board(source=True) перед Kie, а не только когда в photo-kind ещё не было data_complete от inspect_photo.
