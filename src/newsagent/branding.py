@@ -72,7 +72,7 @@ _DECLINES_MOVE = re.compile(
 # Сумма, зарплата или рыночная стоимость сами по себе не означают переход.
 _HARD_TRANSFER = re.compile(
     r"(?<![а-яё])трансфер(?:а|е|ом|у|ы)?(?![а-яё])|(?<![а-яё])переход(?:а|е|ом|у)?(?![а-яё])|"
-    r"перейд[её]т|переш[её]л|аренд|"
+    r"перейд[её]т|переш[её]л|перешла|аренд|"
     r"подписал|подпишет|подпишут|(?<![а-яё])купил|купит|продал[аи]?\b|продаст\b|"
     r"согласовал\w* переход|оформит\w* трансфер|предложени\w* за|"
     r"\btransfers?\b|\bbid\b|\boffer\b|\bmove to\b|\bloan\b|\bsign(?:s|ed|ing)?\b",
@@ -116,7 +116,7 @@ _TEMPLATE_BADGE = {
     "infographic": "ИНФОГРАФИКА",
 }
 _FORBIDDEN_BADGES = (
-    "НОВОСТЬ",
+    "НОВОСТЬ", "ПАМЯТИ", "ПЕРЕНОС", "ОТМЕНА",
     "ВОЗВРАЩЕНИЕ", "ОТКАЗ", "ОПРОВЕРЖЕНИЕ", "СИТУАЦИЯ", "ПЕРСПЕКТИВЫ", "РЕКОРД", "СОСТАВ",
     "АРЕНДА", "ПРЕДЛОЖЕНИЕ", "ДИСКВАЛИФИКАЦИЯ", "СТОИМОСТЬ", "КАРЬЕРА",
     "СРОЧНО",
@@ -160,6 +160,27 @@ def _card_text(story: dict, copy: dict | None) -> str:
     return " ".join(part for part in parts if part).replace("ё", "е")
 
 
+_MEMORIAL = re.compile(
+    r"(?<!не )\b(?:скончал(?:ся|ась)|уш[её]л из жизни|ушла из жизни|умер(?:ла)?|погиб(?:ла)?|passed away|died)\b", re.I,
+)
+_FIXTURE = re.compile(
+    r"\b(?:анонс матча|афиша матча|сыграют (?:в|на|сегодня)|сыграет (?:против|с)|"
+    r"встретятся (?:сегодня|в|на)|перед матчем в \d{1,2}:\d{2})\b", re.I,
+)
+_NON_PLAYER_MOVE = re.compile(
+    r"\b(?:переш(?:ел|ла|ли)|перейд(?:ет|ут)|переход) на (?:нов\w* )?(?:схем|тактик|модел|стадио|систем|искусствен|летн|зимн|трениров|позици|друг\w* позици|\d-)|"
+    r"\b(?:подписал\w*|подпиш\w*) (?:\w+ ){0,3}(?:меморандум|обращение|петицию|соглашение о сотрудничестве|(?:контракт|соглашение) со? спонсором)|"
+    r"\bарендовал\w* (?:\w+ ){0,2}(?:арену|стадион|поле|площадку)\b", re.I,
+)
+_INJURY_EVENT = re.compile(r"\b(?:получил[аи]? (?:\w+ ){0,2}(?:травму|повреждение)|травмирован[аы]?|выбыл[аи]? из-за травм)", re.I)
+_SCHEDULE_CHANGE = re.compile(
+    r"\b(?:матч|игр[ау]|встреч[ау]) (?:\w+ ){0,2}(отмен[её]н\w*|отменили|перенес[её]н\w*|перенесли)\b|"
+    r"\b(отменили|перенесли) (?:\w+ ){0,2}(?:матч|игру|встречу)\b", re.I,
+)
+_MOVE_NEWS = re.compile(
+    r"\b(?:переш(?:ел|ла) (?:из |в )(?:«|новый клуб|другой клуб|другую команду)|"
+    r"арендовал[аи]? (?:нападающ|защитник|форвард|игрок|вратар|полузащитник)|оформил[аи]? трансфер)", re.I,
+)
 _POSSIBLE = re.compile(
     r"\b(?:может|могут|мог бы|планиру\w*|возмож\w*|вероят\w*|намерен\w*|якобы|не исключ\w*|"
     r"обсужда\w*|присматрива\w*|близок|готов\w*|могла бы|would|could|might|may|consider\w*)\b", re.I,
@@ -167,15 +188,20 @@ _POSSIBLE = re.compile(
 _DENIAL = re.compile(
     r"\b(?:опроверг\w*|отказал\w*|сорвал\w*|исключил\w*|не подтвердил\w*|не состоится|"
     r"избежал\w* (?:\w+ ){0,2}(?:травм\w*|дисквалификаци\w*)|не получил\w* (?:травм\w*|повреждени\w*)|"
-    r"не планиру\w*|не собира\w*|не будет|не стал\w*|не вернул\w*|не восстановил\w*|не перейд[её]т|не перешел|не купит|не подписал\w*|не увол\w*|не уйд[её]т)\b", re.I,
+    r"не планиру\w*|не собира\w*|не будет|не стал\w*|не вернул\w*|не восстановил\w*|не перейд[её]т|не переш(?:ел|ла)|не выбыл[аи]?|не травмирован[аы]?|не пропустит|нет травмы|не арендовал[аи]?|не купит|не подписал\w*|не увол\w*|не уйд[её]т)\b", re.I,
 )
-_RETURN = re.compile(r"восстановил(?:ся|ась|ись)\b|вернул\w* (?:в (?:строй|общую группу|состав)|к тренировкам|на поле|из аренды)|снова трениру\w*", re.I)
+_RETURN = re.compile(r"восстановил(?:ся|ась|ись)\b|вернул\w* (?:в (?:строй|общую группу|состав)|к тренировкам|на поле|из аренды|после (?:\w+ ){0,2}(?:травм|повреждени|операци))|снова трениру\w*", re.I)
 _EXTENSION = re.compile(r"продл\w* (?:\w+ ){0,2}(?:контракт|соглашение)|нов\w* контракт с (?:клубом|командой)|renew\w*|extension", re.I)
 _OFFER = re.compile(r"предложил\w*|сделал\w* предложени\w*|направил\w* предложени\w*|\bbid\b", re.I)
 
 
 def _focus(story: dict, copy: dict | None) -> str:
     return ((copy or {}).get("title") or story.get("title") or "").strip().lower().replace("ё", "е")
+
+
+def _memorial(title: str) -> bool:
+    return bool(_MEMORIAL.search(title) and not (_DENIAL.search(title) or _POSSIBLE.search(title)
+                or "слух" in title or "?" in title))
 
 
 def _uncertain_badge(text: str) -> str:
@@ -217,10 +243,21 @@ def _transfer_declined(blob: str) -> bool:
                 or re.search(r"\b(?:слух\w*|может перейти|опроверг\w*|сорвал\w*|отказал\w*)\b", blob, re.I))
 
 
+def _rescheduled(story: dict, title: str) -> str:
+    match = _SCHEDULE_CHANGE.search(title)
+    if not match or _qualification(story, title) or re.search(r"\bне (?:отмен|перенес)", title):
+        return ""
+    return "ОТМЕНА" if match[match.lastindex].startswith("отмен") else "ПЕРЕНОС"
+
+
 def badge_label(story: dict, copy: dict | None, template: str) -> str:
     """Одна точная плашка под смысл поста. Без безликой «НОВОСТЬ»."""
     title = _focus(story, copy)
     action = story.get("action") or ""
+    if _memorial(title):
+        return "ПАМЯТИ"
+    if template == "main" and (change := _rescheduled(story, title)):
+        return change
     if template in _TEMPLATE_BADGE:
         if template == "transfer" and re.search(r"аренд|\bloan\b", title):
             return "АРЕНДА"
@@ -268,11 +305,15 @@ def pick_template(story: dict, copy: dict | None) -> str:
         return "infographic"
     action = (story or {}).get("action") or ""
     title = _focus(story, copy)
+    if _memorial(title) or _rescheduled(story, title):
+        return "main"
+    if action == "result" and _INJURY_EVENT.search(title):
+        return "main" if _qualification(story, title) else "urgent"
     if action == "result" and any(word in title for word in ("трансляц", " live", "live ")) and not re.search(r"\d\s*[:\-–]\s*\d", title):
         return "fixture"
     if action == "result":
         return "result"
-    if action == "lineup":
+    if action in {"lineup", "fixture", "preview"} or (action in {"news", ""} and _FIXTURE.search(title)):
         return "fixture"
     if _RETURN.search(title) or _RETURN.search(_focus(story, None)):
         return "main"
@@ -280,9 +321,10 @@ def pick_template(story: dict, copy: dict | None) -> str:
         return "insider"
     if action == "meme":
         return "meme"
-    if action in {"transfer", "sack", "injury"} and _qualification(story, title):
+    move = action == "transfer" or (action in {"", "news"} and _MOVE_NEWS.search(title))
+    if (move or action in {"sack", "injury"}) and _qualification(story, title):
         return "main"
-    if action == "transfer":
+    if move and not _NON_PLAYER_MOVE.search(title):
         blob = _card_text(story, copy)
         if _EXTENSION.search(title) or _EXTENSION.search(_focus(story, None)):
             return "main"

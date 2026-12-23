@@ -60,7 +60,6 @@ SCHEMA = {
         "summary_ru": {"type": "STRING"},
         "facts": {"type": "ARRAY", "items": {"type": "STRING"}},
         "data_complete": {"type": "BOOLEAN"},
-        "plain_grid": {"type": "BOOLEAN"},
         "texts": {
             "type": "ARRAY",
             "items": {
@@ -73,7 +72,7 @@ SCHEMA = {
         "watermark": {"type": "STRING", "enum": ["top", "bottom", "none"]},
         "watermark_share": {"type": "NUMBER"},
     },
-    "required": ["kind", "news_in_image", "subtype", "language", "summary_ru", "facts", "texts", "numbers", "data_complete", "plain_grid", "watermark", "watermark_share"],
+    "required": ["kind", "news_in_image", "subtype", "language", "summary_ru", "facts", "texts", "numbers", "data_complete", "watermark", "watermark_share"],
 }
 BOARD_FIELDS = ["facts", "numbers", "data_complete"]
 BOARD_SCHEMA = {
@@ -156,7 +155,6 @@ def _prompt(story: dict) -> str:
 - texts: все надписи НЕ на русском и их перевод на русский. Имена и клубы — устоявшейся русской формой (Kane → Кейн, Bayern → «Бавария»). Цифры и даты не трогай. Если всё на русском — пустой массив.
 - watermark: top или bottom, если у края картинки есть полоса с логотипом или подписью чужого СМИ/канала, иначе none. watermark_share — доля высоты этой полосы (0–0.2).
 {BOARD_RULES}
-plain_grid=true только для полностью читаемой текстовой таблицы с одной первой строкой заголовков, одинаковым числом ячеек во всех строках, без портретов, значимых цветов, стрелок, символов, сносок, групп и объединённых ячеек. Иначе false.
 Если news_in_image=false — summary_ru, facts, texts и numbers оставь пустыми, data_complete=false.
 """
 

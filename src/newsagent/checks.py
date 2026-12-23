@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from newsagent.art import matches_cover
 from newsagent.branding import infographic_side
 from newsagent.card_layout import copy_key
 from newsagent.channel import load as channel_config, moment_hours, profile_version, valid_author_comment, voice as voice_config
@@ -313,9 +314,15 @@ def machine_check(run_dir: Path) -> dict:
         else:
             if size != expected:
                 _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
-            elif design.get("layout_version") and (design.get("copy_key") != copy_key(copy)
-                    or design.get("card_hash") != hashlib.sha256(design_path.read_bytes()).hexdigest()):
+            elif (design.get("layout_version") or design.get("render_mode") == "full_ai") and (
+                design.get("copy_key") != copy_key(copy)
+                or design.get("card_hash") != hashlib.sha256(design_path.read_bytes()).hexdigest()
+            ):
                 _fail(checks, "design", "версия обложки не соответствует тексту или файл заменён")
+            elif design.get("render_mode") == "full_ai" and not matches_cover(
+                design, story, copy, read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").is_file() else {}
+            ):
+                _fail(checks, "design", "изменились надписи или данные на готовой обложке")
             elif design.get("engine") == "photo" and not source_fallback:
                 _fail(checks, "design", "source photo was not redesigned")
             elif design.get("engine") == "infographic-frame":

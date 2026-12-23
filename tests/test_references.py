@@ -50,7 +50,7 @@ def test_routing_matches_prompts_in_both_families(template, badge, size, style):
         if template == "infographic":
             prompt = art.infographic_prompt({"facts": ["Север | 1"]}, "Таблица", model=spec, layout=layout)
         else:
-            prompt = art.build_prompt({}, {}, template, {}, model=spec, layout=layout, source_size=size)
+            prompt = art.build_prompt({}, {"title": "Новая арена клуба"}, template, {}, model=spec, layout=layout, source_size=size)
         assert channel.reference_look(style) in prompt
         assert "Image 1" in prompt and "Image 2" in prompt
         assert "миниатюр" not in prompt and "контент-борд" not in prompt

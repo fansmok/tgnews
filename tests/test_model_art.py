@@ -82,7 +82,7 @@ def _field(dest):
 
 @pytest.mark.parametrize("model,profile", [("ChatGPT Images", "gpt-image"), ("NanoBanan", "nano-banana"),
                                             ("nano-banana-3", "nano-banana")])
-def test_photo_versioning_and_local_reflow(tmp_path, monkeypatch, model, profile):
+def test_final_ai_card_is_never_overpainted_or_regenerated(tmp_path, monkeypatch, model, profile):
     title = "«Север» обыграл «Юг» со счётом 2:1"
     _source(tmp_path, title, "result")
     monkeypatch.setenv("KIE_MODEL", model)
@@ -91,12 +91,13 @@ def test_photo_versioning_and_local_reflow(tmp_path, monkeypatch, model, profile
 
     def render(photo, reference, prompt, dest, *, model):
         assert reference == reference_image("pace") and photo.name == "source.jpg"
-        assert title not in prompt and footer() not in prompt and "Широкий кадр" in prompt
-        assert ("Задача редактирования" in prompt) == (profile == "gpt-image")
-        assert "табло" in prompt and "нижнюю подпись" in prompt
+        assert prompt.count(title) == prompt.count(footer()) == 1 and "Широкий кадр" in prompt
+        assert ("Преврати Image 2" in prompt) == (profile == "gpt-image")
+        assert "табло" in prompt and "Рубрика: РЕЗУЛЬТАТ" in prompt
         assert art.prompt_profile(model) == profile
-        calls.append(model["id"])
+        assert dest.name == "designed.jpg"
         _field(dest)
+        calls.append(dest.read_bytes())
         return {"model": model["id"], "task_id": "one"}
 
     monkeypatch.setattr(compose_photo, "render_card", render)
@@ -104,22 +105,23 @@ def test_photo_versioning_and_local_reflow(tmp_path, monkeypatch, model, profile
     assert compose_photo.compose(tmp_path) == 0
     first = read_json(tmp_path / "design.json")
     assert first["reference_style"] == "pace"
-    assert first["prompt_profile"] == profile and first["typography"]["headline"]["accent"] == "2:1"
-    assert "detail" not in first["slots"]
+    assert first["prompt_profile"] == profile and first["render_mode"] == "full_ai"
+    assert first["headline"] == title and first["detail"] == "" and "slots" not in first
+    assert not (tmp_path / "design-base.jpg").exists()
     assert review_photo.review(tmp_path)["verdict"] == "PASS"
     assert compose_photo.compose(tmp_path) == 0
-    copy = {"title": "«Север» одержал победу над «Югом» на выезде", "paragraphs": ["Итоговый счёт игры — 2:1."]}
+    copy = {"title": title, "paragraphs": ["Победу принёс гол в конце встречи."]}
     write_json(tmp_path / "copy.json", copy)
     assert compose_photo.compose(tmp_path, refresh_only=True) == 0
-    assert compose_photo.compose(tmp_path) == 0
     updated = read_json(tmp_path / "design.json")
-    assert updated["reference_hash"] == first["reference_hash"] and updated["reference_style"] == "pace"
-    assert updated["headline"] == copy["title"] and updated["copy_key"] == copy_key(copy)
-    assert updated["typography"]["detail"]["lines"] == ["2 : 1"]
-    assert updated["slots"]["badge"][1] >= first["safe_top"]
-    assert first["card_hash"] != updated["card_hash"] and first["base_hash"] == updated["base_hash"]
-    (tmp_path / "design-base.jpg").write_bytes(b"changed")
-    write_json(tmp_path / "copy.json", {"title": title})
+    assert updated["copy_key"] == copy_key(copy) != first["copy_key"]
+    assert first["card_hash"] == updated["card_hash"]
+    write_json(tmp_path / "copy.json", {"title": "Другой заголовок"})
+    assert compose_photo.compose(tmp_path, refresh_only=True) == compose_photo.compose(tmp_path) == 1
+    assert calls == [(tmp_path / "designed.jpg").read_bytes()]
+    assert read_json(tmp_path / "design.json") == updated
+    write_json(tmp_path / "copy.json", copy)
+    (tmp_path / "designed.jpg").write_bytes(b"changed")
     assert compose_photo.compose(tmp_path) == 1 and len(calls) == 1
 
 
@@ -133,7 +135,7 @@ def _table():
 
 
 @pytest.mark.parametrize("grid", [True, False])
-def test_board_reflow_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch, grid):
+def test_full_board_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch, grid):
     title = "«Север» лидирует после пяти туров"
     _source(tmp_path, title, "news")
     data = {**_table(), "plain_grid": grid}
@@ -142,13 +144,15 @@ def test_board_reflow_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch
 
     def render(photo, reference, prompt, dest, side, model):
         assert reference == reference_image("tactics")
-        assert side == 1080 and (data["facts"][-1] in prompt) != grid
-        assert ("Все данные и оформление будут наложены отдельно" in prompt) == grid
+        assert side == 1080 and prompt.splitlines()[-len(data["facts"]):] == data["facts"]
+        assert title in prompt and footer() in prompt and "Рубрика: ТАБЛИЦА" in prompt
+        assert "наложены отдельно" not in prompt and dest.name == "designed.jpg"
         calls.append("render")
         im = Image.new("RGB", (side, side), "#0b2419")
         draw = ImageDraw.Draw(im)
         draw.polygon([(0, 0), (0, 720), (640, 0)], fill="#204939")
         im.save(dest)
+        calls.append(dest.read_bytes())
         return {"task_id": "table", "model": model["id"]}
 
     monkeypatch.setenv("KIE_API_KEY", "fake")
@@ -167,14 +171,18 @@ def test_board_reflow_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch
     assert compose_photo.compose(tmp_path) == 0
     before = read_json(tmp_path / "design.json")
     assert before["rows_ok"] and before["numbers_ok"]
-    if grid:
-        assert before["grid"]["rows"][-1] == ["Юг", "5", "1", "0", "4", "3"]
-    write_json(tmp_path / "copy.json", {"title": "После пяти игр «Север» опережает «Восток» на два очка"})
+    assert "grid" not in before and before["render_mode"] == "full_ai"
+    write_json(tmp_path / "copy.json", {"title": title, "paragraphs": ["У «Севера» 13 очков."]})
     assert compose_photo.compose(tmp_path, refresh_only=True) == 0
     after = read_json(tmp_path / "design.json")
-    assert after["data_hash"] == before["data_hash"] and after["card_hash"] != before["card_hash"]
-    assert calls == ["source", "render", "read"]
+    assert after["rows_hash"] == before["rows_hash"] and after["card_hash"] == before["card_hash"]
     assert review_photo.review(tmp_path)["verdict"] == "PASS"
+    write_json(tmp_path / "copy.json", {"title": "Новый заголовок"})
+    assert compose_photo.compose(tmp_path, refresh_only=True) == 1
+    write_json(tmp_path / "copy.json", {"title": title})
+    write_json(tmp_path / "photo-kind.json", {**data, "board_from_source": True, "facts": data["facts"][:-1]})
+    assert compose_photo.compose(tmp_path) == 1
+    assert calls == ["source", "render", (tmp_path / "designed.jpg").read_bytes(), "read"]
 
 
 @pytest.mark.parametrize("subtype", art.BOARD_LAYOUT)
@@ -187,9 +195,9 @@ def test_both_models_receive_all_structural_data_once(subtype):
     prompts = [art.infographic_prompt(data, header, model=m, layout=layout) for m in flux.MODELS[1:]]
     assert prompts[0] != prompts[1]
     for prompt in prompts:
-        assert "20% и 88%" in prompt and art.BOARD_LAYOUT[subtype] in prompt
+        assert "78%" in prompt and art.BOARD_LAYOUT[subtype] in prompt
         assert prompt.splitlines()[-len(rows):] == rows
-        assert prompt.count(rows[-1]) == 1 and header not in prompt and footer() not in prompt
+        assert prompt.count(rows[-1]) == 1 and header in prompt and footer() in prompt
         assert "Плотная сетка" in prompt
 
 
@@ -235,12 +243,11 @@ def test_scene_fit_and_manual_prompts(template):
         manual = art.build_prompt({}, copy, template, {}, model=spec, source_size=(600, 900))
         assert footer() in manual and title in manual and "Вертикальный кадр" in manual
         prompt = art.build_prompt({}, copy, template, {}, model=spec, layout=layout, source_size=(600, 900))
-        assert art._SCENES[template] in prompt and "Вертикальный кадр" in prompt
+        assert art.PHOTO_LAYOUT[template] in prompt and "Вертикальный кадр" in prompt
         assert "Image 1" in prompt and "Image 2" in prompt
-        assert title not in prompt and footer() not in prompt
-        hero = layout["slots"]["hero"]
-        assert f"{int((hero[1] + hero[3]) * 100 / 600)}% высоты" in prompt
-        assert len(prompt) < 2000
+        assert title in prompt and footer() in prompt and manual == prompt
+        assert "Рубрика: " in prompt and "финальный файл" in prompt
+        assert len(prompt) < 2500
 
 
 def test_unconfirmed_source_not_promoted_by_copy():
@@ -253,11 +260,11 @@ def test_unconfirmed_source_not_promoted_by_copy():
 
 def test_sparse_poster_has_no_invented_face_or_social_interface():
     plan = plan_layout("quote", "ЦИТАТА", "Тренер о матче", {})
-    text = art.build_prompt({}, {}, "quote", {}, model=flux.MODELS[2], layout=plan, kind={"kind": "screenshot"})
+    text = art.build_prompt({}, {"title": "Тренер о матче"}, "quote", {}, model=flux.MODELS[2], layout=plan, kind={"kind": "screenshot"})
     assert "Убери интерфейс" in text and "Не выдумывай героя" in text
 
 
-def test_editor_reflow_precedes_machine_check(tmp_path, monkeypatch):
+def test_copy_revalidation_precedes_machine_check(tmp_path, monkeypatch):
     import pipeline
     from newsagent.checks import machine_check
 
@@ -274,7 +281,7 @@ def test_editor_reflow_precedes_machine_check(tmp_path, monkeypatch):
                         "slot-plan": {"publish_at": "2026-12-10T13:00:00+03:00"}, "memory-decision": {}}.items():
         write_json(tmp_path / f"{name}.json", value)
     assert machine_check(tmp_path)["checks"]["design"]["status"] == "PASS"
-    write_json(tmp_path / "copy.json", {"title": "Тренер продлил контракт ещё на два года"})
+    write_json(tmp_path / "copy.json", {"title": "Тренер продлил контракт", "paragraphs": ["Срок соглашения — два года."]})
     assert machine_check(tmp_path)["checks"]["design"]["status"] == "FAIL"
     old_run = pipeline.run
     calls = []
@@ -289,7 +296,9 @@ def test_editor_reflow_precedes_machine_check(tmp_path, monkeypatch):
     pipeline.summary(tmp_path, {"problems": []}, None)
     assert calls == ["compose_photo.py", "review_photo.py", "validate_post.py"]
     assert machine_check(tmp_path)["checks"]["design"]["status"] == "PASS"
-    _field(tmp_path / "designed.jpg")
+    image = tmp_path / "designed.jpg"
+    image.write_bytes(image.read_bytes() + b"changed")
+    assert review_photo.review(tmp_path)["verdict"] == "REWORK"
     assert machine_check(tmp_path)["checks"]["design"]["status"] == "FAIL"
     assert compose_photo.compose(tmp_path) == 1
 
@@ -360,3 +369,132 @@ def test_two_reference_request_order(tmp_path, monkeypatch, model, field):
     assert compose_photo.compose(tmp_path) == compose_photo.compose(tmp_path) == 0
     assert len(payloads) == 1 and payloads[0]["input"][field] == ["style", "source"]
     assert "Вертикальный кадр" in payloads[0]["input"]["prompt"]
+
+
+@pytest.mark.parametrize("action,title,scene", [
+    ("news", "«Север» подписал контракт на поставку формы", "contract"),
+    ("transfer", "«Север» подписал Артёма Волкова", "transfer"),
+    ("news", "Капитан перешёл в «Восток»", "transfer"),
+    ("news", "Капитан перешёл на новую схему", "main"),
+    ("news", "Защитница не перешла в «Восток»", "denial"),
+    ("transfer", "«Север» предложил 12 млн евро за Волкова", "offer"),
+    ("transfer", "Клуб ведёт переговоры о переходе Волкова", "talks"),
+    ("transfer", "«Восток» арендовал вратаря", "loan"),
+    ("transfer", "«Восток» опроверг переход вратаря", "denial"),
+    ("injury", "Капитан выбыл из-за травмы", "injury"),
+    ("injury", "Капитан вернулся в строй после травмы", "return"),
+    ("injury", "Капитан избежал травмы", "main"),
+    ("sack", "Тренера отправили в отставку", "sack"),
+    ("news", "Тренер возглавил «Север»", "appointment"),
+    ("news", "«Север» и «Юг» сыграют на новой арене", "fixture"),
+    ("news", "Умер бывший тренер «Севера»", "memorial"),
+    ("news", "СМИ опровергли слух о том, что тренер умер", "denial"),
+    ("news", "Решение не стало сюрпризом", "main"),
+    ("record", "Капитан побил рекорд клуба — 30 голов", "record"),
+    ("lineup", "Объявлен состав на матч", "lineup"),
+])
+def test_automatic_scene_and_badge_agree(action, title, scene):
+    story = {"title": title, "action": action}
+    plan = art.cover_plan(story, {}, {})
+    assert plan["scene"] == scene
+    for model in flux.MODELS:
+        prompt = art.build_prompt(story, {}, plan["template"], art.card_facts(story, {}), model=model)
+        assert art.PHOTO_LAYOUT[scene] in prompt and f"Рубрика: {plan['badge']}" in prompt
+        assert prompt.count(title) == prompt.count(footer()) == 1
+        if scene == "memorial":
+            assert "Чистые насыщенные цвета" not in prompt
+
+
+def test_variants_differ_across_stories_but_not_retries():
+    title = "Клуб купил защитника за 35 млн евро"
+
+    def prompts():
+        return [art.build_prompt({"url": f"https://t.me/demo/{i}"}, {"title": title}, "transfer",
+                                 {"amount": "35 млн евро"}) for i in range(30)]
+
+    variants = prompts()
+    assert variants == prompts() and len(set(variants)) == 3
+    assert all(p.count("35 млн евро") == 1 and "Выноска:" not in p for p in variants)
+
+
+def test_comparison_prompt_and_ocr_preserve_middle_header_cell():
+    rows = ["Север | Показатель | Восток", "58% | Владение | 42%", "14 | Удары | 9",
+            "6 | В створ | 3", "7 | Угловые | 4", "10 | Фолы | 12"]
+    data = {"facts": rows, "subtype": "comparison", "data_complete": True}
+    for model in flux.MODELS:
+        prompt = art.infographic_prompt(data, "Дерби в цифрах", model=model)
+        assert "6 × 3" in prompt and "средней ячейки" in prompt and prompt.splitlines()[-6:] == rows
+        assert "6 × 3" not in art.infographic_prompt({**data, "subtype": "lineup"}, "Состав", model=model)
+    assert vision.board_error(data, {**data, "facts": ["Север | | Восток", *rows[1:]]}) == "расхождение в строке 1"
+
+
+@pytest.mark.parametrize("rows", [[], ["|||"], [" | | "], ["x\n"], ["x\ry"], [None], "строка"])
+def test_missing_or_ambiguous_board_rows_rejected(rows):
+    with pytest.raises(ValueError):
+        art.infographic_prompt({"facts": rows}, "Матч")
+
+
+@pytest.mark.parametrize("text", [
+    "Зарплата — 10 млн евро.", "Рыночная стоимость — 10 млн евро.", "Заплатят около 10 млн евро.",
+    "Клуб заплатит 10 млн евро и ещё 5 млн евро.", "Цена — до 10 млн евро.",
+])
+def test_price_plaque_never_uses_a_salary_estimate_or_range(text):
+    copy = {"title": "«Север» купил защитника", "paragraphs": [text]}
+    assert not art.cover_plan({"action": "transfer"}, copy, {})["detail"]
+
+
+def test_detail_changes_block_reuse_and_reach_critic(tmp_path, monkeypatch):
+    import pipeline
+    import write_copy
+
+    title = "«Север» выиграл дерби"
+    _source(tmp_path, title, "result")
+    write_json(tmp_path / "copy.json", {"title": title, "paragraphs": ["Счёт — 2:1."]})
+    calls = []
+
+    def render(photo, reference, prompt, dest, *, model):
+        calls.append(prompt)
+        _field(dest)
+        return {"model": model["id"], "task_id": "one"}
+
+    monkeypatch.setattr(compose_photo, "render_card", render)
+    assert compose_photo.compose(tmp_path) == 0
+    write_json(tmp_path / "caption.json", {"plain": title})
+    brief = pipeline.write_critic_brief(tmp_path).read_text()
+    assert "2 : 1" in brief and "2 : 1" in write_copy.cover_note(tmp_path)
+    assert "Выноска: 2 : 1" in calls[0]
+    write_json(tmp_path / "copy.json", {"title": title, "paragraphs": ["Счёт — 3:1."]})
+    assert compose_photo.compose(tmp_path, refresh_only=True) == compose_photo.compose(tmp_path) == 1
+    assert len(calls) == 1
+
+
+def test_catalog_matches_real_prompts_without_network(monkeypatch):
+    import preview_prompts
+
+    monkeypatch.setattr(flux, "_create_task", lambda *a, **kw: pytest.fail("paid job"))
+    catalog = preview_prompts.catalog()
+    assert catalog.count("### ChatGPT Images") == catalog.count("### Nano Banana") == 17
+    assert catalog.count("Рубрика: СРАВНЕНИЕ") == 2 and catalog.count("Выноска: 12 млн евро") == 2
+    assert "Рубрика: ТРАВМА" in catalog and "Рубрика: ВОЗВРАЩЕНИЕ" in catalog
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("Капитан перешёл на новую схему", "main"),
+    ("Клуб подписал соглашение со спонсором", "main"),
+    ("Клуб арендовал стадион на месяц", "main"),
+    ("Форвард перешёл в ЦСКА", "transfer"),
+    ("Голкипер вернулся после травмы", "return"),
+    ("Капитан вернулся после тяжёлой травмы", "return"),
+    ("Игрок не выбыл из-за травмы", "main"),
+    ("Защитник получил травму в матче 2:0", "injury"),
+    ("Матч отменён из-за ливня", "schedule"),
+    ("Встречу перенесли на пятницу", "schedule"),
+    ("Игру не отменили", "main"),
+    ("Клуб опроверг слух о том, что матч отменён", "denial"),
+])
+def test_scene_after_feed_classification(title, expected):
+    from newsagent.lexicon import detect_action
+
+    story = {"title": title, "action": detect_action(title)}
+    plan = art.cover_plan(story, {"title": title}, {})
+    assert plan["scene"] == expected

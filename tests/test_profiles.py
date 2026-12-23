@@ -158,7 +158,9 @@ def test_two_models_use_profile_colours_and_subject(select):
     cfg = select("hockey")
     for model in ({"id": "gpt-image"}, {"id": "nano-banana"}):
         for board in (True, False):
-            prompt = "\n".join(art._inputs(model, board))
+            prompt = (art.infographic_prompt({"facts": ["Север | 2"]}, "Таблица", model=model)
+                      if board else art.build_prompt({}, {"title": "Новый капитан"}, "main", {}, model=model))
+            assert cfg["visual"]["footer"] in prompt and "GOL88.RU" not in prompt
             assert cfg["topic"] in prompt and cfg["visual"]["accent"] in prompt
             assert "футбол" not in prompt.lower()
     assert channel.resolve_reference("tactics")[0] == "tactics"

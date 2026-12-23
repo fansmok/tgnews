@@ -8,7 +8,7 @@ from newsagent.channel import file as channel_file
 from newsagent.channel import direction, prompt_rules, topic
 from newsagent.copytext import source_for_copy
 from newsagent.runtime import read_json, write_json
-from write_copy import SITE_RULE, TELEGRAM_RULE, from_telegram, image_note
+from write_copy import SITE_RULE, TELEGRAM_RULE, cover_note, from_telegram, image_note
 from write_voice import voice_context, voice_rules
 
 
@@ -76,7 +76,7 @@ def prepare_fallback(folder: Path) -> list[str]:
     if feedback.get("issues"):
         lines.append("Замечания к прошлой версии — " + " / ".join(feedback["issues"]))
     if "copy.json" in missing:
-        lines += [image_note(story, _artifact(folder / "photo-kind.json")), "Источник", _source(story)]
+        lines += [cover_note(folder), image_note(story, _artifact(folder / "photo-kind.json")), "Источник", _source(story)]
     else:
         text = {key: copy.get(key) for key in ("title", "paragraphs", "quote") if copy.get(key)}
         lines += ["Готовый текст", json.dumps(text, ensure_ascii=False)]

@@ -35,9 +35,10 @@ def test_prompt_tracks_layout_and_keeps_last_cell(subtype):
                  numbers=list(map(str, range(130))), texts=[{"src": "Milan", "ru": "Милан"}])
     prompt = infographic_prompt(kind, "Матчи Серии А")
     assert BOARD_LAYOUT[subtype] in prompt
-    assert "строка 23" in prompt and "128, 129" in prompt
-    assert "Milan → Милан" in prompt
-    assert f"«{vision.label_for(kind)}»" in prompt
+    assert prompt.splitlines()[-24:] == kind["facts"]
+    # Единственный источник печатных данных — строки OCR, без второго списка цифр или словаря.
+    assert "128, 129" not in prompt and "Milan → Милан" not in prompt
+    assert f"Рубрика: {vision.label_for(kind)}" in prompt
     assert "GOL88.RU" in prompt and "#D4BA5B" in prompt
     assert "строка 23" in write_copy.image_note({}, kind)
 

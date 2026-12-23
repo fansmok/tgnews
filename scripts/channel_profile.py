@@ -100,9 +100,11 @@ def describe(args: argparse.Namespace) -> None:
         print("Фильтр", "пропустил" if verdict["keep"] else "отклонил — " + verdict["drop_reason"], "· Ранг", verdict["tier"])
     if args.preview:
         from preview_references import preview
+        from preview_prompts import save_prompts
         path = ROOT / "tmp" / f"{name}-preview.jpg"
         preview(path)
-        print("Пример вёрстки", path.relative_to(ROOT))
+        print("Локальная проба палитры", path.relative_to(ROOT))
+        print("Задания для генерации обложек", save_prompts().relative_to(ROOT))
 
 
 def main() -> int:
@@ -117,7 +119,7 @@ def main() -> int:
     source.add_argument("--brief", action="store_true", help="Создать по тексту из stdin через Gemini")
     parser.add_argument("--automation", action="store_true", help="Собрать инструкции и шаблоны для Cursor")
     parser.add_argument("--text", help="Проверить заголовок на отбор по теме")
-    parser.add_argument("--preview", action="store_true", help="Собрать четыре примера карточек в tmp/")
+    parser.add_argument("--preview", action="store_true", help="Показать палитру и задания для ChatGPT Images и Nano Banana без API")
     parser.add_argument("--sync-editor", action="store_true", help="Обновить встроенные примеры HTML")
     args = parser.parse_args()
     try:

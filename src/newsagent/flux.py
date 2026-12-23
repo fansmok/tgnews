@@ -354,7 +354,7 @@ def _render_once(
         raise ValueError("Kie job belongs to another photo")
     state = {**meta, "input_key": job.get("input_key") or key, "source_hash": source_hash}
     task_id = str(job.get("task_id") or "")
-    # У двух референсов макет определяется заданием. Нельзя наложить новую сетку на старую генерацию.
+    # При смене текста, стиля или данных уже оплаченное изображение нельзя использовать с новым заданием.
     if reference is not None and job and job.get("input_key") != key:
         raise ValueError("Kie task was created with different layout or data")
     if task_id and job.get("status") == "success" and dest.is_file():

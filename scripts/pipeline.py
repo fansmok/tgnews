@@ -383,7 +383,7 @@ def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
     problems = (copy or {}).get("problems", []) + (design or {}).get("problems", [])
     if design is None and not problems and (run_dir / "design.json").is_file() and (run_dir / "copy.json").is_file():
         card = read_json(run_dir / "design.json")
-        if card.get("layout_version") and card.get("copy_key") != copy_key(read_json(run_dir / "copy.json")):
+        if (card.get("render_mode") == "full_ai" or card.get("layout_version")) and card.get("copy_key") != copy_key(read_json(run_dir / "copy.json")):
             for script, flags in (("compose_photo.py", ["--refresh-text"]), ("review_photo.py", [])):
                 code, out = run(script, "--run-dir", str(run_dir), *flags)
                 if code:
@@ -481,9 +481,14 @@ def write_critic_brief(run_dir: Path) -> Path:
     elif design.get("source_file"):
         lines.append(f"Оригинал для сверки: `{root / design['source_file']}`")
         lines.append(f"Бейдж «{design.get('badge')}», заголовок «{design.get('headline')}».")
-        if design.get("layout_version"):
+        if design.get("render_mode") == "full_ai":
+            if design.get("detail"):
+                lines.append("Выноска дословно — " + design["detail"])
+            lines.append("Сверь каждую букву и цифру на изображении. Все заданные надписи по одному разу, без добавлений. "
+                         "Проверь рамку, статус события, лицо и читаемость в превью. Брак — «ошибка на обложке».")
+        elif design.get("layout_version"):
             lines.append("Сверь статус события, одну рубрику и подпись. Проверь края рамки, лица, жесты и последнюю строку.")
-    if story.get("visual") == "infographic":
+    if story.get("visual") == "infographic" or design.get("template") == "infographic":
         lines.append(f"Инфографика {kind.get('subtype') or ''}. Сверь все строки.")
     row_numbers = re.findall(r"\d+", " ".join(map(str, facts)))
     if numbers and row_numbers != re.findall(r"\d+", " ".join(map(str, numbers))):

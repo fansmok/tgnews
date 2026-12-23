@@ -17,26 +17,16 @@ def test_prompt_uses_light_reference_and_centers_the_news_photo():
         "quote",
         {"quote": "Я хочу играть", "attribution": "Винисиус", "score": "", "amount": "", "stat_value": ""},
     )
-    assert text.startswith("Image 1 — референс канала")
-    assert "только палитру и свет" in text and "Не переноси объекты" in text
-    assert "Image 2 — фото события" in text
-    assert "апскейл" in text.lower()
-    assert "фигуру с этого фото" in text
-    assert "инфографика" in text
-    assert "водяной знак" in text
-    assert "шаблон «Цитата»" in text
-    assert "по-русски" in text
-    assert "Картинка строго без логотипов" in text
-    assert "В верхней шапке не пиши GOL88.RU" in text
-    assert "GOL88.RU" in text
-    assert "#D4BA5B" in text
-    assert "плашку-капсулу" in text
-    assert "#0B5D28" in text
-    assert "контровой свет" in text
-    assert "Не пиши просмотры, дату и время" in text
-    assert "«Я хочу играть»" in text
-    assert "Бейдж строго один и только с текстом «ЦИТАТА»" in text
-    assert "Это не трансферная карточка" in text
+    assert "Image 1 — референс" in text and "Сюжет только из Image 2" in text
+    assert "всю типографику" in text or "отрисуй все надписи" in text
+    assert "водяной знак" in text and "Без новых логотипов" in text
+    assert "Сохрани реальные лица" in text
+    assert "английский" not in text and "English title" not in text
+    assert "Заголовок: Винисиус думает об уходе" in text
+    assert text.count("GOL88.RU") == 1
+    assert "#D4BA5B" in text and "#0B5D28" in text
+    assert "Выноска: «Я хочу играть» — Винисиус" in text
+    assert "Рубрика: ЦИТАТА" in text and "Рубрика: ТРАНСФЕР" not in text
 
 
 def test_prompt_picks_result_transfer_or_plain_photo():
@@ -48,23 +38,21 @@ def test_prompt_picks_result_transfer_or_plain_photo():
         "main",
         {"quote": "", "score": "", "amount": ""},
     )
-    assert "результат матча" in result
+    assert "результат матча" in result.lower()
     assert "2 : 1" in result
     assert "трансфер" in transfer.lower()
     assert "45 млн евро" in transfer
-    assert "премиальный фото-постер" in plain
-    assert "не придумывай" in plain
-    assert "Бейдж строго один и только с текстом «КОНТРАКТ»" in plain
-    assert "«НОВОСТЬ»" in plain  # в списке запрещённых
-    assert "Это не трансферная карточка" in plain
+    assert "Рубрика: КОНТРАКТ" in plain
+    assert "Выноска:" not in plain
+    assert "Рубрика: НОВОСТЬ" not in plain and "Рубрика: ТРАНСФЕР" not in plain
     urgent = build_prompt(
         {"action": "sack", "title": "Тренер уволен"},
         {"title": "Тренер уволен"},
         "urgent",
         {"quote": "", "score": "", "amount": ""},
     )
-    assert "Бейдж строго один и только с текстом «ОТСТАВКА»" in urgent
-    assert "Это не трансферная карточка" in urgent
+    assert "Рубрика: ОТСТАВКА" in urgent
+    assert "Рубрика: ТРАНСФЕР" not in urgent
 
 
 def test_card_models_request_1k_and_the_right_image_field():
@@ -227,9 +215,9 @@ def test_infographic_prompt_keeps_every_fact():
         {"facts": ["Реал 4, Арсенал 2"], "numbers": ["4", "2"], "summary_ru": "таблица Лиги чемпионов"},
         "Таблица Лиги чемпионов",
     )
-    assert "не вставляй исходник как есть" in text
+    assert "Не вставляй скриншот" in text
     assert "Реал 4, Арсенал 2" in text
-    assert "Числа, которые обязаны остаться все и без замен: 4, 2" in text
+    assert text.count("Реал 4, Арсенал 2") == 1 and "не сортируй" in text
     assert "Таблица Лиги чемпионов" in text
 
 

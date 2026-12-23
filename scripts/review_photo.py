@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
@@ -28,6 +29,11 @@ def review(run_dir: Path) -> dict:
     width, height = image.size
     if (width, height) != (design.get("width"), design.get("height")):
         issues.append("file size does not match design.json")
+    if design.get("render_mode") == "full_ai":
+        if design.get("card_hash") != hashlib.sha256((run_dir / design["file"]).read_bytes()).hexdigest():
+            issues.append("изменился файл готовой обложки")
+        if not all(design.get(key) for key in ("headline", "badge", "footer", "copy_key", "scene")):
+            issues.append("неполное задание для сверки надписей")
     slots = design.get("slots") or {}
     if not isinstance(slots, dict) or any(
         not isinstance(box, list) or len(box) != 4 or not all(isinstance(n, int) for n in box)
