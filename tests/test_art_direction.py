@@ -1,3 +1,4 @@
+import base64
 import io
 import sys
 from pathlib import Path
@@ -76,6 +77,10 @@ def test_reading_order_names_units_and_completeness():
     ]:
         assert vision.board_error(board(), bad)
     assert not vision.board_error(board(facts=["Семён | −2,5"]), board(facts=["Семен| -2.5"]))
+    assert not vision.board_error(board(facts=["Семён | −2,5"], numbers=["−2,5"]),
+                                  board(facts=["Семен| -2.5"], numbers=["-2.5"]))
+    assert vision.board_error(board(facts=["Иванов | −2,5"], numbers=["−2,5"]),
+                              board(facts=["Иванов | +2,5"], numbers=["+2,5"]))
     assert vision.board_error(board(facts=[], numbers=[]), board(facts=[], numbers=[]))
     assert not vision.board_error(board(facts=["Кейн"], numbers=[]), board(facts=["Кейн"], numbers=[]))
 
@@ -107,26 +112,43 @@ def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkey
     assert inspect_photo.main() == 0 and len(calls) == 2
 
 
-def test_compose_verifies_board_crop_not_full_card(tmp_path, monkeypatch):
+def _final_board(**changes):
+    return {**board(), "badge": "ТАБЛИЦА", "headline": "У «Милана» 47 очков", "footer": "GOL88.RU", **changes}
+
+
+@pytest.mark.parametrize("changes", [{}, {"headline": "У «Милана» 48 очков"}, {"badge": "ИТОГИ"},
+                                     {"footer": "GOL8.RU"}, {"footer": ""}, {"numbers": ["47", "42", "88"]}])
+def test_full_card_ocr_separates_editorial_text_without_assuming_a_crop(tmp_path, monkeypatch, changes):
     _source(tmp_path)
     monkeypatch.setenv("KIE_API_KEY", "fake")
-    crops = []
+    calls = []
 
-    def read_board(path, *, source=False, crop=None):
-        if not source:
-            crops.append(crop)
-        return board()
+    def generate(prompt, schema, **kwargs):
+        calls.append(schema)
+        assert "GOL88.RU" not in prompt and "Милана" not in prompt
+        if schema == vision.BOARD_SCHEMA:
+            return board(), "test"
+        assert {"badge", "headline", "footer"} <= set(schema["required"])
+        raw = base64.b64decode(kwargs["images"][0]["inline_data"]["data"])
+        assert raw == (tmp_path / "designed.jpg").read_bytes()
+        return _final_board(**changes), "test"
 
     def render(photo, reference, prompt, dest, side, model):
         with Image.open(photo) as image:
             image.resize((side, side)).save(dest)
         return {"model": "test", "task_id": "id"}
 
+    monkeypatch.setattr(vision, "generate_json", generate)
     monkeypatch.setattr(compose_photo, "render_infographic", render)
-    monkeypatch.setattr(compose_photo, "read_board", read_board)
-    monkeypatch.setattr(sys, "argv", ["compose", "--run-dir", str(tmp_path)])
-    assert compose_photo.main() == 0
-    assert crops == [tuple(read_json(tmp_path / "design.json")["slots"]["board"])]
+    assert compose_photo.compose(tmp_path) == compose_photo.compose(tmp_path) == int(bool(changes))
+    assert calls == [vision.BOARD_SCHEMA, vision.COVER_SCHEMA]
+    design = read_json(tmp_path / "design.json")
+    assert "slots" not in design
+    assert (tmp_path / "designed.jpg").exists() == (not changes)
+    if changes:
+        assert "не совп" in design["flux_error"]
+    else:
+        assert design["rows_ok"] and design["numbers_after"] == ["47", "42"]
 
 
 def test_compose_always_reads_source_board_after_inspect(tmp_path, monkeypatch):
@@ -135,11 +157,11 @@ def test_compose_always_reads_source_board_after_inspect(tmp_path, monkeypatch):
     monkeypatch.setenv("KIE_API_KEY", "fake")
     source_reads = []
 
-    def read_board(path, *, source=False, crop=None):
+    def read_board(path, *, source=False):
         if source:
             source_reads.append(1)
             return board()
-        return board()
+        return _final_board()
 
     def render(photo, reference, prompt, dest, side, model):
         with Image.open(photo) as image:
@@ -170,14 +192,14 @@ def test_card_verification_fallback_and_reuse(tmp_path, monkeypatch, case):
             image.resize((side, side)).save(dest)
         return {"model": "test", "task_id": "id"}
 
-    def verify(path, *, source=False, crop=None):
+    def verify(path, *, source=False):
         if case == "no_ocr" and not source:
             raise gemini.GeminiUnavailable("offline")
         if case == "unreadable" and source:
             return board(data_complete=False)
         if case == "swapped" and not source:
             return board(facts=["Клуб | Очки", "Рома | 47", "Милан | 42"])
-        return board()
+        return board() if source else _final_board()
 
     monkeypatch.setattr(compose_photo, "render_infographic", render)
     monkeypatch.setattr(compose_photo, "read_board", verify)

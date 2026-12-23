@@ -172,8 +172,10 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
     if board:
         # Если Kie уже ответила, ошибка сверки никогда не разрешает исходник.
         try:
-            after = read_board(out, crop=tuple(layout["slots"]["board"]))
-            error = board_error(kind, after)
+            # Модель выбирает расположение сама. Читаем весь квадрат, отделяя
+            # редакционные надписи от области данных в том же запросе Vision.
+            after = read_board(out)
+            error = board_error(kind, after, cover=plan)
             meta.update(numbers_after=after["numbers"], rows_ok=not error, rows=len(kind["facts"]))
         except Exception as exc:
             return fail(f"не удалось проверить данные: {_error(exc)}")

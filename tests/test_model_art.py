@@ -157,15 +157,14 @@ def test_full_board_verifies_all_rows_and_preserves_data(tmp_path, monkeypatch, 
 
     monkeypatch.setenv("KIE_API_KEY", "fake")
 
-    def verify(path, *, source=False, crop=None):
+    def verify(path, *, source=False):
         if source:
             assert path.name == "source.jpg"
             calls.append("source")
             return data
         assert path.name == "designed.jpg"
-        assert crop is not None
         calls.append("read")
-        return data
+        return {**data, "badge": "ТАБЛИЦА", "headline": title, "footer": footer()}
 
     monkeypatch.setattr(compose_photo, "read_board", verify)
     monkeypatch.setattr(compose_photo, "render_infographic", render)
