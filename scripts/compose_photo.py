@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.art import card_facts, cover_plan, matches_cover, prompt_profile, reference_style  # noqa: E402
-from newsagent.card_layout import copy_key  # noqa: E402
+from newsagent.card_layout import copy_key, plan_layout  # noqa: E402
 from newsagent.branding import badge_label, infographic_side, pick_template  # noqa: E402
 from newsagent.channel import resolve_reference  # noqa: E402
 from newsagent.flux import (  # noqa: E402
@@ -139,12 +139,16 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
         meta["unavailable_reference"] = preferred
     try:
         plan = cover_plan(story, copy, kind)
+        facts = card_facts(story, copy)
         # В запросе нет координат под будущие надписи. Композицию выбирает сама модель.
         layout = {"reference_style": style}
         if board:
+            # Фиксированный слот board нужен только для OCR-сверки готовой инфографики.
+            layout = plan_layout(template, plan["badge"], plan["headline"], facts)
+            layout["reference_style"] = style
             prompt = infographic_prompt(kind, plan["headline"], model=spec, layout=layout)
         else:
-            prompt = build_prompt(story, copy, template, card_facts(story, copy), model=spec,
+            prompt = build_prompt(story, copy, template, facts, model=spec,
                                   layout=layout, kind=kind, source_size=source_size)
     except (ValueError, OSError) as exc:
         return fail(_error(exc))
@@ -171,6 +175,7 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
     meta.update(plan, render_mode="full_ai", copy_key=copy_key(copy), card_hash=_hash(out))
     if board:
         # Если Kie уже ответила, ошибка сверки никогда не разрешает исходник.
+        meta["slots"] = layout["slots"]
         try:
             after = read_board(out, crop=tuple(layout["slots"]["board"]))
             error = board_error(kind, after)

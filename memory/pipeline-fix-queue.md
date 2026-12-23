@@ -1870,3 +1870,57 @@ category: other
 ### Fixer resolution
 - fixed
 - сверка designed.jpg читает только слот board, без бейджа и заголовка канала на полном кадре
+
+## INC-20261223-1842-fn-design-other-0422766523
+status: fixed
+run_date: 2026-12-23
+role: fn-design
+run_id: R-20261223-2030-ad_
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED не удалось проверить данные: 'slots'
+
+### How the agent recovered this run
+- инфографика с построчной сверкой
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- crop OCR инфографики снова берёт `layout["slots"]["board"]` из `plan_layout`, слоты пишутся в design.json.
+
+## INC-20261223-1846-fn-design-other-40be1e8048
+status: fixed
+run_date: 2026-12-23
+role: fn-design
+run_id: R-20261223-2100-ad_
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED не удалось проверить данные: 'slots'
+
+### How the agent recovered this run
+- инфографика с построчной сверкой
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- crop OCR инфографики снова берёт `layout["slots"]["board"]` из `plan_layout`, слоты пишутся в design.json.
