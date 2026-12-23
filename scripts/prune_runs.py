@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.outbox import queued_runs  # noqa: E402
-from newsagent.runtime import now_msk, parse_iso, read_json, repo_root  # noqa: E402
+from newsagent.runtime import memory_dir, now_msk, parse_iso, read_json, repo_root  # noqa: E402
 
 
 def main() -> int:
@@ -20,7 +20,7 @@ def main() -> int:
     parser.add_argument("--days", type=int, default=2)
     parser.add_argument("--keep", type=int, default=5)
     args = parser.parse_args()
-    runs = repo_root() / "memory" / "runs"
+    runs = memory_dir(repo_root()) / "runs"
     rows: list[tuple[Path, object]] = []
     for folder in runs.iterdir():
         context = folder / "context.json"
@@ -36,7 +36,7 @@ def main() -> int:
     waiting = queued_runs()
     protected |= {folder for folder, _started in rows if folder.name in waiting}
     cutoff = now_msk() - timedelta(days=max(1, args.days))
-    batches = repo_root() / "memory" / "batches"
+    batches = memory_dir(repo_root()) / "batches"
     for plan in batches.glob("*.json"):
         if plan.stat().st_mtime < cutoff.timestamp():
             plan.unlink(missing_ok=True)

@@ -22,13 +22,13 @@ from newsagent.memory import (
     set_slot_status,
 )
 from newsagent.replan import replan_pending
-from newsagent.runtime import file_lock, iso, now_msk, parse_iso, read_json, repo_root, write_json
+from newsagent.runtime import channel_env, memory_dir, file_lock, iso, now_msk, parse_iso, read_json, repo_root, write_json
 from newsagent.schedule import SCHEDULE_BUFFER, in_blackout, overwrite_minutes
 from newsagent.sender import reschedule_user, safe_error, send_bot, user_ready
 
 
 def state_path() -> Path:
-    return repo_root() / "memory" / "ads-state.json"
+    return memory_dir(repo_root()) / "ads-state.json"
 
 
 def _stored(item: dict, *, keep_source: bool = False) -> dict:
@@ -52,7 +52,7 @@ def read_state() -> dict:
 
 
 def current_ads() -> tuple[list[dict], str]:
-    channel = os.environ.get("ADS_CHANNEL", "").strip()
+    channel = channel_env("ADS_CHANNEL")
     if not channel:
         raise RuntimeError("ADS_CHANNEL is missing")
     messages, reader = load_messages(channel)
@@ -63,7 +63,7 @@ def adopt_channel(now: datetime | None = None) -> dict:
     """Отложка и сегодняшняя лента канала новостей → слоты news.db. Без Telethon — пропуск."""
     from newsagent.telegram_user import channel_posts
 
-    chat = os.environ.get("NEWS_CHANNEL_ID", "").strip()
+    chat = channel_env("NEWS_CHANNEL_ID")
     if not chat or not user_ready():
         return {"status": "skipped", "why": "нет Telethon-сессии или NEWS_CHANNEL_ID"}
     now = now or now_msk()
@@ -72,12 +72,12 @@ def adopt_channel(now: datetime | None = None) -> dict:
     sent = [
         post["date"] for post in posts if not post["scheduled"] and post["date"].astimezone(now.tzinfo).date() == now.date()
     ]
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     return {"status": "ok", **adopt_channel_slots(conn, scheduled, sent, now)}
 
 
 def _run_dir(run_id: str) -> Path:
-    return repo_root() / "memory" / "runs" / run_id
+    return memory_dir(repo_root()) / "runs" / run_id
 
 
 def _note_move(run_id: str, old: datetime, new: datetime, reason: str) -> None:
@@ -130,6 +130,8 @@ def mover(conn, chat: str):
             if not outbox.reschedule(old, new):
                 return False, "в очереди бота нет такого поста"
         elif row["status"] == "scheduled":
+            if not chat:
+                return False, "не указан адрес канала для переноса"
             if os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes":
                 return False, "dry_run: отложка в Telegram не изменена"
             if not row.get("message_id"):
@@ -169,7 +171,7 @@ def mover(conn, chat: str):
 
 def sync(items: list[dict], *, reader: str = "", now: datetime | None = None, force: bool = False) -> dict:
     """Запоминает расписание рекламы; если оно изменилось — переставляет посты, которые уже ждут выхода."""
-    with file_lock(repo_root() / "memory" / "replan.lock"):
+    with file_lock(memory_dir(repo_root()) / "replan.lock"):
         return _sync(items, reader, now or now_msk(), force)
 
 
@@ -195,8 +197,8 @@ def _sync(items: list[dict], reader: str, now: datetime, force: bool) -> dict:
                               "items": payload["items"], "slots": [ad["time"] for ad in payload["items"]]})
     if not (changed or force or state.get("retry_moves")):
         return {"changed": False, "moves": []}
-    conn = connect(repo_root() / "memory" / "news.db")
-    chat = os.environ.get("NEWS_CHANNEL_ID", "")
+    conn = connect(memory_dir(repo_root()) / "news.db")
+    chat = channel_env("NEWS_CHANNEL_ID")
     actions = replan_pending(pending_slots(conn, now), items, occupied_slots(conn), now, mover(conn, chat))
     log = [
         {
@@ -209,7 +211,7 @@ def _sync(items: list[dict], reader: str, now: datetime, force: bool) -> dict:
     if any(row["status"] == "failed" for row in log):
         write_json(state_path(), {**payload, "retry_moves": True})
     if log:
-        history_path = repo_root() / "memory" / "replan-log.json"
+        history_path = memory_dir(repo_root()) / "replan-log.json"
         history = read_json(history_path).get("moves", []) if history_path.exists() else []
         write_json(history_path, {"moves": (history + [{**row, "at": iso(now)} for row in log])[-100:]})
     return {"changed": changed, "moves": log}
@@ -226,7 +228,7 @@ def cached_ads(max_age: timedelta = timedelta(minutes=3)) -> list[dict] | None:
 
 def _send_entry(entry: dict) -> tuple[str, str]:
     run_dir = repo_root() / entry["run_dir"] if not Path(entry["run_dir"]).is_absolute() else Path(entry["run_dir"])
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     publish_at = parse_iso(entry["publish_at"])
     result_path = run_dir / "publish-result.json"
     previous = read_json(result_path) if result_path.exists() else {}
@@ -247,7 +249,9 @@ def _send_entry(entry: dict) -> tuple[str, str]:
             raise ValueError("пост не прошёл повторную проверку")
         if parse_iso(plan["publish_at"]) != publish_at or story["url"] != entry["url"]:
             raise ValueError("изменился сюжет или слот")
-        chat = os.environ["NEWS_CHANNEL_ID"]
+        chat = channel_env("NEWS_CHANNEL_ID")
+        if not chat:
+            raise ValueError("не указан адрес канала для отправки")
         now = now_msk()
         ads = read_state().get("items") or []
         if not timedelta() <= now - publish_at <= SCHEDULE_BUFFER or in_blackout(now, ads) or in_blackout(publish_at, ads):
@@ -304,7 +308,7 @@ def flush_outbox(lead_seconds: float = 0) -> list[dict]:
     results = outbox.dispatch(now_msk, _send_entry, lead_seconds=lead_seconds, blocked=_blocked)
     for item in results:
         if item["status"] == "missed":
-            conn = connect(repo_root() / "memory" / "news.db")
+            conn = connect(memory_dir(repo_root()) / "news.db")
             run_dir = repo_root() / item["run_dir"]
             run_id = run_dir.name
             previous = run_dir / "publish-result.json"

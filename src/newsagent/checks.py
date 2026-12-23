@@ -10,7 +10,7 @@ from PIL import Image
 
 from newsagent.branding import infographic_side
 from newsagent.card_layout import copy_key
-from newsagent.channel import moment_hours
+from newsagent.channel import load as channel_config, moment_hours, profile_version, valid_author_comment, voice as voice_config
 from newsagent.caption import contains_ad, looks_like_audience_poll, longest_common_run, mostly_cyrillic, render_post
 from newsagent.copytext import (
     invented_persons,
@@ -24,8 +24,8 @@ from newsagent.copytext import (
 )
 from newsagent.emoji_sync import ALLOWED_PACKS
 from newsagent.reactions import has_foreign_emoji, mismatched_reaction
-from newsagent.lexicon import is_roundup, load_lexicon
-from newsagent.runtime import now_msk, parse_iso, read_json
+from newsagent.lexicon import is_roundup, load_lexicon, scope_issue
+from newsagent.runtime import now_msk, parse_iso, profile_id, read_json
 from newsagent.tg_sources import stale_reason
 
 GENERIC_TAGS = {
@@ -59,9 +59,17 @@ def _ok(checks: dict, key: str, detail: str = "ok") -> None:
     checks[key] = {"status": "PASS", "detail": detail}
 
 
+def run_matches_profile(run_dir: Path) -> bool:
+    context = run_dir / "context.json"
+    actual = read_json(context).get("profile", "football") if context.is_file() else "football"
+    return actual == profile_id()
+
+
 def review_fingerprint(run_dir: Path) -> str:
     """Вердикт относится к конкретным исходнику, тексту и картинке. Время сверяется отдельно."""
-    digest = hashlib.sha256()
+    if not run_matches_profile(run_dir):
+        raise ValueError("Профиль выпуска отличается от активного")
+    digest = hashlib.sha256(profile_version().encode())
     design = read_json(run_dir / "design.json")
     for name in ("story.json", "caption.json", "design.json", design["file"], "copy.json", "emoji.json", "voice.json"):
         digest.update(hashlib.sha256((run_dir / name).read_bytes()).digest())
@@ -144,6 +152,9 @@ def machine_check(run_dir: Path) -> dict:
     if any(item["status"] == "FAIL" for item in checks.values()):
         return {"status": "FAIL", "checks": checks}
 
+    if not run_matches_profile(run_dir):
+        _fail(checks, "profile", "выпуск принадлежит другому каналу")
+        return {"status": "FAIL", "checks": checks}
     story = read_json(run_dir / "story.json")
     copy = read_json(run_dir / "copy.json")
     emoji = read_json(run_dir / "emoji.json")
@@ -187,6 +198,10 @@ def machine_check(run_dir: Path) -> dict:
     original = story.get("post_text") if telegram else copy.get("source_text")
     source_text = "\n".join(part for part in (story.get("title"), story.get("summary"), original, *facts) if part)
     rewritten = " ".join([title, *paragraphs, quote_body, quote_author])
+    if profile_id() != "football":
+        scope = scope_issue(" ".join(str(story.get(k) or "") for k in ("title", "summary", "post_text")))
+        if scope:
+            _fail(checks, "scope", scope)
     if telegram:
         extra = _figures(rewritten + "\n" + (voice.get("comment") or "")) - _figures(source_text)
         if extra:
@@ -226,7 +241,12 @@ def machine_check(run_dir: Path) -> dict:
         _ok(checks, "plagiarism", f"run {run}")
     comment = (voice.get("comment") or "").strip()
     comment_people = invented_persons(comment, f"{rewritten}\n{source_text}") if comment else []
-    if comment and has_foreign_emoji(comment):
+    mode = voice_config().get("mode", "fan")
+    if comment and mode == "off":
+        _fail(checks, "comment", "комментарии выключены для этого канала")
+    elif comment and mode == "author" and (voice.get("reason") != "author" or not valid_author_comment(comment)):
+        _fail(checks, "comment", "нужна короткая авторская оценка без подписи, реакций и опроса")
+    elif comment and has_foreign_emoji(comment):
         _fail(checks, "comment", "emoji outside the reaction list")
     elif comment and mismatched_reaction(comment):
         _fail(checks, "comment", f"смеющийся знак под согласием: {mismatched_reaction(comment)}")
@@ -352,7 +372,11 @@ def machine_check(run_dir: Path) -> dict:
                 _ok(checks, check_name)
 
     catalog_path = Path(__file__).resolve().parents[2] / "shared" / "emoji-catalog.json"
-    catalog = read_json(catalog_path) if catalog_path.exists() else {"items": []}
+    crests = channel_config().get("crests", True)
+    if not crests and (len(title_emojis) != 1 or title_emojis[0].get("fallback") != channel_config()["icon"]
+                        or title_emojis[0].get("set_name") != "unicode_fallback" or any(emoji.get("paragraph_emoji") or [])):
+        _fail(checks, "emoji", "нужен знак из профиля канала")
+    catalog = read_json(catalog_path) if crests and catalog_path.exists() else {"items": []}
     available = set()
     for item in catalog.get("items") or []:
         available |= set(item.get("tags") or []) & club_ids

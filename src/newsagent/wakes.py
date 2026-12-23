@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-from newsagent.runtime import iso, now_msk
+from newsagent.runtime import channel_env, profile_id, iso, now_msk
 from newsagent.sender import safe_error
 
 QSTASH_PUBLISH = "https://qstash.upstash.io/v2/publish/"
@@ -33,8 +33,8 @@ def arm_wakes(moments: list[datetime]) -> dict:
     planned = [iso(item) for item in future]
     if not future:
         return {"scheduler": "none", "wakes": []}
-    webhook = os.environ.get("CURSOR_AUTOMATION_WEBHOOK_URL", "").strip()
-    hook_token = os.environ.get("CURSOR_AUTOMATION_WEBHOOK_TOKEN", "").strip()
+    webhook = channel_env("CURSOR_AUTOMATION_WEBHOOK_URL")
+    hook_token = channel_env("CURSOR_AUTOMATION_WEBHOOK_TOKEN")
     qstash = os.environ.get("QSTASH_TOKEN", "").strip()
     if not webhook or not hook_token or not qstash:
         return {
@@ -91,6 +91,8 @@ def _body_stamp(body: object) -> str:
         payload = json.loads(raw)
         if not isinstance(payload, dict) or payload.get("source", "wake") != "wake":
             return ""
+        if payload.get("profile", "football") != profile_id():
+            return ""
         moment = datetime.fromisoformat(str(payload.get("prepare_at") or ""))
         if moment.tzinfo is None:
             return ""
@@ -121,7 +123,7 @@ def _log_rows(qstash: str) -> list[dict]:
 def _pending_stamps(qstash: str) -> set[str]:
     """Минуты, на которые сообщение ещё не доставлено и не отменено."""
     latest: dict[str, dict] = {}
-    webhook = os.environ.get("CURSOR_AUTOMATION_WEBHOOK_URL", "").strip()
+    webhook = channel_env("CURSOR_AUTOMATION_WEBHOOK_URL")
     for row in _log_rows(qstash):
         if webhook and row.get("destination") and row["destination"] != webhook:
             continue
@@ -152,8 +154,10 @@ def _pending_stamps(qstash: str) -> set[str]:
 
 def _publish(qstash: str, webhook: str, hook_token: str, moment: datetime) -> None:
     stamp = moment.astimezone(now_msk().tzinfo).strftime("%Y%m%dT%H%M")
+    if profile_id() != "football":
+        stamp = f"{profile_id()}-{stamp}"
     body = json.dumps(
-        {"source": "wake", "prepare_at": iso(moment)},
+        {"source": "wake", "prepare_at": iso(moment), "profile": profile_id()},
         ensure_ascii=False,
     ).encode("utf-8")
     request = urllib.request.Request(
@@ -182,7 +186,7 @@ def _publish(qstash: str, webhook: str, hook_token: str, moment: datetime) -> No
 def _public_error(exc: Exception) -> str:
     text = safe_error(exc)
     for name in ("QSTASH_TOKEN", "CURSOR_AUTOMATION_WEBHOOK_TOKEN", "CURSOR_AUTOMATION_WEBHOOK_URL"):
-        secret = os.environ.get(name, "")
+        secret = channel_env(name)
         if secret:
             text = text.replace(secret, "[redacted]")
     return text

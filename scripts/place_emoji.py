@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.branding import pick_template  # noqa: E402
+from newsagent.channel import load as channel_config  # noqa: E402
 from newsagent.custom_emoji import pick_custom  # noqa: E402
 from newsagent.emoji_sync import catalog_path  # noqa: E402
 from newsagent.lexicon import merge_story_clubs  # noqa: E402
@@ -36,7 +37,7 @@ def main() -> int:
         ),
     }
     template = pick_template(story, copy)
-    catalog = read_json(catalog_path())
+    catalog = read_json(catalog_path()) if channel_config().get("crests", True) else {}
     try:
         payload = pick_custom(story, copy, template, catalog)
     except LookupError as exc:

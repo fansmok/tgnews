@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.memory import connect, occupied_slots  # noqa: E402
-from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import memory_dir, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import blackout_intervals, next_publish  # noqa: E402
 
 
@@ -32,7 +32,7 @@ def main() -> int:
         return 1
     now = parse_iso(args.now) if args.now else now_msk()
     ads = ads_payload.get("items") or [parse_iso(item) for item in ads_payload.get("slots") or []]
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     plan = next_publish(now, ads, occupied_slots(conn))
     blackouts = [
         {"start": iso(start), "end": iso(end)}

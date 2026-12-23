@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
 import time
@@ -14,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.ads_watch import current_ads, flush_outbox, sync  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
-from newsagent.runtime import load_dotenv, now_msk  # noqa: E402
+from newsagent.runtime import channel_env, load_dotenv, now_msk  # noqa: E402
 
 
 def check_ads(gate_on_change: bool) -> bool:
@@ -40,10 +39,10 @@ def main() -> int:
     parser.add_argument("--once", action="store_true", help="один проход и выход")
     args = parser.parse_args()
 
-    if not os.environ.get("ADS_CHANNEL", "").strip():
+    if not channel_env("ADS_CHANNEL"):
         print("[WATCH ADS] ADS_CHANNEL is missing", file=sys.stderr)
         return 1
-    print(f"[WATCH ADS] канал {os.environ['ADS_CHANNEL']}: реклама каждые {args.ads_every}s, очередь каждые {args.interval}s", flush=True)
+    print(f"[WATCH ADS] канал {channel_env('ADS_CHANNEL')}: реклама каждые {args.ads_every}s, очередь каждые {args.interval}s", flush=True)
     last_ads = 0.0
     while True:
         if time.monotonic() - last_ads >= args.ads_every or args.once:

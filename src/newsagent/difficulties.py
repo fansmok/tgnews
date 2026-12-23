@@ -5,7 +5,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from newsagent.runtime import append_incident, file_lock, now_msk, read_json, repo_root, write_json
+from newsagent.runtime import memory_dir, append_incident, file_lock, now_msk, read_json, repo_root, write_json
 
 EXPECTED = "expected"
 ESCALATE_DAYS = 3
@@ -107,7 +107,7 @@ def _escalate_recurring(expected: list[dict], noise_path: Path | None, queue_pat
     """Штатная ситуация, повторившаяся ESCALATE_DAYS разных дней за неделю, — уже повод для фиксера."""
     if not expected:
         return []
-    path = noise_path or (repo_root() / "memory" / "expected-noise.json")
+    path = noise_path or (memory_dir(repo_root()) / "expected-noise.json")
     noise = read_json(path) if path.exists() else {}
     today = now_msk().date()
     oldest = (today - timedelta(days=ESCALATE_WINDOW - 1)).isoformat()
@@ -172,13 +172,13 @@ def collect_difficulties(
     raised = [item for item in reports if item.get("status") == "difficulty"]
     expected = [item for item in raised if item.get("category") == EXPECTED]
     difficulties = [item for item in raised if item.get("category") != EXPECTED]
-    path = noise_path or repo_root() / "memory" / "expected-noise.json"
+    path = noise_path or memory_dir(repo_root()) / "expected-noise.json"
     with file_lock(path.with_suffix(".lock")):
         for incident in _escalate_recurring(expected, path, queue_path):
             # До закрытия фиксера повторный finish не должен потерять этот инцидент.
             write_json(run_dir / "difficulties" / f"{incident['incident_id']}.json", incident)
             difficulties.append(incident)
-    queue = queue_path or repo_root() / "memory" / "pipeline-fix-queue.md"
+    queue = queue_path or memory_dir(repo_root()) / "pipeline-fix-queue.md"
     if difficulties and queue.exists():
         closed = set(re.findall(r"^## (INC-[^\n]+)\nstatus: (?:fixed|needs-human)\s*$",
                                 queue.read_text(encoding="utf-8"), flags=re.M))

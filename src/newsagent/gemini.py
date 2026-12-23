@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from newsagent.runtime import repo_root, write_json
+from newsagent.runtime import memory_dir, repo_root, write_json
 from newsagent.usage import record_request
 
 ROOT = "https://generativelanguage.googleapis.com/v1beta"
@@ -31,7 +31,7 @@ class GeminiUnavailable(RuntimeError):
 
 
 def _down_path():
-    return repo_root() / "memory" / "gemini-down.json"
+    return memory_dir(repo_root()) / "gemini-down.json"
 
 
 def _check_down() -> None:

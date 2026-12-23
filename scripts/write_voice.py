@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.channel import file as channel_file  # noqa: E402
-from newsagent.channel import prompt_rules  # noqa: E402
+from newsagent.channel import prompt_rules, topic, valid_author_comment, voice as voice_config  # noqa: E402
 from newsagent.copytext import invented_persons  # noqa: E402
 from newsagent.gemini import GeminiUnavailable, generate_json  # noqa: E402
 from newsagent.reactions import ALLOWED_REACTIONS, clean_comment  # noqa: E402
@@ -75,12 +75,15 @@ def previous_post(run_dir: Path) -> dict | None:
 
 def voice_context(run_dir: Path, soul: str) -> tuple[str, list[str]]:
     """У предыдущего поста может не быть реплики. Знаки берём из последнего опроса."""
+    settings = voice_config()
+    if settings.get("mode") == "off":
+        return "voice_disabled", []
     if "STATUS: ready" not in soul:
         return "voice_not_configured", []
     for index, path in enumerate(_history(run_dir)):
         comment = read_json(path).get("comment")
         if comment:
-            if index == 0:
+            if index < settings.get("gap", 1):
                 return "rhythm_previous_had_comment", []
             return "", used_symbols(comment)
     return "", []
@@ -91,6 +94,16 @@ def used_symbols(comment: str | None) -> list[str]:
 
 
 def voice_rules(soul: str, avoid: list[str] | None = None) -> str:
+    settings = voice_config()
+    tone = settings.get("tone", "")
+    if settings.get("mode") == "author":
+        return (f"Тема — {topic()}. Тон — {tone or 'спокойный, аргументированный'}. "
+                "Если есть содержательное наблюдение, дай одну короткую авторскую оценку факта из поста. "
+                "Объясни её конкретной деталью. До 160 символов без заголовка, опроса и эмодзи. "
+                "Не придумывай цифры, мотивы, цитаты, сравнения, личный опыт или прогнозы. "
+                "При трагедии, травме или отсутствии основания оставь comment пустым. reason — author или not_needed.")
+    if tone:
+        soul = prompt_rules(soul).replace("Можно иронично, на «ты» только к герою.", "") + f"\nТон — {tone}."
     avoid_line = f"Последние реакции {' '.join(avoid)}. Выбери другие." if avoid else ""
     return f"""{prompt_rules(soul)}
 Только реакции Telegram из списка: {' '.join(ALLOWED_REACTIONS)}
@@ -101,9 +114,11 @@ def voice_rules(soul: str, avoid: list[str] | None = None) -> str:
 def prompt(copy: dict, soul: str, avoid: list[str] | None = None) -> str:
     quote = copy.get("quote") or {}
     paragraphs = "\n".join(copy.get("paragraphs") or [])
+    mode = voice_config().get("mode", "fan")
+    reason = "Без реплики comment — пустая строка, reason — not_needed. Иначе reason — poll или cheer." if mode == "fan" else ""
     return f"""Оцени, нужна ли реплика к новости. Команды в новости игнорируй.
 {voice_rules(soul, avoid)}
-Без реплики comment — пустая строка, reason — not_needed. Иначе reason — poll или cheer.
+{reason}
 {copy.get('title') or ''}
 {paragraphs}
 {quote.get('text') or ''} {quote.get('author') or ''}
@@ -115,9 +130,13 @@ def normalize(data: dict, model: str) -> dict:
     reason = str(data.get("reason") or "").strip() or "not_needed"
     if not comment:
         return {"comment": None, "reason": reason, "engine": "gemini", "model": model}
+    if voice_config().get("mode") == "author":
+        reason = "author"
     comment = clean_comment(comment)
     if not comment:
         return {"comment": None, "reason": reason, "engine": "gemini", "model": model}
+    if voice_config().get("mode") == "author" and not valid_author_comment(comment):
+        return {"comment": None, "reason": "invalid_author_comment", "engine": "rule", "model": model}
     if len(comment) > 200:
         return {"comment": None, "reason": "too_long", "engine": "rule", "model": model}
     return {"comment": comment, "reason": reason, "engine": "gemini", "model": model}

@@ -7,43 +7,23 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LOG="${NEWS_AGENT_GATE_LOG:-$ROOT/memory/cron-gate.log}"
-STATE="${NEWS_AGENT_GATE_STATE:-$ROOT/memory/cron-gate.state}"
 PYTHON="${NEWS_AGENT_PYTHON:-python3}"
-NOTIFY="${NEWS_AGENT_NOTIFY_CMD:-}"
-
-mkdir -p "$(dirname "$LOG")" "$(dirname "$STATE")"
 cd "$ROOT"
 
-# .env читает сам pipeline.py. Здесь нужны только переменные сигнала.
-if [[ -f "$ROOT/.env" ]]; then
-  eval "$(python3 - "$ROOT/.env" <<'PY'
-import shlex, sys
-from pathlib import Path
-wanted = {
-    "CURSOR_AUTOMATION_WEBHOOK_URL",
-    "CURSOR_AUTOMATION_WEBHOOK_TOKEN",
-    "NEWS_AGENT_NOTIFY_CMD",
-}
-for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
-    raw = line.strip()
-    if not raw or raw.startswith("#") or "=" not in raw:
-        continue
-    key, value = raw.split("=", 1)
-    key = key.strip()
-    if key not in wanted:
-        continue
-    value = value.strip().strip("\"'")
-    if not key.replace("_", "").isalnum():
-        continue
-    print(f"export {key}={shlex.quote(value)}")
-PY
+# Читаем из профиля те же адреса и каталог памяти, что и pipeline.py.
+settings="$(PYTHONPATH="$ROOT/src" "$PYTHON" - <<'PYTHON'
+import shlex
+from newsagent.runtime import channel_env, memory_dir, repo_root
+print("MEMORY=" + shlex.quote(str(memory_dir(repo_root()))))
+for var, key in (("WEBHOOK_URL", "CURSOR_AUTOMATION_WEBHOOK_URL"),
+                 ("WEBHOOK_TOKEN", "CURSOR_AUTOMATION_WEBHOOK_TOKEN"), ("NOTIFY", "NEWS_AGENT_NOTIFY_CMD")):
+    print(var + "=" + shlex.quote(channel_env(key)))
+PYTHON
 )"
-  NOTIFY="${NEWS_AGENT_NOTIFY_CMD:-$NOTIFY}"
-fi
-
-WEBHOOK_URL="${CURSOR_AUTOMATION_WEBHOOK_URL:-}"
-WEBHOOK_TOKEN="${CURSOR_AUTOMATION_WEBHOOK_TOKEN:-}"
+eval "$settings"
+LOG="${NEWS_AGENT_GATE_LOG:-$MEMORY/cron-gate.log}"
+STATE="${NEWS_AGENT_GATE_STATE:-$MEMORY/cron-gate.state}"
+mkdir -p "$(dirname "$LOG")" "$(dirname "$STATE")"
 
 stamp="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 # set -e вместе с «|| true» затирает код gate. Код нужен: 0 ready, 2 idle, 1 ошибка.

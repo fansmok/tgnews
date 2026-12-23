@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import clock_status, load_dotenv, now_msk, repo_root  # noqa: E402
+from newsagent.runtime import channel_env, env_key, memory_dir, profile_id, clock_status, load_dotenv, now_msk, repo_root  # noqa: E402
 
 REQUIRED_DIRS = [
     "agents",
@@ -73,6 +73,13 @@ def main() -> int:
             print(f"ERROR dependency {name} missing")
             errors += 1
 
+    try:
+        from newsagent.channel import load
+        load()
+        print(f"OK profile {profile_id()}")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        print(f"ERROR profile {exc}")
+        return 1
     for relative in REQUIRED_DIRS:
         if (root / relative).exists():
             print(f"OK dir {relative}")
@@ -88,7 +95,8 @@ def main() -> int:
             errors += 1
 
     try:
-        with tempfile.NamedTemporaryFile(dir=root / "memory", prefix=".write-probe-") as probe:
+        memory_dir(root).mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=memory_dir(root), prefix=".write-probe-") as probe:
             probe.write(b"ok")
         print("OK memory writable")
     except OSError:
@@ -124,14 +132,14 @@ def main() -> int:
         warnings += 1
 
     for name in ENV_REQUIRED:
-        if os.environ.get(name, "").strip():
-            print(f"OK env {name} configured")
+        if channel_env(name):
+            print(f"OK env {env_key(name)} configured")
         else:
-            print(f"WARN env {name} missing")
+            print(f"WARN env {env_key(name)} missing")
             warnings += 1
     for name in ENV_OPTIONAL:
-        state = "configured" if os.environ.get(name, "").strip() else "missing"
-        print(f"OK env {name} {state}")
+        state = "configured" if channel_env(name) else "missing"
+        print(f"OK env {env_key(name)} {state}")
 
     catalog = root / "shared" / "emoji-catalog.json"
     try:
@@ -149,7 +157,7 @@ def main() -> int:
 
     try:
         from PIL import ImageFont
-        from newsagent.channel import check_reference, file, visual
+        from newsagent.channel import brand as channel_brand, check_reference, sources, visual
 
         check_reference("stadium")
         for style in visual().get("references", {}):
@@ -159,7 +167,8 @@ def main() -> int:
             except (OSError, KeyError, ValueError, TypeError):
                 print(f"WARN reference {style} unavailable, using default")
                 warnings += 1
-        brand = json.loads(file("brand").read_text(encoding="utf-8"))
+        brand = channel_brand()
+        print(f"OK Telegram sources {len(sources().get('telegram_channels') or [])}")
         for font in brand["fonts"].values():
             ImageFont.truetype(str(root / font), 20)
         if not visual()["footer"].strip():
@@ -172,16 +181,21 @@ def main() -> int:
     backend = os.environ.get("PUBLISH_BACKEND", "user").strip() or "user"
     live = os.environ.get("PUBLISH_ALLOW", "").strip().lower() == "yes"
     print(f"OK publishing {'enabled' if live else 'dry_run'}, backend={backend}")
+    if profile_id() != "football" and live and not args.production:
+        for name in ("NEWS_CHANNEL_ID", "ADS_CHANNEL"):
+            if not channel_env(name):
+                print(f"ERROR publishing requires {env_key(name)}")
+                errors += 1
     if args.production:
         for name in ("NEWS_CHANNEL_ID", "ADS_CHANNEL", "TELEGRAM_API_ID", "TELEGRAM_API_HASH",
                      "TELEGRAM_STRING_SESSION", "KIE_API_KEY", "GEMINI_API_KEY"):
-            if not os.environ.get(name, "").strip():
-                print(f"ERROR production requires {name}")
+            if not channel_env(name):
+                print(f"ERROR production requires {env_key(name)}")
                 errors += 1
         if backend != "user":
             print("ERROR scheduled posts require PUBLISH_BACKEND=user")
             errors += 1
-        if not all(os.environ.get(key, "").strip() for key in
+        if not all(channel_env(key) for key in
                    ("QSTASH_TOKEN", "CURSOR_AUTOMATION_WEBHOOK_URL", "CURSOR_AUTOMATION_WEBHOOK_TOKEN")):
             print("WARN QStash not configured, later slots need an external scheduler")
             warnings += 1

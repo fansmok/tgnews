@@ -11,6 +11,6 @@ is_background: false
 Запиши в run_dir только запрошенные JSON без Markdown.
 
 - copy.json — {"title":"…","paragraphs":[],"bold_spans":[],"quote":null,"engine":"cursor"}. Заголовок желательно 45–65 знаков, до 120. Абзацев 0–3 до 320 знаков, без HTML, emoji и реплики. При наличии абзаца выдели в bold_spans точную подстроку со счётом, суммой, сроком или именем. Прямая речь — {"text":"…","author":"…"} без внешних кавычек.
-- voice.json — {"comment":null,"reason":"not_needed","engine":"cursor"}. Для спора — строка comment с переносами `\n`, reason poll. Поддержка — cheer.
+- voice.json — {"comment":null,"reason":"not_needed","engine":"cursor"}. Для спора — строка comment с переносами `\n`, reason poll. Поддержка — cheer. Если бриф задаёт author, дай одну обоснованную оценку без подписи и реакций, reason author. Подпись добавит скрипт. Без основания оставь comment пустым.
 
-Источник, гербы, рендер и отчёт добавит after_copy. Верни одну строку с именами готовых файлов.
+Источник, знаки канала, рендер и отчёт добавит after_copy. Верни одну строку с именами готовых файлов.

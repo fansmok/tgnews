@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 
-from newsagent.channel import file as channel_file
+from newsagent.channel import file as channel_file, football, load as channel_config
 
 ACTION_RULES: list[tuple[str, list[str]]] = [
     ("transfer", ["transfer", "signing", "signs", "sign ", "deal", "трансфер", "переход", "подписал", "подпишет", "аренда", "купил", "купит", "прода"]),
@@ -30,10 +31,13 @@ _DIGEST = re.compile(
 
 
 def load_lexicon(path: Path | None = None) -> dict:
+    if path is None and not football():
+        return {key: [] for key in ("clubs", "competitions", "stars", "domestic_ru", "other_sports", "football_words")}
     file_path = path or channel_file("lexicon")
     return json.loads(file_path.read_text(encoding="utf-8"))
 
 
+@lru_cache(maxsize=4096)
 def _pattern(alias: str) -> re.Pattern[str]:
     stem = alias.lower().replace("ё", "е")
     if stem.endswith("*"):
@@ -94,12 +98,22 @@ def merge_story_clubs(clubs: list[str], *texts: str, lexicon: dict | None = None
     return merged
 
 
+POINTS_RE = re.compile(r"(?<![\d:.,/])(\d{1,3})[ \t]*([:\-–])[ \t]*(\d{1,3})(?![\d:/]|[.,]\d)")
+
+
 def match_scores(text: str) -> list[str]:
     """Отличать табло от времени, схемы расстановки, диапазона и даты."""
     scores = []
-    for match in SCORE_RE.finditer(text):
+    mode = channel_config().get("score", "standard")
+    if mode == "none":
+        return []
+    for match in (POINTS_RE if mode == "points" else SCORE_RE).finditer(text):
         left, sep, right = match.groups()
-        if int(left) > 15 or int(right) > 15 or (len(right) == 2 and right.startswith("0")):
+        if mode == "standard" and max(int(left), int(right)) > 15:
+            continue
+        if mode == "points" and sep == ":" and int(left) <= 23 and len(right) == 2 and int(right) <= 59:
+            continue
+        if len(right) > 1 and right.startswith("0"):
             continue
         before, after = text[:match.start()], text[match.end():]
         if sep == ":" and len(right) == 2 and re.search(r"\b(?:в|с|до|после)\s*$", before, re.I):
@@ -131,6 +145,19 @@ def is_roundup(*parts: str) -> bool:
     return bool(_DIGEST.search(text))
 
 
+def scope_matches(text: str, key: str) -> list[str]:
+    normalized = " ".join(text.casefold().replace("ё", "е").split())
+    return [term for term in channel_config().get(key, []) if _pattern(term.strip()).search(normalized)]
+
+
+def scope_issue(text: str) -> str:
+    if scope_matches(text, "exclude"):
+        return "channel_excluded"
+    if channel_config().get("include") and not scope_matches(text, "include"):
+        return "outside_channel"
+    return ""
+
+
 def classify(title: str, summary: str, lexicon: dict | None = None, url: str = "") -> dict:
     lexicon = lexicon or load_lexicon()
     text = f"{title}\n{summary}".replace("ё", "е")
@@ -151,16 +178,16 @@ def classify(title: str, summary: str, lexicon: dict | None = None, url: str = "
     foreign = bool([club for club in clubs if not str(club_entries[club].get("tier")).startswith("ru")] or competitions)
     located = f"{title}\n{summary}\n{url}"
 
-    drop_reason = ""
+    drop_reason = scope_issue(text)
     if is_roundup(located):
         drop_reason = "digest"
-    elif _MOTOR.search(located):
+    elif football() and _MOTOR.search(located):
         drop_reason = "other_sport"
     elif TIP_RE.search(lowered):
         drop_reason = "betting"
-    elif other_sport and not foreign:
+    elif other_sport and (not foreign or channel_config().get("include")):
         drop_reason = "other_sport"
-    elif not foreign and not russian and not domestic and not stars and not football_word:
+    elif not channel_config().get("include") and not foreign and not russian and not domestic and not stars and not football_word:
         drop_reason = "not_football"
 
     if top or any(item in competitions for item in ("ucl", "world-cup", "euros", "ballon-dor")):
@@ -173,6 +200,8 @@ def classify(title: str, summary: str, lexicon: dict | None = None, url: str = "
         tier = 2
     else:
         tier = 0
+    if scope_matches(text, "prioritize"):
+        tier += 3
     return {
         "keep": not drop_reason,
         "drop_reason": drop_reason,

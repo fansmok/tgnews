@@ -35,8 +35,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from copy_workflow import prepare_fallback, start_revision  # noqa: E402
 from newsagent.card_layout import copy_key  # noqa: E402
-from newsagent.channel import footer, moment_hours  # noqa: E402
-from newsagent.checks import critic_approved, freshness_issue, reaction_issue, review_fingerprint  # noqa: E402
+from newsagent.channel import direction, footer, load as channel_config, moment_hours, voice as voice_config  # noqa: E402
+from newsagent.checks import critic_approved, freshness_issue, reaction_issue, review_fingerprint, run_matches_profile  # noqa: E402
 from newsagent.ads import select_ad_entries  # noqa: E402
 from newsagent.ads_watch import adopt_channel, read_state, sync  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
@@ -46,7 +46,7 @@ from newsagent.difficulties import EXPECTED, collect_difficulties, report_diffic
 from newsagent.flux import load_model, non_retryable_error  # noqa: E402
 from newsagent.memory import canonical_url, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
-from newsagent.runtime import file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import handoff_path, memory_dir, profile_id, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import (  # noqa: E402
     BATCH_FROM,
     DAILY_REGULAR_POSTS,
@@ -60,8 +60,8 @@ from newsagent.schedule import (  # noqa: E402
 )
 from newsagent.wakes import arm_wakes  # noqa: E402
 
-HANDOFF = ROOT / ".cursor" / "football-news-handoff.md"
-DAY_PLAN = ROOT / "memory" / "day-plan.json"
+HANDOFF = handoff_path(ROOT)
+DAY_PLAN = memory_dir(ROOT) / "day-plan.json"
 COMPACT = False
 MAX_AUTO_REWORK = 2
 # Слот не остаётся пустым: другая новость, в том числе чуть старше. Дальше лента кончилась.
@@ -92,6 +92,8 @@ def run(script: str, *args: str) -> tuple[int, str]:
 def compact(payload: dict) -> dict:
     """Директору нужны действия и предупреждения. Сетка и полные отчёты остаются на диске."""
     data = dict(payload)
+    if profile_id() != "football":
+        data["profile"] = profile_id()
     if "timetable" in data:
         data["pending_overwrites"] = sum(row["reason"] != "regular" for row in data.pop("timetable"))
     if data.get("replacements"):
@@ -186,10 +188,10 @@ def stage_day(args) -> int:
         warning = f"канал рекламы не прочитан ({out}); взят последний известный список и текст из вебхука"
         items = _fallback_ads()
         ads_payload = {"status": "ok", "reader": "fallback", "stale": True, "items": items, "slots": [item["time"] for item in items]}
-    write_json(repo_root() / "memory" / "day-ads.json", ads_payload)
+    write_json(memory_dir(repo_root()) / "day-ads.json", ads_payload)
     ads = ads_payload.get("items") or []
     shutil.rmtree(run_dir, ignore_errors=True)
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     channel_warning = ""
     try:
         adopted = adopt_channel()
@@ -458,8 +460,14 @@ def write_critic_brief(run_dir: Path) -> Path:
         "Решение: сначала смысл. Без самого события — «из поста неясно, что случилось». Итог матча решай по смыслу.",
         _slot_age_line(story, run_dir),
         f"Картинка: `{image}`. Подпись канала {footer()}.",
-        f"Гербы: {', '.join(crests) or 'нет'}. Клубы сюжета: {', '.join(story.get('clubs') or []) or '?'}",
     ]
+    if channel_config().get("crests", True):
+        lines.append(f"Гербы: {', '.join(crests) or 'нет'}. Клубы сюжета: {', '.join(story.get('clubs') or []) or '?'}")
+    if direction():
+        voice_mode = voice_config().get("mode", "fan")
+        icon = "гербы клубов" if channel_config().get("crests") else channel_config()["icon"]
+        tone = voice_config().get("tone", "") if voice_mode != "off" else ""
+        lines.insert(1, f"{direction()} Заголовок — {icon}. Реплика — {voice_mode}. {tone}")
     if design.get("fallback") == "source":
         lines.append("Kie недоступна. В посте исходное фото без обработки.")
     elif design.get("source_file"):
@@ -498,7 +506,7 @@ def reject_empty_reaction(run_dir: Path, payload: dict) -> bool:
     if story_path.exists():
         story = read_json(story_path)
         if story.get("url"):
-            remember_story(connect(repo_root() / "memory" / "news.db"), story, "rejected")
+            remember_story(connect(memory_dir(repo_root()) / "news.db"), story, "rejected")
     payload["status"] = "rejected"
     detail = str(payload["failed_checks"]["reaction"])
     payload["reason"] = "statement_without_content" if detail.startswith("заявление") else "reaction_without_words"
@@ -522,7 +530,7 @@ def _channel_taken_minutes() -> set[datetime]:
         adopt_channel()
     except Exception:
         pass
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     taken: set[datetime] = set()
     for row in conn.execute("SELECT publish_at FROM slots WHERE status IN ('scheduled', 'queued', 'sent', 'delivery_unknown')"):
         taken.add(parse_iso(row["publish_at"]).replace(microsecond=0))
@@ -531,6 +539,8 @@ def _channel_taken_minutes() -> set[datetime]:
 
 def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     run_dir = resolve(run_dir_rel)
+    if not run_matches_profile(run_dir):
+        return {"stage": "produce", "status": "refused", "detail": "выпуск другого канала"}, 1
     plan_path = run_dir / "slot-plan.json"
     slot_key = str(read_json(plan_path).get("publish_at") or "") if plan_path.exists() else ""
     if slot_key and parse_iso(slot_key).replace(microsecond=0) in _channel_taken_minutes():
@@ -691,7 +701,7 @@ def _refit_slot(run_dir: Path, ads: list) -> dict | None:
     now = now_msk()
     if old <= now:
         return None
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     busy = {moment for moment in occupied_slots(conn) if moment != old}
     why = conflict(old, ads)
     found = relocate(old, ads, busy, now) if why else crowded_overwrite(old, ads, busy, now)
@@ -715,6 +725,8 @@ def stage_publish(args) -> int:
 
 def publish_run(run_dir_rel: str) -> tuple[dict, int]:
     run_dir = resolve(run_dir_rel)
+    if not run_matches_profile(run_dir):
+        return {"stage": "publish", "status": "refused", "detail": "выпуск другого канала"}, 1
     path = run_dir / "publish-result.json"
     previous = read_json(path) if path.exists() else {}
     if previous.get("status") in {"delivery_unknown", "sent", "scheduled"}:
@@ -731,7 +743,7 @@ def publish_run(run_dir_rel: str) -> tuple[dict, int]:
             return {"stage": "publish", "status": "review_changed"}, 1
         report(run_dir, "fn-publish", [f"gate не пройден: {out}"])
         return {"stage": "publish", "status": "refused", "detail": out}, 1
-    day_ads = repo_root() / "memory" / "day-ads.json"
+    day_ads = memory_dir(repo_root()) / "day-ads.json"
     refit = None
     if day_ads.exists():
         # Пока пост готовился, вебхук мог принести новую рекламу: публикация смотрит на последний список.
@@ -815,7 +827,7 @@ def finish_runs(run_dirs_rel: list[str]) -> dict:
 def _batch_path(batch_id: str) -> Path:
     if not re.fullmatch(r"[a-f0-9]{12}", batch_id):
         raise ValueError("invalid batch_id")
-    return ROOT / "memory" / "batches" / f"{batch_id}.json"
+    return memory_dir(ROOT) / "batches" / f"{batch_id}.json"
 
 
 def _read_plan() -> dict:
@@ -920,8 +932,8 @@ def _produce_one(item: dict) -> dict:
 
 
 def _keep_rhythm(items: list[dict]) -> list[str]:
-    """Слоты готовились параллельно: голос не видел соседа. Две реплики подряд — у позднего поста реплику снимаем."""
-    from write_voice import previous_post
+    """Слоты готовились параллельно: голос не видел соседа. Проверяем заданный интервал между репликами."""
+    from write_voice import voice_context
 
     dropped = []
     for item in sorted(items, key=lambda row: row["publish_at"]):
@@ -929,8 +941,7 @@ def _keep_rhythm(items: list[dict]) -> list[str]:
             continue
         run_dir = resolve(item["run_dir"])
         voice = read_json(run_dir / "voice.json") if (run_dir / "voice.json").exists() else {}
-        previous = previous_post(run_dir)
-        if not voice.get("comment") or not (previous and previous.get("comment")):
+        if not voice.get("comment") or not voice_context(run_dir, "STATUS: ready")[0]:
             continue
         write_json(run_dir / "voice.json", {"comment": None, "reason": "rhythm_previous_had_comment", "engine": "rule"})
         if summary(run_dir, None, None)["machine"] != "PASS":
@@ -976,8 +987,8 @@ def stage_prepare(args) -> int:
         adopt_channel()
     except Exception:
         pass
-    with file_lock(repo_root() / "memory" / "prepare.lock"):
-        taken = {moment.replace(microsecond=0) for moment in occupied_slots(connect(repo_root() / "memory" / "news.db"))}
+    with file_lock(memory_dir(repo_root()) / "prepare.lock"):
+        taken = {moment.replace(microsecond=0) for moment in occupied_slots(connect(memory_dir(repo_root()) / "news.db"))}
         slots = [slot for slot in slots if parse_iso(slot["publish_at"]).replace(microsecond=0) not in taken]
         if not slots:
             return emit({"stage": "prepare", "status": "empty", "detail": "свободных слотов нет",
@@ -1034,7 +1045,7 @@ def _release_picked(story: dict) -> None:
     url = canonical_url(story.get("url") or "")
     if not url:
         return
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     conn.execute("DELETE FROM stories WHERE url = ? AND status = 'picked'", (url,))
     conn.commit()
 
@@ -1087,7 +1098,7 @@ def _replace_failed(run_dir_rel: str) -> dict:
     story = read_json(run_dir / "story.json")
     plan = read_json(run_dir / "slot-plan.json")
     if story.get("url"):
-        remember_story(connect(repo_root() / "memory" / "news.db"), story, "rejected")
+        remember_story(connect(memory_dir(repo_root()) / "news.db"), story, "rejected")
     slot = {"publish_at": plan["publish_at"], "reason": plan.get("reason") or "regular"}
     previous = {"title": story.get("title") or "", "url": story.get("url") or "", "attempt": attempt}
     item = _prepare_one(slot, fresh=True)
@@ -1286,6 +1297,8 @@ def main() -> int:
         parser.error("укажите --batch-id из day --compact")
     if args.stage not in {"gate", "day", "prepare", "release"} and not args.run_dir:
         parser.error("--run-dir required")
+    if args.run_dir and not run_matches_profile(resolve(args.run_dir)):
+        return emit({"stage": args.stage, "status": "refused", "detail": "выпуск другого канала"}, 1)
     handlers = {
         "gate": stage_gate,
         "day": stage_day,

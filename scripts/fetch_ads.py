@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -12,7 +11,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.ads import select_ad_entries  # noqa: E402
 from newsagent.channels import load_messages, normalize_messages  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
-from newsagent.runtime import iso, load_dotenv, now_msk, repo_root, write_json  # noqa: E402
+from newsagent.runtime import channel_env, iso, load_dotenv, now_msk, repo_root, write_json  # noqa: E402
 
 
 def main() -> int:
@@ -23,7 +22,7 @@ def main() -> int:
     run_dir = Path(args.run_dir)
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
-    channel = os.environ.get("ADS_CHANNEL", "").strip()
+    channel = channel_env("ADS_CHANNEL")
     if not channel:
         write_json(run_dir / "ads.json", {"status": "error", "detail": "ADS_CHANNEL is missing", "slots": []})
         print("ERROR ADS_CHANNEL is missing")

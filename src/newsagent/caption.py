@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from newsagent.copytext import is_channel_plug
+from newsagent.channel import voice as voice_config
 from newsagent.reactions import split_comment
 
 AD_PATTERNS = [
@@ -219,6 +220,11 @@ def render_post(post: dict) -> dict:
     if comment:
         add("\n\n")
         html_parts.append("\n\n")
+        config = voice_config()
+        if config.get("mode") == "author":
+            prefix = config.get("label", "Мнение автора") + " — "
+            html_parts.append("<b>" + html.escape(prefix) + "</b>")
+            add(prefix, [{"type": "bold"}])
         parts, _foreign = split_comment(comment)
         italic = False
         for part in parts:

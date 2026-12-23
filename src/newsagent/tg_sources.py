@@ -13,11 +13,11 @@ from zoneinfo import ZoneInfo
 import httpx
 from bs4 import BeautifulSoup
 
-from newsagent.channel import moment_hours as _moment_hours
+from newsagent.channel import football, moment_hours as _moment_hours
 from newsagent.copytext import is_channel_plug, list_teaser_without_names, strip_emoji
 from newsagent.lexicon import classify, event_key, find_ids, load_lexicon, match_scores
 from newsagent.memory import jaccard, person_skeletons, title_norm, _same_person
-from newsagent.runtime import iso, parse_iso, read_json, repo_root, write_json
+from newsagent.runtime import memory_dir, iso, parse_iso, read_json, repo_root, write_json
 
 MSK = ZoneInfo("Europe/Moscow")
 PREVIEW = "https://t.me/s/{username}"
@@ -124,6 +124,13 @@ def match_preview(text: str) -> bool:
     return PREVIEW_CUE.search(text) is not None
 
 
+_LIVE_SPORT = re.compile(
+    r"(?<!\w)(?:забросил[аи]?|забрасывает|забросили)(?:\s+\S+){0,4}\s+шайб\w*"
+    r"|(?<!\w)(?:решающ\w+|победн\w+)\s+(?:шайб\w*|тр[её]хочков\w*|брос\w+)"
+    r"|(?<!\w)баззер[- ]биттер\w*", re.I,
+)
+
+
 def stale_reason(
     text: str,
     age_hours: float | None = None,
@@ -142,7 +149,7 @@ def stale_reason(
     if FINAL_RESULT.search(text) or OUTCOME.search(text):
         return "" if moment else "result"
     scored = has_score(text)
-    live = LIVE_RESULT.search(text) is not None
+    live = LIVE_RESULT.search(text) is not None or (not football() and bool(_LIVE_SPORT.search(text)))
     if moment and (scored or live):
         return ""
     if scored:
@@ -268,7 +275,7 @@ def fetch_channel(username: str, since: datetime, fetch=_get) -> list[dict]:
 
 
 def cached_channel(username: str, since: datetime) -> list[dict]:
-    path = repo_root() / "memory" / "feed-cache" / f"tg-{username}.json"
+    path = memory_dir(repo_root()) / "feed-cache" / f"tg-{username}.json"
     if path.exists() and time.time() - path.stat().st_mtime < CACHE_TTL:
         payload = read_json(path)
         if payload.get("since") and parse_iso(payload["since"]) <= since:

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.card_layout import plan_grid, plan_layout, render_layout  # noqa: E402
-from newsagent.channel import resolve_reference  # noqa: E402
+from newsagent.channel import load, resolve_reference  # noqa: E402
 
 # Условные команды. Эти заголовки и коллаж никогда не передаются генератору.
 SAMPLES = (
@@ -31,13 +31,21 @@ TABLE = {
 
 
 def preview(dest: Path) -> None:
-    if dest.suffix.lower() not in {".jpg", ".jpeg"} or dest.resolve().is_relative_to(ROOT / "assets/brand/reference"):
+    if dest.suffix.lower() not in {".jpg", ".jpeg"} or any(
+        dest.resolve().is_relative_to(ROOT / folder) for folder in ("assets", "profiles", "tmp/profile-references")
+    ):
         raise ValueError("Сохраните обзор в JPEG отдельно от входных изображений")
     side, gap = 600, 18
     sheet = Image.new("RGB", (side * 2 + gap * 3,) * 2, "#080e0c")
     with TemporaryDirectory() as temp:
         base, card = Path(temp) / "base.png", Path(temp) / "sample.jpg"
         for i, (style, template, badge, title, facts) in enumerate(SAMPLES):
+            if template == "result":
+                mode = load().get("score", "standard")
+                if mode == "points":
+                    facts = {"score": "112 : 108"}
+                elif mode == "none":
+                    facts = {}
             style, reference = resolve_reference(style)
             layout = plan_layout(template, badge, title, facts)
             layout["reference_style"] = style

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
-from newsagent.runtime import read_json, repo_root
+from newsagent.profiles import apply, source_rows
+from newsagent.runtime import profile_id, read_json, repo_root
 
 _CACHE: dict | None = None
 
@@ -12,12 +15,69 @@ _CACHE: dict | None = None
 def load() -> dict:
     global _CACHE
     if _CACHE is None:
-        _CACHE = read_json(repo_root() / "shared" / "channel.json")
+        root = repo_root()
+        base = read_json(root / "shared" / "channel.json")
+        name = profile_id()
+        if name == "football":
+            _CACHE = base
+        else:
+            path = root / "profiles" / f"{name}.json"
+            if not path.is_file():
+                raise ValueError(f"Нет профиля {path.relative_to(root)}")
+            _CACHE = apply(base, read_json(path), name, root)
     return _CACHE
 
 
 def file(key: str) -> Path:
     return repo_root() / load()["files"][key]
+
+
+def sources() -> dict:
+    conf = read_json(file("sources"))
+    profile = load()
+    if "sources" in profile:
+        conf.update(telegram_channels=source_rows(profile["sources"]), rss_enabled=False, feeds=[])
+    if "hours" in profile:
+        conf["max_age_hours"], conf["expand_age_hours"], conf["deeper_age_hours"] = profile["hours"]
+    return conf
+
+
+def brand() -> dict:
+    conf = read_json(file("brand"))
+    for field, target in (("primary", "green"), ("panel", "panel"), ("accent", "yellow")):
+        if field in visual():
+            conf["colors"][target] = visual()[field]
+    return conf
+
+
+def voice() -> dict:
+    return load().get("voice", {})
+
+
+def valid_author_comment(comment: str) -> bool:
+    label = voice().get("label", "Мнение автора")
+    return (len(comment) <= 160 and "\n" not in comment
+            and not comment.casefold().startswith(label.casefold())
+            and not any(ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF for c in comment))
+
+
+def football() -> bool:
+    return load().get("football", True)
+
+
+def profile_version() -> str:
+    if profile_id() == "football":
+        return ""
+    raw = json.dumps(load(), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def direction() -> str:
+    """Короткая памятка общая для рейтинга, копирайтера и критика."""
+    cfg = load()
+    if profile_id() == "football":
+        return ""
+    return f'Спорт — {cfg["sport"]}. Тема — {topic()}. {cfg.get("editorial", "")}'.strip()
 
 
 def topic() -> str:
@@ -36,9 +96,11 @@ def visual() -> dict:
 
 
 def reference_image(style: str = "stadium") -> Path:
-    if style == "stadium":
-        return repo_root() / visual()["reference"]
-    return repo_root() / visual()["references"][style]["file"]
+    path = visual()["reference"] if style == "stadium" else visual()["references"][style]["file"]
+    if path == "auto":
+        from newsagent.palette_reference import materialize
+        return materialize(repo_root() / "tmp" / "profile-references" / profile_id(), brand()["colors"], style)
+    return repo_root() / path
 
 
 def reference_look(style: str) -> str:
@@ -57,7 +119,7 @@ def check_reference(style: str) -> Path:
         raise ValueError("пустое описание света")
     try:
         with Image.open(path) as image:
-            if visual().get("references") and (image.width != image.height or image.width < 1024):
+            if (profile_id() != "football" or visual().get("references")) and (image.width != image.height or image.width < 1024):
                 raise ValueError("нужен квадрат от 1024 пикселей")
             image.load()
     except Image.DecompressionBombError as exc:
@@ -89,7 +151,7 @@ def grid() -> dict:
 
 def palette_phrase() -> str:
     """Палитра для промпта Kie: коды из brand.json, роли — из channel.json."""
-    colors = read_json(file("brand"))["colors"]
+    colors = brand()["colors"]
     parts = []
     for key, name in visual().get("color_roles") or []:
         code = colors.get(key)

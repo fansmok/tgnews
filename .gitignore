@@ -46,3 +46,4 @@ memory/expected-noise.json
 memory/gemini-wait-*.json
 memory/*.lock
 memory/batches/
+memory/profiles/

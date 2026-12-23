@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+from functools import lru_cache
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -35,6 +37,41 @@ def load_dotenv() -> None:
             continue
         key, value = raw.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+@lru_cache(maxsize=1)
+def profile_id() -> str:
+    """Один профиль на процесс. Сетка и палитра загружаются ещё до main()."""
+    load_dotenv()
+    name = os.environ.get("TGNEWS_PROFILE", "football").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", name):
+        raise ValueError("TGNEWS_PROFILE должен содержать 1–40 символов a-z, 0-9 и дефис, первый символ — буква")
+    return name
+
+
+def memory_dir(root: Path) -> Path:
+    name = profile_id()
+    return root / "memory" if name == "football" else root / "memory" / "profiles" / name
+
+
+def handoff_path(root: Path) -> Path:
+    if profile_id() == "football":
+        return root / ".cursor" / "football-news-handoff.md"
+    return memory_dir(root) / "handoff.md"
+
+
+def env_key(name: str) -> str:
+    """Другой канал не наследует адрес публикации и триггеры основного канала."""
+    if profile_id() != "football" and name in {
+        "NEWS_CHANNEL_ID", "ADS_CHANNEL", "CURSOR_AUTOMATION_WEBHOOK_URL",
+        "CURSOR_AUTOMATION_WEBHOOK_TOKEN", "WEBHOOK_SECRET", "NEWS_AGENT_NOTIFY_CMD",
+    }:
+        return name + "_" + profile_id().upper().replace("-", "_")
+    return name
+
+
+def channel_env(name: str) -> str:
+    return os.environ.get(env_key(name), "").strip()
 
 
 def utc_now() -> datetime:
@@ -146,7 +183,7 @@ def append_incident(
     files: list[str],
     queue_path: Path | None = None,
 ) -> str:
-    path = queue_path or (repo_root() / "memory" / "pipeline-fix-queue.md")
+    path = queue_path or (memory_dir(repo_root()) / "pipeline-fix-queue.md")
     stamp = now_msk().strftime("%Y%m%d-%H%M")
     slug = "-".join(part for part in (role, category) if part)[:40]
     suffix = hashlib.sha256(dumps([role, run_id, category, severity, what]).encode()).hexdigest()[:10]

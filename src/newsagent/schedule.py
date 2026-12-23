@@ -66,13 +66,14 @@ def _at(day: date, clock: time) -> datetime:
 
 
 def baseline_slots(day: date) -> list[datetime]:
-    """Обычный день без рекламы: первый пост в 10:00, остальные три — стабильная минута своего окна."""
+    """Без рекламы первый пост выходит в точное время, остальные в стабильную минуту своего окна."""
     rng = _day_rng(day)
     moments: list[datetime] = [_at(day, OPENING_AT)]
     for band in POST_BANDS[1:]:
         start, end = _band_bounds(day, band)
         span_minutes = max(0, int((end - start).total_seconds() // 60))
-        if span_minutes <= 0:
+        if span_minutes == 0:
+            moments.append(start)
             continue
         offset = (rng.randint(0, span_minutes) // 5) * 5
         moments.append(start + timedelta(minutes=offset))

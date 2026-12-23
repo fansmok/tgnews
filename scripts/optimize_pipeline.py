@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.usage import summarize  # noqa: E402
-from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import handoff_path, memory_dir, load_dotenv, read_json, repo_root, write_json  # noqa: E402
 
 
 def analyze_run_efficiency(run_dir: Path) -> dict:
@@ -27,9 +27,9 @@ def analyze_run_efficiency(run_dir: Path) -> dict:
         report["gemini"] = read_json(usage)
 
     # 1. Проверка размера handoff
-    handoff_path = repo_root() / ".cursor" / "football-news-handoff.md"
-    if handoff_path.exists():
-        lines = len(handoff_path.read_text(encoding="utf-8").splitlines())
+    handoff = handoff_path(repo_root())
+    if handoff.exists():
+        lines = len(handoff.read_text(encoding="utf-8").splitlines())
         if lines > 150:
             report["token_waste_detected"].append(f"handoff too long ({lines} lines)")
             report["recommendations"].append("сжать handoff: удалять логи завершённых прошлых ролей")
@@ -67,7 +67,7 @@ def main() -> int:
     group.add_argument("--usage", action="store_true", help="суммарный расход Gemini по сохранённым прогонам")
     args = parser.parse_args()
     if args.usage:
-        print(json.dumps(summarize(repo_root() / "memory" / "runs"), ensure_ascii=False, indent=2))
+        print(json.dumps(summarize(memory_dir(repo_root()) / "runs"), ensure_ascii=False, indent=2))
         return 0
 
     run_dir = Path(args.run_dir)

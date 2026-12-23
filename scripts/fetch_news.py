@@ -13,11 +13,11 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.channel import file as channel_file  # noqa: E402
+from newsagent.channel import sources as channel_sources  # noqa: E402
 from newsagent.channels import fetch_public_posts  # noqa: E402
 from newsagent.feeds import apply_views, dedupe_batch, parse_feed  # noqa: E402
 from newsagent.lexicon import load_lexicon  # noqa: E402
-from newsagent.runtime import load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import memory_dir, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.telegram_news import channel_items  # noqa: E402
 
 CACHE_TTL = 10 * 60
@@ -36,7 +36,7 @@ def active_feeds(sources: dict) -> list[dict]:
 
 
 def _cache_dir() -> Path:
-    path = repo_root() / "memory" / "feed-cache"
+    path = memory_dir(repo_root()) / "feed-cache"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -156,7 +156,7 @@ def main() -> int:
     run_dir = Path(sys.argv[2])
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
-    sources = json.loads(channel_file("sources").read_text(encoding="utf-8"))
+    sources = channel_sources()
     now = now_msk()
     stale_at = now
     plan_path = run_dir / "slot-plan.json"

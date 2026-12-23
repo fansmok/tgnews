@@ -15,7 +15,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.checks import critic_approved, machine_check  # noqa: E402
+from newsagent.checks import critic_approved, machine_check, run_matches_profile  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
 from newsagent.memory import (  # noqa: E402
     connect,
@@ -26,7 +26,7 @@ from newsagent.memory import (  # noqa: E402
     reserve_story,
     set_slot_status,
 )
-from newsagent.runtime import MSK, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import channel_env, memory_dir, profile_id, MSK, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import OVERWRITE_MERGE, SCHEDULE_BUFFER, delivery_mode, in_blackout, overwrite_minutes  # noqa: E402
 
 
@@ -250,7 +250,7 @@ def main() -> int:
         print("usage: publish.py --run-dir <dir>")
         return 1
     run_dir = run_dir_from(sys.argv[2])
-    with file_lock(repo_root() / "memory" / "publish.lock"):
+    with file_lock(memory_dir(repo_root()) / "publish.lock"):
         return publish(run_dir)
 
 
@@ -260,7 +260,7 @@ def recover_delivery(run_dir: Path, result: dict) -> int:
 
     path = run_dir / "publish-result.json"
     moment = parse_iso(result["publish_at"])
-    chat = os.environ.get("NEWS_CHANNEL_ID", "").strip()
+    chat = channel_env("NEWS_CHANNEL_ID")
     if chat and result.get("backend") == "user" and result.get("channel_hash") == hashlib.sha256(chat.encode()).hexdigest() and critic_approved(run_dir):
         plain = read_json(run_dir / "caption.json")["plain"]
         try:
@@ -275,7 +275,7 @@ def recover_delivery(run_dir: Path, result: dict) -> int:
                 found = matches[0]
                 status = "scheduled" if found["scheduled"] else "sent"
                 message_id = str(found["id"])
-                conn = connect(repo_root() / "memory" / "news.db")
+                conn = connect(memory_dir(repo_root()) / "news.db")
                 set_slot_status(conn, moment, status, read_json(run_dir / "context.json")["run_id"], message_id)
                 remember_story(conn, read_json(run_dir / "story.json"), status)
                 result.update(status=status, message_id=message_id, detail="recovered")
@@ -287,6 +287,9 @@ def recover_delivery(run_dir: Path, result: dict) -> int:
 
 
 def publish(run_dir: Path) -> int:
+    if not run_matches_profile(run_dir):
+        print("REFUSE выпуск принадлежит другому каналу")
+        return 1
     result_path = run_dir / "publish-result.json"
     if result_path.exists():
         previous = read_json(result_path)
@@ -300,7 +303,7 @@ def publish(run_dir: Path) -> int:
         print("REFUSE publish before critic and machine PASS")
         return 1
     plan = read_json(run_dir / "slot-plan.json")
-    latest = repo_root() / "memory" / "day-ads.json"
+    latest = memory_dir(repo_root()) / "day-ads.json"
 
     def latest_ads() -> list:
         ads = read_json(latest if latest.exists() else run_dir / "ads.json")
@@ -316,7 +319,7 @@ def publish(run_dir: Path) -> int:
     context = read_json(run_dir / "context.json")
     publish_at = parse_iso(plan["publish_at"])
     allow = os.environ.get("PUBLISH_ALLOW", "no").strip().lower() == "yes"
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     existing = slot_already_done(conn, publish_at)
     result = {"publish_at": iso(publish_at), "reason": plan["reason"]}
     if existing:
@@ -342,11 +345,13 @@ def publish(run_dir: Path) -> int:
         write_json(result_path, result)
         print("dry_run")
         return 0
+    if profile_id() != "football" and not channel_env("ADS_CHANNEL"):
+        return stop("error", "нет канала рекламы для этого профиля")
     duplicate, dup_reason = is_duplicate(conn, story, own=True)
     if duplicate:
         return stop("duplicate", f"memory:{dup_reason}")
     backend = os.environ.get("PUBLISH_BACKEND", "user").strip() or "user"
-    chat = os.environ.get("NEWS_CHANNEL_ID", "").strip()
+    chat = channel_env("NEWS_CHANNEL_ID")
     if not chat or backend not in {"user", "bot"}:
         return stop("error", "check NEWS_CHANNEL_ID and PUBLISH_BACKEND")
     if backend != "user" and (mode == "schedule" or plan.get("batch_defer")):

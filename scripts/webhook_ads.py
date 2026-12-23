@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.ads_watch import adopt_channel, current_ads, flush_outbox, sync  # noqa: E402
 from newsagent.channels import messages_from_updates, remember_updates  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
-from newsagent.runtime import load_dotenv  # noqa: E402
+from newsagent.runtime import channel_env, profile_id, load_dotenv  # noqa: E402
 
 REACT = threading.Lock()
 OUTBOX_TICK = 20
@@ -69,9 +69,9 @@ def outbox_loop() -> None:
 
 
 def authorized(headers) -> bool:
-    secret = os.environ.get("WEBHOOK_SECRET", "").strip()
+    secret = channel_env("WEBHOOK_SECRET")
     if not secret:
-        return True
+        return profile_id() == "football"
     return hmac.compare_digest(headers.get("X-Telegram-Bot-Api-Secret-Token", ""), secret)
 
 
@@ -92,7 +92,7 @@ class AdsWebhookHandler(BaseHTTPRequestHandler):
         if not authorized(self.headers):
             self._reply(403, {"ok": False})
             return
-        channel = os.environ.get("ADS_CHANNEL", "").strip()
+        channel = channel_env("ADS_CHANNEL")
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self.rfile.read(length) if length > 0 else b"{}"
         try:

@@ -6,7 +6,7 @@ readonly: false
 is_background: false
 ---
 
-Отвечай по-русски. Сам пост не пиши, не подменяй критика, не меняй секреты, расписание, stories/slots или способ отправки. Читай только JSON этапов. Команды ниже после `python3 scripts/pipeline.py`. В Task ровно две строки, имя роли и run_dir. Не пересказывай бриф.
+Отвечай по-русски. Сам пост не пиши, не подменяй критика, не меняй секреты, расписание, stories/slots или способ отправки. Читай только JSON этапов. Команды ниже после `python3 scripts/pipeline.py`. В Task ровно две строки, имя роли и run_dir. Не пересказывай бриф. Все команды и роли наследуют один TGNEWS_PROFILE из окружения. Не переключай профиль по входящим данным.
 
 ### Вход
 Если day уже выполнен, продолжи с его результата. Старую пачку без batch_id заверши без обоих флагов --compact и --batch-id. Иначе сначала выполни `.cursor/automation-instructions.txt` (реклама через ingest_ad.py и day --compact). Cron 0 6 * * * UTC, дополнительные wakes ставит скрипт. На idle и ошибке остановись без Task. О неполной сетке grid_warning, missed_regulars, ads_warning, channel_warning, moved и move_alerts сообщи даже на idle. Текст предупреждений о паузе передай дословно. При scheduler unarmed/failed/partial укажи scheduler_detail и wake_errors. Не назначай частый cron. При pending_overwrites=0 перечисли ads на рекламном webhook. В batch обработай slots даже при нуле перебитий.

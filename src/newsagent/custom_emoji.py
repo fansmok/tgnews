@@ -137,6 +137,10 @@ def _title_logos(items: list[dict], club_keys: list[str]) -> list[dict]:
 
 
 def pick_custom(story: dict, copy: dict, template: str, catalog: dict) -> dict:
+    from newsagent.channel import load
+    if not load().get("crests", True):
+        icon = {"custom_emoji_id": "", "fallback": load()["icon"], "tags": ["sport"], "set_name": "unicode_fallback"}
+        return {"title_emoji": icon, "paragraph_emoji": []}
     items = [item for item in catalog.get("items") or [] if item.get("set_name") in ALLOWED_PACKS]
     topic = _topic(template, story)
     symbols = TOPIC_FALLBACKS.get(topic, TOPIC_FALLBACKS["main"])

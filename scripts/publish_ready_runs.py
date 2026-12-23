@@ -12,11 +12,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import load_dotenv, now_msk, parse_iso, read_json, repo_root  # noqa: E402
+from newsagent.runtime import memory_dir, load_dotenv, now_msk, parse_iso, read_json, repo_root  # noqa: E402
 
 
 def ready_runs(root: Path) -> list[Path]:
-    runs_root = root / "memory" / "runs"
+    runs_root = memory_dir(root) / "runs"
     if not runs_root.exists():
         return []
     ready: list[Path] = []

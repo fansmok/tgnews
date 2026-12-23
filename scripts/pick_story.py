@@ -2,28 +2,27 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.channel import file as channel_file  # noqa: E402
+from newsagent.channel import sources as channel_sources  # noqa: E402
 from newsagent.editor import cached_ratings, final_score  # noqa: E402
 from newsagent.memory import connect, is_duplicate, pick_story_record, recent_titles  # noqa: E402
-from newsagent.runtime import file_lock, iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import memory_dir, file_lock, iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
 
-BATCH_URLS = "memory/batch-urls.json"
+BATCH_URLS = "batch-urls.json"
 
 
 def shortlist_size() -> int:
-    sources = json.loads(channel_file("sources").read_text(encoding="utf-8"))
+    sources = channel_sources()
     return int(sources.get("editor_shortlist", 8))
 
 
 def batch_urls() -> set[str]:
-    path = repo_root() / BATCH_URLS
+    path = memory_dir(repo_root()) / BATCH_URLS
     if not path.exists():
         return set()
     payload = read_json(path)
@@ -51,7 +50,7 @@ def select_unskipped(pool: list[dict], limit: int, rate, claim) -> tuple[dict | 
 
 
 def remember_batch_url(url: str) -> None:
-    path = repo_root() / BATCH_URLS
+    path = memory_dir(repo_root()) / BATCH_URLS
     with file_lock(path.with_suffix(".lock")):
         urls = batch_urls()
         urls.add(url)
@@ -76,7 +75,7 @@ def main() -> int:
     if exclude_path.exists():
         exclude = set(read_json(exclude_path).get("urls") or [])
     exclude |= batch_urls()
-    conn = connect(repo_root() / "memory" / "news.db")
+    conn = connect(memory_dir(repo_root()) / "news.db")
     skipped = []
     pool: list[dict] = []
     limit = shortlist_size()

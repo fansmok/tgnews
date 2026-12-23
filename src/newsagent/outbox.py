@@ -9,13 +9,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from newsagent.runtime import iso, parse_iso, read_json, repo_root, write_json
+from newsagent.runtime import memory_dir, iso, parse_iso, read_json, repo_root, write_json
 
 LATE_SEND = timedelta(minutes=20)
 
 
 def path() -> Path:
-    return repo_root() / "memory" / "outbox.json"
+    return memory_dir(repo_root()) / "outbox.json"
 
 
 def load() -> list[dict]:

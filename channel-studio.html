@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'">
+<title>TGNEWS — Редактор канала</title>
+<style>
+*{box-sizing:border-box}body{--ink:#14243a;--muted:#53657a;--brand:#2158df;--rule:#dbe2eb;margin:0;background:#f3f6fa;color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header{background:white;border-bottom:1px solid var(--rule)}.bar,main{width:min(1152px,94%);margin:auto}
+.bar,.row,.wordmark,summary,.meta{display:flex;align-items:center;gap:12px}.bar{min-height:76px;justify-content:space-between}
+.wordmark{font-weight:900;letter-spacing:-.6px;font-size:20px}.logo{border-radius:11px;background:var(--brand);width:36px;height:36px;padding:5px}
+.meta{font-size:13px;color:var(--muted);margin-left:12px;font-weight:500;letter-spacing:0}
+button,select,input,textarea{font:inherit;color:inherit;border:1px solid #cad4df;border-radius:9px;background:white;padding:10px 12px;min-width:0}
+button,select,input[type=color],summary{cursor:pointer}input,select,textarea{width:100%;display:block;margin-top:5px;font-weight:400}
+textarea{resize:vertical}input:focus,select:focus,textarea:focus,button:focus-visible{outline:3px solid #abc3ff;border-color:var(--brand)}
+button{font-weight:650;padding:10px 18px}button:hover{background:#edf3ff}.primary{background:var(--brand);color:white;border-color:var(--brand)}.primary:hover{background:#143fb7}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(26px,3vw,36px);letter-spacing:-1.2px;line-height:1.18}h2,summary{font-size:19px;font-weight:730;letter-spacing:-.4px}
+h3{font-size:15px}p,h1+p,small{color:var(--muted)}p{margin-top:6px}small{display:block;font-size:13px;font-weight:400}
+.intro{display:flex;justify-content:space-between;gap:22px;align-items:center;margin:32px 0 24px}.intro label{width:290px}
+.layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr);gap:24px;align-items:start;padding-bottom:3em}
+section,aside,details{background:white;border:1px solid var(--rule);border-radius:17px;padding:24px;box-shadow:0 3px 7px #20335004;min-width:0}
+section,details{margin-bottom:16px}section h2,summary{display:flex;gap:12px;align-items:center}b.num{font:700 13px system-ui;color:var(--brand);background:#ebf1ff;padding:6px 9px;border-radius:9px}
+.fields{display:grid;gap:15px;grid-template-columns:1fr 1fr;margin-top:19px}.wide{grid-column:1/-1}
+label,.label{font-size:14px;font-weight:620;display:block}label small{margin-top:4px}summary{list-style:none}summary::after{content:"+";margin-left:auto}details[open]>summary::after{content:"−"}
+.check{align-self:end;padding-bottom:10px}.check input{display:inline-block;width:auto;accent-color:var(--brand);margin-right:6px}
+.palette{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}input[type=color]{height:43px;padding:3px 4px}input[type=color]::-webkit-color-swatch{border:0;border-radius:5px}
+aside{position:sticky;top:16px;padding:20px}.overline{display:flex;justify-content:space-between;align-items:center;text-transform:uppercase;font-size:11px;letter-spacing:1px;font-weight:750;color:var(--muted);margin-bottom:14px}
+#summary{color:var(--brand);text-transform:none;letter-spacing:0;font-size:13px}
+#art{overflow:hidden;position:relative;background:linear-gradient(122deg,var(--shade) 4%,var(--base) 95%);border-radius:12px;color:#fff;padding:20px;isolation:isolate;aspect-ratio:1.46;display:flex;flex-direction:column;justify-content:space-between}
+#art svg{position:absolute;right:-15%;top:-19%;width:94%;color:var(--light);opacity:.3;z-index:-1}
+#badge{background:var(--light);color:#14243a;font-size:11px;letter-spacing:1px;font-weight:850;padding:4px 9px;align-self:start;border-radius:5px}
+#scoreline{font-size:clamp(35px,4vw,54px);line-height:.98;letter-spacing:-2px;font-weight:900;text-shadow:0 1px 15px #0004}
+#foot{font-weight:850;letter-spacing:.5px;overflow-wrap:anywhere;font-size:14px}
+.post{padding:14px 0 18px;overflow-wrap:anywhere}.post h3{font-size:17px;letter-spacing:-.4px}.post p{font-size:14px;color:var(--ink)}#remark{border-left:3px solid var(--base);padding-left:10px;font-size:14px}
+.test{padding:15px 0;border-top:1px solid var(--rule)}#hit{margin-top:6px;color:#146a49;overflow-wrap:anywhere}
+.save{display:block;width:100%;margin-top:14px}.code{margin-top:10px;border-radius:8px;background:#f3f6fa;padding:10px;font-size:12px;overflow-wrap:anywhere;white-space:pre-wrap;user-select:all}
+#status{font-size:14px;color:#13613e;overflow-wrap:anywhere}#status.error,#hit.no{color:#aa3128}
+@media(max-height:800px){aside{position:static}}
+@media(max-width:820px){.layout{grid-template-columns:100%;gap:0}.intro, .bar{align-items:stretch}.intro{flex-direction:column;gap:10px;margin:20px 0}.intro label{width:100%}.meta{display:none}aside{position:static}#art{max-height:310px}.fields{gap:13px}.bar{align-items:center}.row{gap:6px}}
+@media(max-width:520px){.fields{grid-template-columns:minmax(0,1fr)}.palette{grid-template-columns:1fr 1fr}section,aside,details{padding:16px}button{font-size:14px;padding:9px}.wordmark{font-size:16px;gap:5px}.logo{width:28px;height:28px}input,textarea,select{font-size:16px}}
+</style>
+<header><div class="bar"><div class="wordmark"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path fill="white" d="M2 7h28l-2 5h-9l-5 15H8l5-15H0zm19 8h6l-2 5h-6z"/></svg>TGNEWS<span class="meta">Работает локально</span></div>
+<div class="row"><button id="open">Открыть JSON</button><input hidden style="display:none" id="file" type="file" accept=".json,application/json"><button class="primary" id="saveTop">Сохранить</button></div></div></header>
+<main>
+<div class="intro"><div><h1>Редактор канала</h1><p>Настройте отбор новостей, голос редакции и оформление постов.</p></div>
+<label>Начать с шаблона<select id="preset"><option value="football">Общий футбол</option><option value="epl">Лига · АПЛ</option><option value="arsenal">Клуб · Арсенал</option><option value="hockey">Хоккей · КХЛ и НХЛ</option><option value="basketball">Баскетбол · НБА и Евролига</option><option value="blank">С чистого листа</option><option value="custom" disabled>Свой профиль</option></select></label></div>
+<div class="layout"><form id="form" autocomplete="off">
+<section><h2><b class="num">01</b>О канале</h2>
+<div class="fields">
+<label>Название<input id="name" required maxlength="120"></label><label>Имя файла без .json<input id="slug" required pattern="[a-z][a-z0-9\-]{0,39}" maxlength="40" placeholder="my-team"><small>Латинские строчные буквы, цифры и дефис</small></label>
+<label>Вид спорта<input id="sport" required maxlength="120" placeholder="Хоккей"></label>
+<label>Счёт<select id="score"><option value="standard">Обычный · 3:2</option><option value="points">Крупный · 112:108</option><option value="none">Без распознавания счёта</option></select></label>
+<label class="wide">Кому и о чём пишем<input id="topic" required maxlength="120" placeholder="Матчи и трансферы клуба"></label>
+<label>Знак канала<input id="icon" maxlength="12" placeholder="🏅"></label>
+<label class="check"><input type="checkbox" id="crests">Гербы футбольных клубов</label>
+</div></section>
+<section><h2><b class="num">02</b>Темы и источники</h2>
+<div class="fields"><label class="wide">Хотя бы одно совпадение<textarea id="include" rows="3" placeholder="КХЛ, шайб*, Кубок Гагарина"></textarea><small>Через запятую или с новой строки. Звёздочка в конце учитывает разные окончания. Для общего футбола можно оставить пустым.</small></label>
+<label>Исключить<textarea id="exclude" rows="2" placeholder="юниор*, женск*"></textarea></label><label>Поднять в отборе<textarea id="prioritize" rows="2" placeholder="рекорд*, плей-офф"></textarea></label>
+<label class="wide">Публичные каналы Telegram<textarea rows="5" id="sources" required placeholder="@sportsru 8&#10;https://t.me/flownews"></textarea><small>По одному адресу на строку. Через пробел можно задать вес от 1 до 10. Без числа вес равен 5. Доступность канала проверяется при сборе.</small></label>
+</div></section>
+<section><h2><b class="num">03</b>Голос редакции</h2><div class="fields">
+<label class="wide">Как писать новости<textarea rows="3" id="editorial" maxlength="500" placeholder="Главный факт в первой строке. Отмечай, что изменилось для клуба."></textarea></label>
+<label>Комментарий к посту<select id="mode"><option value="fan">Реплика болельщика</option><option value="author">Мнение автора</option><option value="off">Без комментария</option></select></label>
+<label id="spacing">Постов между репликами<input type="number" id="gap" min="0" max="20" required></label>
+<label class="wide" id="signature">Подпись мнения<input id="label" maxlength="32" placeholder="Мнение автора"></label>
+<label class="wide" id="tonebox">Тон комментария<textarea id="tone" rows="2" maxlength="300" placeholder="Дружелюбно, с лёгкой иронией."></textarea>
+<small>Реплика появится, только если уместна. Подпись добавится автоматически.</small></label>
+</div></section>
+<section><h2><b class="num">04</b>Дизайн карточек</h2><div class="fields">
+<label class="wide">Подпись на изображении<input id="footer" required maxlength="28"></label>
+<div class="palette wide"><label>Основа<input id="primary" type="color"></label><label>Фон<input id="panel" type="color"></label><label>Акцент<input id="accent" type="color"></label><label>Подпись<input id="footer_color" type="color"></label></div>
+<label class="wide">Основной референс<input id="reference" list="options" maxlength="240" placeholder="auto"><datalist id="options"><option value="auto">Собрать из палитры</option><option value="assets/brand/reference/channel-style.jpg">Стадион</option><option value="assets/brand/reference/channel-feature.jpg">Портрет</option></datalist><small>Введите auto для четырёх образцов из палитры. Для своего стиля скопируйте квадратный JPG, PNG или WebP от 1024 пикселей в profiles/images/ и укажите путь к нему от корня проекта.</small></label>
+<label class="wide">Свет, фактура и настроение<textarea rows="3" id="look" maxlength="360"></textarea></label>
+</div></section>
+<details><summary>Дополнительные референсы</summary>
+<p>В режиме auto можно заменить любой из трёх стилей своим. При выборе файла без дополнительных стилей все сюжеты получат основной образец.</p><div id="styles" class="fields"></div></details>
+<details><summary>Время и свежесть новостей</summary><div class="fields">
+<label class="wide">Время выхода по Москве<textarea id="windows" rows="2"></textarea><small>Сначала точное открытие, затем диапазоны через запятую. Для каждого окна нужна отдельная новость. Учитывайте время запуска автоматики.</small></label>
+<label class="wide">Глубина поиска по этапам, часы<input id="hours"><small>Три значения от 1 до 72 по возрастанию. Для результатов и стартовых составов действует лимит 30 минут к выпуску.</small></label>
+</div></details>
+</form>
+<aside>
+<div class="overline">Эскиз поста<span id="summary"></span></div>
+<div id="art">
+<svg viewBox="0 0 360 360" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+<g transform="rotate(-27 180 180)"><circle cx="180" cy="180" r="138"/><circle cx="180" cy="180" r="161" stroke-width="30" opacity=".21"/><path d="M42 180h276M180 42v276M54 124Q180 199 306 124M54 236Q180 161 306 236M180 42Q340 180 180 318M180 42Q20 180 180 318"/><circle cx="180" cy="180" r="65"/></g></svg>
+<span id="badge">РЕЗУЛЬТАТ</span><div id="scoreline"></div><div id="foot"></div>
+</div>
+<div class="post"><h3 id="headline"></h3><p id="remark"></p></div>
+<div class="test"><label>Проверить ключевые слова<input id="test" placeholder="Вставьте заголовок"></label><small id="hit" aria-live="polite"></small></div>
+<h3>Подключение</h3><p id="hint"></p><pre class="code" id="command"></pre>
+<small>Эскиз показывает палитру и подпись. Команда проверит файлы и соберёт примеры вёрстки локально. Публикаций и запросов к ИИ нет.</small>
+<button class="primary save" id="save">Скачать JSON</button><p role="status" id="status"></p>
+</aside>
+</div></main>
+<script type="application/json" id="presets">{"football": {"name": "Футбольный канал", "sport": "Футбол", "topic": "мировой клубный футбол", "visual": {"reference": "assets/brand/reference/channel-style.jpg", "footer": "GOL88.RU", "footer_color": "#D4BA5B", "look": "Тёплый контровой свет и прохладные глубокие тени. Мягкие блики на дальнем плане. Сохрани место и время съёмки, не переноси трибуны из образца.", "references": {"pace": {"file": "assets/brand/reference/channel-pace.jpg", "look": "Короткие диагональные блики только по краям фона, чёткая фактура в фокусе. Не размывай людей и мяч. Не добавляй траву, капли или разметку."}, "feature": {"file": "assets/brand/reference/channel-feature.jpg", "look": "Мягкий боковой свет, узкий золотистый отблеск и бархатные тени для портрета. Не переноси ткань, полосы или цвет формы из образца."}, "tactics": {"file": "assets/brand/reference/channel-tactics.jpg", "look": "Матовая зелёная поверхность. Тонкие золотые штрихи только у внешнего края. Центр ровный. Разметку поля и точки с образца не копируй."}}, "primary": "#0B5D28", "panel": "#133F27", "accent": "#FFD100"}, "sources": [{"handle": "sportsru", "weight": 10}, {"handle": "championat", "weight": 9}, {"handle": "sportsrufootball", "weight": 9}, {"handle": "match_tv", "weight": 8}, {"handle": "okkosport", "weight": 8}, {"handle": "matchpremier", "weight": 7}, {"handle": "sportexpress", "weight": 7}, {"handle": "transfermarktru", "weight": 7}, {"handle": "sovsport", "weight": 6}, {"handle": "premierliga", "weight": 6}, {"handle": "tass_sport", "weight": 4}]}, "epl": {"name": "Английская премьер-лига", "sport": "Футбол", "topic": "АПЛ и новости английских клубов", "include": ["АПЛ", "английская премьер-лиг*", "английской премьер-лиг*", "premier league", "манчестер юнайтед", "манчестер сити", "ливерпул*", "арсенал*", "челси", "тоттенхэм*", "астон вилл*", "ньюкасл*", "брентфорд*", "эвертон*", "брайтон*", "фулхэм*", "вест хэм*", "кристал пэлас*", "борнмут*", "ноттингем форест*", "вулверхэмптон*", "лидс*", "сандерленд*"], "exclude": ["арсенал тула", "тульск*", "казахстанск*"], "prioritize": ["АПЛ", "таблиц*", "дерби"], "sources": [{"handle": "sportsrufootball", "weight": 10}, "@sportexpress", "@championat", "@match_tv"], "editorial": "Отдавай предпочтение событиям самой лиги. Важны последствия для турнирной таблицы, если они прямо указаны в источнике.", "voice": {"mode": "fan", "tone": "Как на трибуне. Умная ирония без выпадов в адрес соперников.", "gap": 2}, "crests": true, "icon": "⚽", "visual": {"footer": "ENGLISH LEAGUE", "primary": "#48256F", "panel": "#241536", "accent": "#69F4BD", "reference": "auto", "look": "Тёмный фон с фиолетовым оттенком, холодный мятный краевой свет. Не перекрашивай форму."}}, "arsenal": {"name": "Лондонский Арсенал", "sport": "Футбол", "topic": "Лондонский «Арсенал», его матчи, команда и трансферы", "include": ["арсенал*", "arsenal", "канонир*", "артет*", "сака", "эдегор*"], "exclude": ["тул*", "дзержинск*", "оружейник*", "женск*"], "prioritize": ["официально", "состав*", "контракт*"], "sources": [{"handle": "sportsrufootball", "weight": 9}, "@championat", "https://t.me/sportexpress"], "editorial": "Для болельщиков клуба. Сразу назови, что изменилось для команды. Слухи всегда атрибутируй. Случайное упоминание клуба пропускай.", "voice": {"mode": "author", "tone": "Аналитично, с симпатией к клубу. Оцени конкретное решение, избегай пафоса.", "gap": 1, "label": "Взгляд автора"}, "crests": true, "icon": "⚽", "visual": {"footer": "NORTH LONDON", "primary": "#B21A35", "panel": "#291323", "accent": "#FFC8AF", "footer_color": "#FFDAC5", "reference": "auto", "look": "Глубокие бордовые тени, мягкий свет на лице и тонкий алый блик сбоку. Сохрани настоящую форму и окружение.", "references": {"pace": {"file": "auto", "look": "Резкая динамика движения, красные краевые блики только на фоне."}, "tactics": {"file": "auto", "look": "Матовая бордовая подложка без линий и рисунков под данными."}}}}, "hockey": {"name": "Большой лёд", "sport": "Хоккей", "topic": "КХЛ и НХЛ, матчи и игроки", "include": ["хокке*", "КХЛ", "НХЛ", "NHL", "шайб*", "овечкин*", "панарин*", "макдэвид*", "кубок стэнли", "кубка стэнли", "кубок гагарина", "кубка гагарина", "ак барс*"], "exclude": ["футбол*", "хоккей с мячом", "НБА"], "prioritize": ["рекорд*", "плей-офф", "обмен*"], "sources": [{"handle": "championat", "weight": 9}, "@sportsru", "sportexpress", "@match_tv"], "editorial": "Различай основное время, овертайм и буллиты. Не смешивай голы и передачи, очки команды и личные очки.", "voice": {"mode": "author", "tone": "Короткий спокойный разбор для тех, кто следит за хоккеем. Одна деталь, один вывод.", "gap": 1, "label": "Мнение редакции"}, "icon": "🏒", "crests": false, "visual": {"footer": "БОЛЬШОЙ ЛЁД", "primary": "#114C84", "panel": "#102337", "accent": "#80E5FF", "reference": "auto", "look": "Холодный свет ледовой арены и синие тени. Сохрани клюшки, шайбу, шлемы и разметку там, где они реально есть. Не переноси объекты образца."}}, "basketball": {"name": "Три очка", "sport": "Баскетбол", "topic": "НБА и баскетбольная Евролига", "include": ["баскетбол*", "НБА", "NBA", "трёхочков*", "лейкерс", "селтикс", "йокич*", "дончич*", "леброн*"], "exclude": ["футбол*", "хокке*", "НХЛ"], "prioritize": ["плей-офф", "рекорд*", "трипл-дабл*"], "sources": ["sportsru", {"handle": "championat", "weight": 8}, "@match_tv"], "editorial": "Пиши лаконично. Указывай, к какому периоду относятся очки, подборы и передачи. Отделяй счёт серии от счёта встречи.", "voice": {"mode": "off"}, "crests": false, "icon": "🏀", "score": "points", "visual": {"footer": "ТРИ ОЧКА", "primary": "#78382B", "panel": "#231C29", "accent": "#FFB56F", "reference": "auto", "look": "Тёплое освещение паркета и мягкое свечение трибун. Оставь реальную площадку, мяч и кольцо, если они на фото."}}}</script>
+<script>
+"use strict";
+const by=id=>document.getElementById(id), val=id=>by(id).value.trim(), put=(id,value)=>by(id).value=value??'';
+const text=(id,value)=>by(id).textContent=value, line=id=>val(id).replace(/\s*\n\s*/g,' ');
+const sets=JSON.parse(by('presets').textContent), styles={pace:'Динамика и счёт',feature:'Портрет и цитата',tactics:'Таблицы и схемы'};
+const colours=['primary','panel','accent','footer_color'], keys=['include','exclude','prioritize'];
+const split=id=>val(id).split(/[,\n]/).map(s=>s.trim()).filter(Boolean), soccer=()=>/^(футбол|football)$/i.test(val('sport'));
+const defaults=sets.football.visual, times=['10:00','13:30-14:30','16:30-17:30','19:30-20:30'];
+const fileName=()=>/^[a-z][a-z0-9-]{0,39}$/.test(val('slug')) && val('slug')!=='football'?val('slug'):'';
+let dirty=false, previous='football';
+for(const [id,name] of Object.entries(styles)){
+  const label=document.createElement('label'), file=document.createElement('input'), look=document.createElement('textarea');
+  label.className='wide';label.textContent=name;file.id=id;file.maxLength=240;file.placeholder='Путь к файлу';
+  look.id=id+'Look';look.maxLength=360;look.rows=2;look.placeholder='Описание света';look.setAttribute('aria-label',name+' — свет');
+  label.append(file,look);by('styles').append(label);
+}
+function status(msg,error=false){
+  text('status',msg);by('status').className=error?'error':'';
+  if(error)by('status').scrollIntoView({block:'center'});
+}
+function fill(d,id){
+  const v=d.visual||{}, voice=d.voice||{};
+  put('slug',id==='football'?'my-football':id);
+  for(const key of ['name','sport','topic','editorial'])put(key,d[key]);
+  put('score',d.score||'standard');put('icon',d.icon||(soccer()?'⚽':'🏅'));by('crests').checked=d.crests??soccer();
+  for(const key of keys)put(key,(d[key]||[]).join(', '));
+  put('sources',(d.sources||[]).map(row=>typeof row==='string'?row:row.handle+' '+(row.weight??5)).join('\n'));
+  put('mode',voice.mode||'fan');put('gap',voice.gap??1);put('label',voice.label);put('tone',voice.tone);
+  for(const key of ['footer','reference','look'])put(key,v[key]);
+  if(!d.visual||(!soccer()&&!v.reference))put('reference','auto');
+  for(const key of colours)put(key,v[key]||(key==='footer_color'?v.accent:'')||defaults[key]);
+  for(const id of Object.keys(styles)){
+    const style=v.references?.[id];put(id,style?.file);put(id+'Look',style?.look);
+  }
+  put('windows',(d.windows||times).join(', '));put('hours',(d.hours||[8,20,36]).join(', '));
+  put('test','');dirty=false;status('');refresh();
+}
+function keywordTest(){
+  const norm=s=>s.toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ');
+  const sample=norm(val('test'));
+  const hit=id=>split(id).find(word=>{
+    const prefix=word.endsWith('*'), raw=norm(prefix?word.slice(0,-1):word);
+    if(!raw)return false;
+    const literal=Array.from(raw,c=>'\\^$.*+?()[]{}|'.includes(c)?'\\'+c:c).join('');
+    const bound='[^\\p{L}\\p{N}_]';
+    return new RegExp('(?:^|'+bound+')'+literal+(prefix?'':'(?=$|'+bound+')'),'u').test(sample);
+  });
+  const no=hit('exclude'),yes=hit('include'),bonus=hit('prioritize'),outside=split('include').length&&!yes;
+  by('hit').className=sample&&(no||outside)?'no':'';
+  text('hit',!sample?'Проверяются только слова темы и исключения.':no?'Исключено по «'+no+'»':outside?'Нет совпадений с темой':
+    (yes?'Совпадение «'+yes+'»':'Тематических ограничений нет')+(bonus?' · Приоритет «'+bonus+'»':''));
+}
+function refresh(){
+  const mode=val('mode'), score=val('score'), id=fileName();
+  by('crests').disabled=!soccer();if(!soccer())by('crests').checked=false;
+  by('spacing').style.display=by('tonebox').style.display=mode==='off'?'none':'block';
+  by('gap').disabled=mode==='off';by('signature').style.display=mode==='author'?'block':'none';
+  const s=by('art').style;
+  s.setProperty('--shade',val('panel'));s.setProperty('--base',val('primary'));s.setProperty('--light',val('accent'));
+  by('remark').style.borderColor=val('primary');by('foot').style.color=val('footer_color');
+  const rgb=val('accent').slice(1).match(/../g).map(x=>parseInt(x,16));
+  by('badge').style.color=rgb[0]*.299+rgb[1]*.587+rgb[2]*.114<140?'white':'#14243a';
+  text('foot',val('footer'));text('badge',score==='none'?'СОБЫТИЕ':'РЕЗУЛЬТАТ');
+  text('scoreline',score==='none'?'ФИНАЛ':score==='points'?'112 : 108':'3 : 2');
+  text('headline',(val('icon')||'🏅')+' '+(val('name')||'Мой канал'));
+  by('remark').style.display=mode==='off'?'none':'block';
+  text('remark',mode==='author'?(val('label')||'Мнение автора')+' — концовка решила всё.':'Вот это концовка!');
+  text('summary','Источников '+val('sources').split('\n').filter(s=>s.trim()).length+' · Окон '+split('windows').length);
+  text('hint',id?'Поместите '+id+'.json в profiles/. Для запуска задайте TGNEWS_PROFILE='+id+' и адреса NEWS_CHANNEL_ID_'+id.replaceAll('-','_').toUpperCase()+' и ADS_CHANNEL_'+id.replaceAll('-','_').toUpperCase()+'.':'Укажите имя файла. football зарезервировано для основного канала.');
+  by('hint').style.overflowWrap='anywhere';
+  text('command',id?'python3 scripts/channel_profile.py '+id+' --preview':'');keywordTest();
+}
+function ensure(ok,msg){if(!ok)throw new Error(msg)}
+function readForm(){
+  const id=fileName();ensure(id,'Укажите имя файла. Имя football зарезервировано.');
+  const data={name:val('name'),sport:val('sport'),topic:val('topic'),score:val('score'),crests:by('crests').checked};
+  ensure(data.name&&data.sport&&data.topic&&val('footer'),'Заполните название, вид спорта, тему и подпись изображения.');
+  if(val('icon')){
+    ensure(/^[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D]+$/u.test(val('icon')),'Для знака канала выберите эмодзи.');
+    data.icon=val('icon');
+  }
+  for(const key of keys){
+    const list=split(key);
+    ensure(list.length<=250&&list.every(x=>x.length<=70&&/[\p{L}\p{N}]/u.test(x)&&!x.slice(0,-1).includes('*')),'Проверьте ключевые слова. До 250 фраз по 70 символов, звёздочка только в конце.');
+    if(list.length)data[key]=list;
+  }
+  ensure(soccer()||data.include,'Для выбранного вида спорта нужны ключевые слова.');
+  const seen=new Set();
+  data.sources=val('sources').split('\n').map(x=>x.trim()).filter(Boolean).map(raw=>{
+    const m=raw.match(/^(?:@|(?:https?:\/\/)?t\.me\/(?:s\/)?)?([a-z][a-z0-9_]{3,31})\/?(?:\s+([1-9]|10))?$/i);
+    ensure(m,'Проверьте адрес и вес канала в строке «'+raw+'».');
+    const handle=m[1].toLowerCase();ensure(!seen.has(handle),'Источник @'+handle+' повторяется.');seen.add(handle);
+    return m[2]?{handle,weight:Number(m[2])}:'@'+handle;
+  });
+  ensure(data.sources.length,'Добавьте хотя бы один источник.');
+  if(line('editorial'))data.editorial=line('editorial');
+  const voice=data.voice={mode:val('mode')};
+  voice.gap=Number(val('gap')||1);
+  if(val('label'))voice.label=val('label');
+  if(line('tone'))voice.tone=line('tone');
+  const v=data.visual={footer:val('footer')};
+  for(const key of colours)v[key]=val(key).toUpperCase();
+  function image(path){
+    if(path==='auto')return path;
+    ensure(!path.split('/').includes('..')&&/^(assets|profiles)\/[^\\]+\.(jpe?g|webp|png)$/i.test(path),'Укажите путь к изображению внутри profiles/ или assets/.');return path;
+  }
+  if(val('reference'))v.reference=image(val('reference'));
+  else if(!soccer())v.reference='auto';
+  if(line('look'))v.look=line('look');
+  for(const key of Object.keys(styles)){
+    if(!val(key)&&!line(key+'Look'))continue;
+    ensure(val(key)&&line(key+'Look'),'Добавьте файл и описание для стиля «'+styles[key]+'».');
+    (v.references??={})[key]={file:image(val(key)),look:line(key+'Look')};
+  }
+  data.hours=split('hours').map(Number);
+  ensure(data.hours.length===3&&data.hours.every((h,i,a)=>Number.isInteger(h)&&h>=1&&h<=72&&(!i||h>=a[i-1])),'Введите три окна свежести по возрастанию от 1 до 72 часов.');
+  data.windows=split('windows');
+  function minutes(t){
+    ensure(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t),'Проверьте время по образцу 10:00, 13:30-14:30.');
+    return Number(t.slice(0,2))*60+Number(t.slice(3));
+  }
+  let end=minutes(data.windows[0])+30;
+  ensure(end>=510&&end<1440,'Открытие возможно с 08:00 до 23:29.');
+  for(const range of data.windows.slice(1)){
+    const pair=range.split('-').map(x=>minutes(x.trim()));
+    ensure(pair.length===2&&pair[0]>=end+15&&pair[1]>=pair[0],'Оставьте минимум 15 минут между окнами. Первое заканчивается через 30 минут после открытия.');end=pair[1];
+  }
+  return data;
+}
+function save(){
+  for(const el of document.querySelectorAll('details :invalid'))el.closest('details').open=true;
+  if(!by('form').reportValidity())return;
+  try{
+    const data=readForm(), name=fileName()+'.json', a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+'\n'],{type:'application/json'}));a.download=name;
+    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);dirty=false;
+    status('Сохраните файл как profiles/'+name+' и выполните команду проверки.');
+  }catch(e){status(e.message,true)}
+}
+by('form').onsubmit=e=>e.preventDefault();
+by('form').oninput=()=>{dirty=true;status('');refresh()};
+by('test').oninput=keywordTest;
+by('sport').onchange=()=>{
+  if(!soccer()&&val('icon')==='⚽')put('icon','🏅');
+  refresh();
+};
+by('reference').onchange=()=>{
+  if(val('reference')===defaults.reference)return;
+  for(const id of Object.keys(styles)){
+    const base=defaults.references[id];
+    if(base&&val(id)===base.file&&val(id+'Look')===base.look){put(id,'');put(id+'Look','')}
+  }
+  if(val('look')===defaults.look)put('look','');
+};
+by('preset').onchange=()=>{
+  const id=val('preset');
+  if(dirty&&!confirm('Заменить текущие настройки шаблоном?')){put('preset',previous);return}
+  fill(sets[id]||{},id==='blank'?'':id);previous=id;
+};
+by('save').onclick=by('saveTop').onclick=save;
+by('open').onclick=()=>by('file').click();
+by('file').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try{
+    ensure(file.size<1000000,'Выберите JSON до 1 МБ.');
+    const data=JSON.parse(await file.text());
+    ensure(data.name&&data.sport&&data.topic&&Array.isArray(data.sources)&&data.visual?.footer,'Выберите JSON из profiles/. Основной канал доступен в шаблонах.');
+    ensure(Object.keys(data).every(k=>['name','sport','topic',...keys,'sources','voice','editorial','icon','crests','visual','score','hours','windows'].includes(k)),'Файл содержит неизвестные настройки. Проверьте версию редактора.');
+    ensure(!data.voice?.mode||['off','fan','author'].includes(data.voice.mode),'Неизвестный режим комментария.');
+    ensure(!data.score||['standard','points','none'].includes(data.score),'Неизвестный вид счёта.');
+    if(dirty&&!confirm('Заменить текущие настройки файлом?'))return;
+    fill(data,file.name.replace(/\.json$/i,''));put('preset','custom');previous='custom';
+  }catch(e){status('Не удалось открыть профиль. '+e.message,true)}
+  finally{e.target.value=''}
+};
+fill(sets.football,'football');
+</script>
+</html>

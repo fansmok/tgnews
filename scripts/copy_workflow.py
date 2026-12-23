@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from newsagent.channel import file as channel_file
-from newsagent.channel import prompt_rules, topic
+from newsagent.channel import direction, prompt_rules, topic
 from newsagent.copytext import source_for_copy
 from newsagent.runtime import read_json, write_json
 from write_copy import SITE_RULE, TELEGRAM_RULE, from_telegram, image_note
@@ -66,7 +66,7 @@ def prepare_fallback(folder: Path) -> list[str]:
     if not missing:
         brief.unlink(missing_ok=True)
         return []
-    lines = ["Запиши только " + ", ".join(missing), f"Тема — {topic()}"]
+    lines = ["Запиши только " + ", ".join(missing), direction() or f"Тема — {topic()}"]
     if "copy.json" in missing:
         lines += [prompt_rules(channel_file("editorial").read_text(encoding="utf-8")),
                   TELEGRAM_RULE if from_telegram(story) else SITE_RULE]

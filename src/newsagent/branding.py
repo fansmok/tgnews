@@ -5,9 +5,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from newsagent.channel import file as channel_file
+from newsagent.channel import brand, football
 from newsagent.channel import footer as channel_footer
-from newsagent.runtime import read_json, repo_root
+from newsagent.runtime import profile_id, repo_root
 
 
 def _hex_rgba(value: str) -> tuple[int, int, int, int]:
@@ -16,7 +16,7 @@ def _hex_rgba(value: str) -> tuple[int, int, int, int]:
 
 
 def brand_spec() -> dict:
-    return read_json(channel_file("brand"))
+    return brand()
 
 
 _colors = brand_spec()["colors"]
@@ -235,6 +235,8 @@ def badge_label(story: dict, copy: dict | None, template: str) -> str:
                 return "ТРАВМА"
             if re.search(r"увол|отставк|sack|fired|dismiss", title, re.I):
                 return "ОТСТАВКА"
+        if template == "meme" and not football():
+            return "МОМЕНТ"
         return _TEMPLATE_BADGE[template]
     blob = _card_text(story, copy)
     if uncertain := _qualification(story, title):
@@ -542,7 +544,7 @@ def _layout_slots(width: int, height: int, template: str, label: str) -> dict:
     logo_size = max(58, int(min(width, height) * 0.095))
     logo = (margin + bar, height - margin - logo_size, logo_size, logo_size)
     chip_h = max(28, logo_size // 2)
-    chip = draw_chip("ФУТБОЛ 24/7", chip_h)
+    chip = draw_chip("ФУТБОЛ 24/7" if profile_id() == "football" else channel_footer(), chip_h)
     chip_box = (width - margin - chip.width, logo[1] + (logo_size - chip.height) // 2, chip.width, chip.height)
     footer = (
         logo[0] + logo_size + margin // 2,
@@ -710,7 +712,7 @@ def compose(source: Image.Image, *, template: str, headline: str, footer: str, f
     canvas.alpha_composite(text_layer)
     logo = draw_logo(slots["logo"][2])
     canvas.alpha_composite(logo, (slots["logo"][0], slots["logo"][1]))
-    chip = draw_chip("ФУТБОЛ 24/7", slots["chip"][3])
+    chip = draw_chip("ФУТБОЛ 24/7" if profile_id() == "football" else channel_footer(), slots["chip"][3])
     canvas.alpha_composite(chip, (slots["chip"][0], slots["chip"][1]))
     frame = draw_frame(width, height, max(12, width // 48), max(4, width // 180))
     canvas.alpha_composite(frame)
@@ -763,7 +765,7 @@ def compose_infographic(source: Image.Image, *, label: str, footer: str | None =
 
     badge_w = min(int(side * 0.5), badge_width("news", label, badge_h))
     badge = (margin, margin, badge_w, badge_h)
-    chip = draw_chip("ФУТБОЛ 24/7", max(28, badge_h * 3 // 4))
+    chip = draw_chip("ФУТБОЛ 24/7" if profile_id() == "football" else channel_footer(), max(28, badge_h * 3 // 4))
     chip_box = (side - margin - chip.width, margin + (badge_h - chip.height) // 2, chip.width, chip.height)
     logo = (margin, side - margin - logo_size, logo_size, logo_size)
     footer_box = (logo[0] + logo_size + margin // 2, logo[1], side // 2, logo_size)
@@ -845,7 +847,7 @@ def save_element_kit(target: Path) -> list[str]:
         "wordmark.png": draw_wordmark(1400),
         "stripes.png": draw_stripes(720, 420),
         "frame.png": draw_frame(1280, 720, 28, 14),
-        "chip-247.png": draw_chip("ФУТБОЛ 24/7", 160),
+        "chip-247.png": draw_chip("ФУТБОЛ 24/7" if profile_id() == "football" else channel_footer(), 160),
     }
     for key, item in brand_spec()["templates"].items():
         height = 280

@@ -8,7 +8,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from newsagent.ads import latest_versions
-from newsagent.runtime import MSK, file_lock, iso, parse_iso, read_json, repo_root, write_json
+from newsagent.runtime import memory_dir, MSK, file_lock, iso, parse_iso, read_json, repo_root, write_json
 
 # Веб-превью канала может отставать на минуты: свежий текст из вебхука берётся, даже если его ещё не видно.
 INBOX_FRESH = timedelta(minutes=15)
@@ -197,7 +197,7 @@ def messages_from_updates(payload: dict, channel: str) -> tuple[list[dict], int 
 
 
 def inbox_path():
-    return repo_root() / "memory" / "ads-inbox.json"
+    return memory_dir(repo_root()) / "ads-inbox.json"
 
 
 def read_inbox() -> list[dict]:

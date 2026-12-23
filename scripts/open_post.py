@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import memory_dir, profile_id, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 
 def main() -> int:
@@ -25,7 +25,7 @@ def main() -> int:
     moment = parse_iso(args.publish_at)
     stamp = moment.strftime("%H%M")
     run_id = f"R-{moment.strftime('%Y%m%d')}-{stamp}-{args.reason[:3]}"
-    run_dir = root / "memory" / "runs" / run_id
+    run_dir = memory_dir(root) / "runs" / run_id
     result_path = run_dir / "publish-result.json"
     if result_path.exists() and read_json(result_path).get("status") in {"sent", "scheduled", "delivery_unknown", "queued"}:
         print("SLOT_BUSY")
@@ -49,6 +49,7 @@ def main() -> int:
     now = now_msk()
     context = {
         "run_id": run_id,
+        "profile": profile_id(),
         "started_at": iso(now),
         "timezone": "Europe/Moscow",
         "publish_allow": os.environ.get("PUBLISH_ALLOW", "no").strip().lower() == "yes",
@@ -69,12 +70,12 @@ def main() -> int:
             "now": iso(now),
         },
     )
-    ads_path = root / "memory" / "day-ads.json"
+    ads_path = memory_dir(root) / "day-ads.json"
     if ads_path.exists():
         write_json(run_dir / "ads.json", read_json(ads_path))
     else:
         write_json(run_dir / "ads.json", {"status": "ok", "slots": [], "items": []})
-    batch_path = root / "memory" / "batch-urls.json"
+    batch_path = memory_dir(root) / "batch-urls.json"
     urls = []
     if batch_path.exists():
         payload = read_json(batch_path)
