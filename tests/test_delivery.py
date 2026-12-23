@@ -195,6 +195,10 @@ def test_channel_error_does_not_spend_credits_on_replacements(ready, monkeypatch
     result = pipeline.stage_release(None)
     assert result["published"] == 0
     assert result["posts"][0]["status"] == status
+    if status == "delivery_unknown":
+        assert result["needs_reconciliation"][0]["publish_at"] == iso(WHEN) and not result.get("unfilled")
+    elif status != "dry_run":
+        assert result["unfilled"][0]["publish_at"] == iso(WHEN)
 
 
 def test_critic_sees_exact_cutoff_and_cannot_sign_a_changed_version(ready, monkeypatch):
@@ -252,3 +256,123 @@ def test_changed_approval_goes_back_to_critic_without_another_cover(ready, monke
     assert pipeline.stage_release(None) == 0
     assert '"status":"needs_critic"' in capsys.readouterr().out
     assert (ready / "critic-brief.md").exists() and not (ready / "critic.json").exists()
+
+
+def test_new_ad_during_final_wait_blocks_live_send(ready, monkeypatch):
+    current = [WHEN - timedelta(seconds=8)]
+    monkeypatch.setattr(publish, "now_msk", lambda: current[0])
+
+    def new_ad(seconds):
+        assert seconds == 8
+        current[0] = WHEN
+        write_json(ready.parents[1] / "day-ads.json", {"items": [{"time": iso(WHEN)}]})
+
+    monkeypatch.setattr(publish.time, "sleep", new_ad)
+    assert publish.main() == 1
+    assert read_json(ready / "publish-result.json")["status"] == "abort_slot_in_pause"
+
+
+def test_cancelled_ad_cannot_trigger_a_live_overwrite(ready):
+    write_json(ready / "slot-plan.json", {"publish_at": iso(WHEN), "reason": "ad_overwrite"})
+    write_json(ready / "ads.json", {"items": [{"time": iso(WHEN - timedelta(hours=1))}]})
+    write_json(ready.parents[1] / "day-ads.json", {"items": []})
+    assert publish.main() == 1
+    assert read_json(ready / "publish-result.json")["status"] == "abort_ad_changed"
+
+
+@pytest.mark.parametrize("minutes", [-10, 12])
+def test_nearby_scheduled_post_blocks_another_schedule(ready, monkeypatch, minutes):
+    posts = [{"date": WHEN + timedelta(minutes=minutes), "text": "Новости другой команды", "scheduled": True, "id": 7}]
+    monkeypatch.setattr(telegram_user, "channel_posts", lambda _: posts)
+    assert publish.main() == 1
+    assert read_json(ready / "publish-result.json")["status"] == "abort_too_close"
+
+
+@pytest.mark.parametrize("subtype", ["lineup", "results"])
+def test_match_only_visible_in_infographic_is_rejected_before_paid_work(ready, monkeypatch, subtype):
+    story = read_json(ready / "story.json")
+    story.update(action="news", image_facts={"subtype": subtype}, published_at=iso(WHEN - timedelta(minutes=30, seconds=1)))
+    write_json(ready / "story.json", story)
+    assert machine_check(ready)["checks"]["stale"]["status"] == "FAIL"
+    monkeypatch.setattr(pipeline, "_channel_taken_minutes", set)
+    monkeypatch.setattr(pipeline, "_prepare_photo", lambda _: {"problems": []})
+    monkeypatch.setattr(pipeline, "_write_copy", lambda _: pytest.fail("paid copy"))
+    monkeypatch.setattr(pipeline, "design_chain", lambda *_: pytest.fail("paid picture"))
+    result, code = pipeline.produce_run(str(ready))
+    assert code == 2 and result["reason"] == "match_at_slot"
+    story.update(published_at=iso(WHEN - timedelta(minutes=30)))
+    write_json(ready / "story.json", story)
+    assert machine_check(ready)["checks"]["stale"]["status"] == "PASS"
+
+
+def test_postponement_does_not_schedule_an_expired_result(ready, monkeypatch):
+    conn = connect(ready.parents[1] / "news.db")
+    story = read_json(ready / "story.json")
+    write_json(ready / "story.json", {**story, "action": "result"})
+    row = {"message_id": "7", "publish_at": WHEN, "status": "scheduled", "run_id": ready.name}
+    monkeypatch.setattr(ads_watch, "user_ready", lambda: True)
+    monkeypatch.setattr(ads_watch, "reschedule_user", lambda *a: pytest.fail("stale schedule"))
+    dropped = []
+    monkeypatch.setattr(telegram_user, "delete_messages", lambda chat, ids, scheduled: dropped.extend(ids))
+    ok, detail = ads_watch.mover(conn, "@example")(row, WHEN + timedelta(minutes=10))
+    assert not ok and dropped == [7] and "match_at_slot" in detail
+    assert read_json(ready / "publish-result.json")["status"] == "skipped"
+
+
+def test_successful_postponement_with_lost_reply_is_not_deleted(ready, monkeypatch):
+    conn = connect(ready.parents[1] / "news.db")
+    row = {"message_id": "7", "publish_at": WHEN, "status": "scheduled", "run_id": ready.name}
+    ads_watch.set_slot_status(conn, WHEN, "scheduled", ready.name, "7")
+    new = WHEN + timedelta(hours=1)
+
+    def accepted_then_timeout(*args):
+        raise httpx.ReadTimeout("offline")
+
+    monkeypatch.setattr(ads_watch, "user_ready", lambda: True)
+    monkeypatch.setattr(ads_watch, "reschedule_user", accepted_then_timeout)
+    monkeypatch.setattr(telegram_user, "channel_posts", lambda _: [{"scheduled": True, "date": new, "id": 7}])
+    monkeypatch.setattr(telegram_user, "delete_messages", lambda *a, **k: pytest.fail("unexpected deletion"))
+    assert ads_watch.mover(conn, "@example")(row, new)[0]
+    assert occupied_slots(conn) == {new}
+
+
+def test_bot_queue_does_not_retry_after_timeout(ready, monkeypatch):
+    conn = connect(ready.parents[1] / "news.db")
+    ads_watch.set_slot_status(conn, WHEN, "queued", ready.name)
+    entry = {"run_dir": str(ready), "publish_at": iso(WHEN), "url": read_json(ready / "story.json")["url"]}
+    monkeypatch.setattr(ads_watch, "now_msk", lambda: WHEN)
+    calls = []
+
+    def timeout(*args):
+        calls.append(1)
+        assert read_json(ready / "publish-result.json")["status"] == "delivery_unknown"
+        raise httpx.ReadTimeout("offline")
+
+    monkeypatch.setattr(ads_watch, "send_bot", timeout)
+    assert ads_watch._send_entry(entry)[0] == ads_watch._send_entry(entry)[0] == "delivery_unknown"
+    assert calls == [1] and occupied_slots(conn) == {WHEN}
+
+
+def test_queue_rejects_changed_photo(ready, monkeypatch):
+    conn = connect(ready.parents[1] / "news.db")
+    ads_watch.set_slot_status(conn, WHEN, "queued", ready.name)
+    (ready / "designed.jpg").write_bytes(b"changed")
+    monkeypatch.setattr(ads_watch, "send_bot", lambda *a: pytest.fail("unapproved send"))
+    entry = {"run_dir": str(ready), "publish_at": iso(WHEN), "url": read_json(ready / "story.json")["url"]}
+    assert ads_watch._send_entry(entry)[0] == "failed"
+
+
+def test_replan_before_outbox_lock(ready, monkeypatch):
+    steps = []
+    monkeypatch.setattr(ads_watch.outbox, "queued_runs", lambda: {ready.name})
+    monkeypatch.setattr(ads_watch, "current_ads", lambda: ([], "fake"))
+    monkeypatch.setattr(ads_watch, "sync", lambda *a, **k: steps.append("replan"))
+
+    def dispatch(*args, blocked, **kwargs):
+        steps.append("dispatch")
+        blocked(WHEN)
+        return []
+
+    monkeypatch.setattr(ads_watch.outbox, "dispatch", dispatch)
+    ads_watch.flush_outbox()
+    assert steps == ["replan", "dispatch"]

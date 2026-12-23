@@ -6,7 +6,7 @@ from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
 BAD_URL = re.compile(r"logo|sprite|favicon|avatar|placeholder|1x1|pixel|doubleclick|adservice|banner|stitcher", re.IGNORECASE)
@@ -42,11 +42,15 @@ def acceptable(url: str, payload: bytes) -> tuple[bool, str, int, int]:
     if not (payload.startswith(b"\xff\xd8") or payload.startswith(b"\x89PNG") or payload.startswith(b"RIFF")):
         return False, "bad_magic", 0, 0
     try:
-        image = Image.open(io.BytesIO(payload))
-        image.verify()
-        image = Image.open(io.BytesIO(payload))
-        width, height = image.size
-    except (UnidentifiedImageError, OSError):
+        with Image.open(io.BytesIO(payload)) as image:
+            width, height = image.size
+            if width * height > 25_000_000 or image.format not in {"JPEG", "PNG", "WEBP"}:
+                return False, "bad_image", width, height
+            image.verify()
+        # verify() у JPEG может не заметить обрыв после заголовка.
+        with Image.open(io.BytesIO(payload)) as image:
+            image.load()
+    except (Image.DecompressionBombError, OSError, SyntaxError, ValueError):
         return False, "bad_image", 0, 0
     if min(width, height) < MIN_SIDE:
         return False, "too_small", width, height

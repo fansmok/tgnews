@@ -106,7 +106,7 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
             try:
                 posts[channel["id"]] = _decode_posts(json.loads(cache_path.read_text(encoding="utf-8")))
                 continue
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, TypeError, OSError):
                 pass
         stale.append(channel)
     with ThreadPoolExecutor(max_workers=min(8, len(stale) or 1)) as pool:
@@ -121,9 +121,8 @@ def fetch_channels(sources: dict) -> tuple[dict[str, list[dict]], list[str]]:
                 errors.append(f"{channel['id']}: {exc.__class__.__name__}")
                 continue
             posts[channel["id"]] = rows
-            (cache_dir / f"{channel['id']}-p{pages}.json").write_text(
-                json.dumps(_encode_posts(rows), ensure_ascii=False), encoding="utf-8"
-            )
+            if rows:
+                write_json(cache_dir / f"{channel['id']}-p{pages}.json", _encode_posts(rows))
     return posts, errors
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import html as html_lib
 import re
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
@@ -98,6 +99,30 @@ def reaction_issue(copy: dict) -> str:
     return ""
 
 
+def freshness_issue(story: dict, slot_at: datetime, rewritten: str = "", design: dict | None = None) -> str:
+    """Одинаковый срок годности при отборе карточки, выпуске и переносе отложки."""
+    try:
+        published = parse_iso(story["published_at"]) if story.get("published_at") else None
+    except (ValueError, TypeError):
+        return "invalid_date"
+    ages = [float(story["age_hours"])] if isinstance(story.get("age_hours"), (int, float)) else []
+    if published is not None:
+        ages.append((slot_at - published).total_seconds() / 3600)
+    age = max(ages) if ages else None
+    image_kind = (story.get("image_facts") or {}).get("subtype")
+    if (story.get("action") in {"lineup", "result"} or image_kind in {"lineup", "results"}
+            or (design or {}).get("subtype") in {"lineup", "results"}):
+        if not published or age is None or not 0 <= age <= moment_hours():
+            return "match_at_slot"
+    for text in (rewritten, story.get("post_text") or "", story.get("title") or ""):
+        issue = stale_reason(text, age, published=published, now=slot_at)
+        if issue:
+            return issue
+    if published and published > slot_at:
+        return "future"
+    return ""
+
+
 def machine_check(run_dir: Path) -> dict:
     checks: dict[str, dict] = {}
     required = [
@@ -176,16 +201,8 @@ def machine_check(run_dir: Path) -> dict:
             _ok(checks, "people")
     else:
         _ok(checks, "people", "source not russian")
-    published = parse_iso(story["published_at"]) if story.get("published_at") else None
     slot_at = parse_iso(plan["publish_at"]) if plan.get("publish_at") else now_msk()
-    ages = [float(story["age_hours"])] if isinstance(story.get("age_hours"), (int, float)) else []
-    if published is not None:
-        ages.append((slot_at - published).total_seconds() / 3600)
-    age = max(ages) if ages else None
-    stale = stale_reason(rewritten, age, published=published, now=slot_at)
-    if story.get("action") in {"lineup", "result"} or design.get("subtype") == "results":
-        if age is None or not 0 <= age <= moment_hours():
-            stale = "match_at_slot"
+    stale = freshness_issue(story, slot_at, rewritten, design)
     if stale:
         _fail(checks, "stale", stale)
     else:
@@ -245,8 +262,14 @@ def machine_check(run_dir: Path) -> dict:
         _ok(checks, "quote", "none")
 
     photo_path = run_dir / (photo.get("file") or "")
-    if photo.get("status") != "ok" or not photo_path.exists():
+    if photo.get("status") != "ok" or not photo_path.is_file():
         _fail(checks, "photo", "missing image file")
+    elif photo.get("story_url") and photo["story_url"] != story.get("url"):
+        _fail(checks, "photo", "photo belongs to another story")
+    elif telegram and story.get("image_urls") and photo.get("source_url") not in story["image_urls"]:
+        _fail(checks, "photo", "photo is not from this Telegram post")
+    elif photo.get("sha256") and hashlib.sha256(photo_path.read_bytes()).hexdigest() != photo["sha256"]:
+        _fail(checks, "photo", "downloaded image changed")
     elif int(photo.get("width") or 0) < 320 or int(photo.get("height") or 0) < 320:
         _fail(checks, "photo", "image too small")
     else:

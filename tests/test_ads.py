@@ -196,3 +196,51 @@ def test_no_ads_elsewhere_does_not_cancel_a_listed_time():
 def test_dotted_time_in_the_head_is_not_a_date():
     parsed = parse_ad_post("20.45\nВся сетка", datetime(2026, 11, 6, 9, 0, tzinfo=MSK))
     assert parsed["slots"] == ["2026-11-06T20:45:00+03:00"]
+
+
+def test_transfer_news_is_not_a_broadcast():
+    for text in ("20:00 трансфер", "Трансферы недели\n20:00", "20:00 транспорт"):
+        assert select_ad_entries([msg(text, 9)])[0]["kind"] == "regular"
+
+
+def test_multiline_and_inline_covers_belong_to_their_own_start():
+    for text in ("20:00\nПерекрываем в 21:20\n22:00", "20:00 до 21:20, 22:00", "20:00 перекрываем в 21:20 и 22:00"):
+        first, second = select_ad_entries([msg(text, 9)])
+        assert first["cover"][11:16] == "21:20"
+        assert "cover" not in second and second["time"][11:16] == "22:00"
+
+
+def test_standalone_modifiers_and_clock_rollover():
+    assert select_ad_entries([msg("20:00", 9), msg("Там 1,5 часа топа!", 11)])[0]["hold_min"] == 90
+    assert select_ad_entries([msg("23:00", 20), msg("до 00:25", 21)])[0]["cover"] == "2026-12-01T00:25:00+03:00"
+    for date in ("01.01", "01.01.2027", "01/01/27"):
+        parsed = parse_ad_post(f"{date}\n20:00", datetime(2026, 12, 31, 20, tzinfo=MSK))
+        assert parsed["slots"] == ["2027-01-01T20:00:00+03:00"]
+    assert parse_ad_post("20.10", msg("", 9)["message_at"])["slots"][0][11:16] == "20:10"
+
+
+def test_cache_edits_cancel_and_late_replays():
+    original = [msg("15:00", 8, message_id=7), msg("18:00", 10, message_id=8)]
+    cached = select_ad_entries(original, keep_source=True)
+    edit = msg("16:00", 11, message_id="7")
+    updated = select_ad_entries([edit], initial=cached, keep_source=True)
+    assert [item["time"][11:16] for item in updated] == ["16:00", "18:00"]
+    assert select_ad_entries(original, initial=updated, keep_source=True) == updated
+    assert select_ads([*original, edit]) == [item["time"] for item in updated]
+    assert select_ad_entries([msg("отмена рекламы", 12)], initial=updated) == []
+    assert select_ad_entries([msg("без рекламы", 9)], initial=updated, keep_source=True) == updated
+    assert len(select_ads([msg("20:00", 9, day=29), msg("20:00", 9)])) == 2
+
+
+def test_each_inline_placement_has_its_own_type_and_hold():
+    regular, live = select_ad_entries([msg("20:00 топ 45 минут, 22:00 трансляция топ 20 мин", 10)])
+    assert regular["kind"] == "regular" and regular["hold_min"] == 45
+    assert live["kind"] == "broadcast" and live["hold_min"] == 20
+    [regular] = select_ad_entries([msg("Реклама\n05.12\n20:00 до 21.10", 9)])
+    assert regular["cover"] == "2026-12-05T21:10:00+03:00"
+
+
+def test_same_second_cancellation_uses_telegram_message_order():
+    start, cancel = msg("18:00,20:00", 9, message_id="8"), msg("без рекламы", 9, message_id=9)
+    assert len(select_ads([start])) == 2
+    assert select_ads([cancel, start]) == []

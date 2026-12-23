@@ -216,3 +216,24 @@ def test_short_table_heading_reaches_vision_but_generic_teaser_does_not():
     table = post_to_item(_post("Таблица АПЛ после 12-го тура"), SOURCE, NOW, 8, lexicon)
     assert table is not None and table["short_post"]
     assert post_to_item(_post("Смотрите, что в АПЛ!"), SOURCE, NOW, 8, lexicon) is None
+
+
+def test_skip_bad_dates_and_view_counters_without_losing_a_channel():
+    broken = HTML.replace("2026-12-04T11:00:00+00:00", "unknown")
+    [row] = parse_public_html(broken + HTML.replace("24.4K", "1.2.3K"))
+    assert row["views"] == 0 and row["message_id"] == 1234
+    for stamp in (None, NOW + timedelta(minutes=1), NOW.replace(tzinfo=None)):
+        assert post_to_item(dict(row, message_at=stamp), SOURCE, NOW, 12, load_lexicon()) is None
+
+
+def test_next_page_timeout_preserves_the_fresh_page(monkeypatch):
+    import httpx
+    from newsagent.channels import fetch_public_posts
+
+    def get(url, **kwargs):
+        if "before=" in url:
+            raise httpx.ReadTimeout("next page")
+        return httpx.Response(200, request=httpx.Request("GET", url), text=HTML)
+
+    monkeypatch.setattr(httpx, "get", get)
+    assert [post["message_id"] for post in fetch_public_posts("sportsru", pages=2)] == [1234]

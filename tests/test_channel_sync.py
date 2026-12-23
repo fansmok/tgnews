@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -92,3 +92,49 @@ def test_web_preview_error_without_other_readers_is_loud(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(RuntimeError, match="не прочитан"):
         channels.load_messages("ads_channel")
+
+
+def test_webhook_replay_does_not_revert_an_edit_or_drop_another_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(channels, "repo_root", lambda: tmp_path)
+    edit = {"message_id": "17", "message_at": at(10), "text": "20:00"}
+    earlier = {"message_id": 17, "message_at": at(9), "text": "17:00"}
+    channels.remember_updates([edit])
+    channels.remember_updates([earlier])
+    channels.remember_updates([edit])
+    assert [m["text"] for m in channels.read_inbox()] == ["20:00"]
+    assert channels._merge_inbox([earlier], now=at(10))[0]["text"] == "20:00"
+    channels.remember_updates([dict(edit, message_at=at(10) - timedelta(days=1), message_id=16)])
+    assert len(channels.read_inbox()) == 2
+
+
+def test_empty_preview_is_not_confirmation_that_the_day_is_free(monkeypatch):
+    monkeypatch.setattr(channels, "inspect_public", lambda _: ([], False))
+    for name in ("TELEGRAM_STRING_SESSION", "TELEGRAM_BOT_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(RuntimeError, match="пустое превью"):
+        channels.load_messages("ads_channel")
+
+
+def test_manual_swap_keeps_both_runs_and_new_id_owns_replaced_minute(tmp_path):
+    conn = connect(tmp_path / "news.db")
+    set_slot_status(conn, at(14), "scheduled", "R-7", "7")
+    set_slot_status(conn, at(16), "scheduled", "R-8", "8")
+    assert adopt_channel_slots(conn, [(8, at(14)), (7, at(16))], [], at(10))["moved"] == 2
+    assert [(r["message_id"], r["run_id"]) for r in pending_slots(conn, at(10))] == [("8", "R-8"), ("7", "R-7")]
+    adopt_channel_slots(conn, [(11, at(14)), (9, at(14)), (7, at(16))], [], at(10))
+    assert [(r["message_id"], r["run_id"]) for r in pending_slots(conn, at(10))] == [("9", "telegram"), ("7", "R-7")]
+
+
+def test_adoption_does_not_resolve_uncertain_delivery_by_time_alone(tmp_path):
+    conn = connect(tmp_path / "news.db")
+    set_slot_status(conn, at(14), "delivery_unknown", "R-unknown")
+    adopt_channel_slots(conn, [(9, at(14))], [], at(10))
+    assert pending_slots(conn, at(10)) == [] and occupied_slots(conn) == {at(14)}
+
+
+def test_two_locks_cannot_own_different_seconds_in_the_same_minute(tmp_path):
+    from newsagent.memory import try_lock_slot
+
+    conn = connect(tmp_path / "news.db")
+    assert try_lock_slot(conn, at(13, 45).replace(second=1), "first")
+    assert not try_lock_slot(conn, at(13, 45).replace(second=20), "second")

@@ -364,3 +364,33 @@ def test_broadcast_breaks_start_with_the_ad():
     hot = datetime(DAY.year, DAY.month, DAY.day, 21, 10, tzinfo=MSK)
     pending = batch_slots(hot, ads, standing)
     assert [item["publish_at"].strftime("%H:%M") for item in slots_due(hot, pending, ads)] == ["21:55", "22:10", "23:10"]
+
+
+def test_opening_uses_last_safe_half_hour_when_45_minutes_do_not_fit():
+    assert day_slots(DAY, [at(8, 30)])[0] == (at(8, 0)["time"], "regular")
+
+
+def test_late_wake_only_opens_a_fresh_minute_in_the_same_window():
+    from newsagent.schedule import recover_late_regulars
+
+    regular = {"publish_at": at(14, 0)["time"], "reason": "regular"}
+    now = at(14, 7)["time"]
+    [fresh], skipped = recover_late_regulars(now, [regular], [], set())
+    assert not skipped and fresh["publish_at"] == at(14, 15)["time"]
+    assert recover_late_regulars(now, [regular], [at(14, 30)], set()) == ([], [regular["publish_at"]])
+    assert recover_late_regulars(now, [regular], [], {at(14, 20)["time"]}) == ([], [regular["publish_at"]])
+    assert recover_late_regulars(at(14, 29)["time"], [regular], [], set()) == ([], [regular["publish_at"]])
+
+
+def test_next_publish_includes_the_previous_night():
+    midnight = at(0, 0)["time"]
+    plan = next_publish(midnight + timedelta(minutes=5), [{"time": midnight - timedelta(hours=1)}])
+    assert plan["publish_at"] == midnight + timedelta(minutes=30)
+    assert plan["reason"] == "ad_overwrite"
+
+
+def test_single_slot_and_batch_prepare_at_the_same_ad_deadline():
+    for kind in ("regular", "broadcast"):
+        ads = [at(22, 0, kind=kind)]
+        assert not next_publish(at(21, 29)["time"], ads)["prepare"]
+        assert next_publish(at(21, 30)["time"], ads)["prepare"]

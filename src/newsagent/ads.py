@@ -13,9 +13,8 @@ LEAD_NOISE = re.compile(r"^[^\w]+")
 # Время в начале строки: «20:00», «18-40», «20.45».
 TIME_START = re.compile(r"^(\d{1,2})[:.-](\d{2})(?!\d)")
 # Время внутри строки — только через двоеточие: «в 20:00», «15:00, 17:00 и 19:00».
-TIME_INLINE = re.compile(r"(?<![\d:.,])(\d{1,2}):(\d{2})(?!\d)")
+TIME_INLINE = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)")
 # «перекрываем в 18:30», «до 23:00» — это конец паузы, а не новая реклама.
-COVER_PREFIX = re.compile(r"(?:перекрыва\w*\s+(?:в\s+)?|(?<!\w)до\s+)$", re.IGNORECASE)
 UNTIL_AT = re.compile(r"(?<!\w)до\s+(\d{1,2})[:.](\d{2})", re.IGNORECASE)
 # «05.12», «5/12/2026». Месяц двумя цифрами: «1.5 часа топа» — не дата.
 DATE_IN_TEXT = re.compile(r"(?<![\d.,])(\d{1,2})[./](0[1-9]|1[0-2])(?:[./](\d{2,4}))?(?![\d.,]?\d)")
@@ -31,8 +30,7 @@ EVENING_FROM_HOUR = 12
 
 
 def is_broadcast(text: str) -> bool:
-    low = (text or "").lower()
-    return any(kw in low for kw in ("трансл", "транс"))
+    return bool(re.search(r"\b(?:транс(?:а|е|у|ы|ой)?|трансл|трансляци\w*)\b", text or "", re.IGNORECASE))
 
 
 def hold_minutes(text: str) -> int | None:
@@ -42,7 +40,8 @@ def hold_minutes(text: str) -> int | None:
         return None
     value = float(match.group(1).replace(",", "."))
     minutes = value if match.group(2).lower().startswith("мин") else value * 60
-    return int(round(minutes)) if minutes > 0 else None
+    # Явно ошибочные числа из webhook не должны переполнять timedelta.
+    return round(minutes) if 0.5 < minutes <= 366 * 24 * 60 else None
 
 
 def _lines(text: str) -> list[str]:
@@ -54,25 +53,38 @@ def _clean(line: str) -> str:
     return LEAD_NOISE.sub("", line).strip()
 
 
-def _line_times(line: str) -> list[tuple[int, int]]:
-    """Времена рекламы в строке. Минута после «перекрываем в» / «до» — конец паузы, она не считается."""
+def _line_slots(line: str) -> list[tuple[int, int, str]]:
+    """Отделяем начало размещения от его уточнений до следующего времени в строке."""
     clean = _clean(line)
-    found: list[tuple[int, int]] = []
+    covers = {m.start(1) for pattern in (COVER_AT, UNTIL_AT) for m in pattern.finditer(clean)}
     start = TIME_START.match(clean)
-    if start:
-        found.append((int(start.group(1)), int(start.group(2))))
-    for match in TIME_INLINE.finditer(clean):
-        if start and match.start() == 0:
-            continue
-        before = clean[: match.start()]
-        if COVER_PREFIX.search(before) or re.search(r"перекрыва", before, re.IGNORECASE):
-            continue
-        found.append((int(match.group(1)), int(match.group(2))))
-    return [(hour, minute) for hour, minute in found if hour <= 23 and minute <= 59]
+    starts = [start] if start else []
+    starts.extend(m for m in TIME_INLINE.finditer(clean) if m.start() not in covers and m.start() != 0)
+    result = []
+    for i, match in enumerate(starts):
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if hour <= 23 and minute <= 59:
+            end = starts[i + 1].start() if i + 1 < len(starts) else len(clean)
+            begin = match.start() if i else 0
+            result.append((hour, minute, clean[begin:end]))
+    return result
 
 
-def _match_time(line: str) -> bool:
-    return bool(_line_times(line))
+def _split_date(lines: list[str]) -> tuple[list[str], re.Match | None]:
+    """05.12 перед расписанием — дата. Одиночное 20.10 остаётся временем."""
+    for i, line in enumerate(lines[:3]):
+        clean = _clean(line)
+        match = DATE_IN_TEXT.search(clean)
+        if not match:
+            continue
+        if any(m.start(1) == match.start() for pattern in (UNTIL_AT, COVER_AT) for m in pattern.finditer(clean)):
+            continue
+        if not match.start() and not match.group(3) and "." in match.group() and int(match.group(1)) <= 23:
+            header = not clean[match.end():].strip(" :—-") and not any(_line_slots(row) for row in lines[:i])
+            if not TIME_INLINE.search(clean) and not (header and any(_line_slots(row) for row in lines[i + 1:])):
+                continue
+        return [*lines[:i], clean[:match.start()] + clean[match.end():], *lines[i + 1:]], match
+    return lines, None
 
 
 def looks_like_ad_post(text: str) -> bool:
@@ -82,23 +94,24 @@ def looks_like_ad_post(text: str) -> bool:
     lowered = text.lower()
     if any(phrase in lowered for phrase in CANCEL_PHRASES):
         return True
-    if COVER_AT.search(text):
+    if COVER_AT.search(text) or UNTIL_AT.search(text) or hold_minutes(text):
         return True
-    return any(_match_time(line) for line in lines)
+    return any(_line_slots(line) for line in _split_date(lines)[0])
 
 
-def _target_date(lines: list[str], message_dt: datetime):
+def _target_date(lines: list[str], message_dt: datetime, match):
     head = " ".join(TIME_START.sub("", _clean(line)) for line in lines[:3]).lower()
     base = message_dt.astimezone(MSK).date()
     # «сегодня ночная, до 09:00 завтра» — старт сегодня. «Завтра» само по себе сдвигает день.
     if "завтра" in head and "сегодня" not in head:
         return base + timedelta(days=1)
-    match = DATE_IN_TEXT.search(head)
     if match:
         day = int(match.group(1))
         month = int(match.group(2))
         year_raw = match.group(3)
         year = base.year if not year_raw else int(year_raw)
+        if not year_raw and base.month == 12 and month == 1:
+            year += 1
         if year < 100:
             year += 2000
         try:
@@ -137,37 +150,44 @@ def _cover_after(text: str, start: datetime) -> datetime | None:
 def parse_ad_post(text: str, message_dt: datetime) -> dict | None:
     if not looks_like_ad_post(text):
         return None
-    lines = _lines(text)
-    target = _target_date(lines, message_dt)
+    lines, date_match = _split_date(_lines(text))
+    target = _target_date(lines, message_dt, date_match)
     lowered = "\n".join(lines).lower()
     cancelled = any(phrase in lowered for phrase in CANCEL_PHRASES)
-    header = [line for line in lines if not _match_time(line)]
+    rows = [(line, _line_slots(line)) for line in lines]
+    header = [line for line, slots in rows if not slots]
     header_broadcast = any(is_broadcast(line) for line in header)
     header_hold = next((hold_minutes(line) for line in header if hold_minutes(line)), None)
     items_map: dict[str, dict] = {}
-    for line in lines:
-        for hour, minute in _line_times(line):
+    previous = None
+    for line, slots in rows:
+        if not slots and previous:
+            cover = _cover_after(line, parse_iso(previous["time"]))
+            if cover:
+                previous["cover"] = iso(cover)
+        for hour, minute, fragment in slots:
             moment = _after_midnight(_clock(target, hour, minute), message_dt)
             item: dict = {
                 "time": iso(moment),
-                "kind": "broadcast" if is_broadcast(line) or header_broadcast else "regular",
+                "kind": "broadcast" if is_broadcast(fragment) or header_broadcast else "regular",
                 "label": line,
             }
-            hold = hold_minutes(line) or header_hold
+            hold = hold_minutes(fragment) or header_hold
             if hold:
                 item["hold_min"] = hold
-            cover = _cover_after(line, moment)
+            cover = _cover_after(fragment, moment)
             if cover:
                 item["cover"] = iso(cover)
             known = items_map.get(item["time"])
             if known is None or item["kind"] == "broadcast":
                 items_map[item["time"]] = item
+            previous = items_map[item["time"]]
     items = [items_map[key] for key in sorted(items_map)]
     modifier = None
     if not items and not cancelled:
         # «Там 1.5 часа топа! Перекрываем в 18:30» — уточнение к последней рекламе дня.
         joined = " ".join(lines)
-        cover_match = COVER_AT.search(joined)
+        cover_match = COVER_AT.search(joined) or UNTIL_AT.search(joined)
         cover = _clock(target, int(cover_match.group(1)), int(cover_match.group(2))) if cover_match else None
         cover = _after_midnight(cover, message_dt) if cover else None
         hold = hold_minutes(joined)
@@ -188,15 +208,21 @@ def _comparable_text(text: str) -> str:
     return " ".join((text or "").replace("\xa0", " ").split())
 
 
-def _latest_versions(messages: list[dict]) -> list[dict]:
+def latest_versions(messages: list[dict]) -> list[dict]:
     """Правка поста (тот же message_id) заменяет старую версию; повтор того же текста не нужен."""
     seen: dict = {}
     for message in messages:
-        key = message.get("message_id") or ("text", _comparable_text(message["text"]))
+        key = (str(message["message_id"]) if message.get("message_id") else
+               (message["message_at"].astimezone(MSK).date(), _comparable_text(message["text"])))
         known = seen.get(key)
         if known is None or message["message_at"] > known["message_at"]:
             seen[key] = message
-    return sorted(seen.values(), key=lambda row: row["message_at"])
+
+    def order(row: dict):
+        identifier = str(row.get("message_id") or "")
+        return row["message_at"], int(identifier) if identifier.isdecimal() else 0
+
+    return sorted(seen.values(), key=order)
 
 
 def _apply_modifier(items: dict[str, dict], target_date: str, modifier: dict) -> None:
@@ -215,39 +241,59 @@ def _apply_modifier(items: dict[str, dict], target_date: str, modifier: dict) ->
         target.pop("cover", None)
 
 
-def select_ad_entries(messages: list[dict]) -> list[dict]:
+def select_ad_entries(messages: list[dict], *, initial: list[dict] | None = None, keep_source: bool = False) -> list[dict]:
     """Все рекламы из постов канала: каждый пост добавляет свои, «без рекламы» снимает день.
 
     messages: каждый {text, message_at[, message_id]}, порядок любой.
     Возвращает [{'time': iso, 'kind': regular|broadcast[, 'hold_min': int][, 'cover': iso]}].
     """
-    items: dict[str, dict] = {}
-    for message in _latest_versions(messages):
+    items = {
+        item["time"]: {**item, "day": item.get("source_day") or parse_iso(item["time"]).date().isoformat()}
+        for item in initial or []
+    }
+    for message in latest_versions(messages):
+        stamp = message["message_at"]
+        source_id = str(message.get("message_id") or "")
+
+        def newer(entry: dict) -> bool:
+            return bool(entry.get("source_at") and parse_iso(entry["source_at"]) > stamp)
+
+        # При недоступности канала заменяем только строки, полученные из исправленного сообщения.
+        if source_id:
+            previous = [item for item in items.values() if item.get("source_id") == source_id]
+            if any(newer(item) for item in previous):
+                continue
+            for item in previous:
+                if item.get("source_at") != iso(stamp):
+                    items.pop(item["time"])
+
         parsed = parse_ad_post(message["text"], message["message_at"])
         if not parsed:
             continue
         day = parsed["target_date"]
         if parsed["cancelled"]:
-            items = {key: item for key, item in items.items() if item["day"] != day}
+            items = {key: item for key, item in items.items() if item["day"] != day or newer(item)}
             continue
         if parsed.get("modifier"):
-            _apply_modifier(items, day, parsed["modifier"])
+            _apply_modifier({k: v for k, v in items.items() if not newer(v)}, day, parsed["modifier"])
             continue
         for item in parsed["items"]:
             entry = {key: value for key, value in item.items() if key in {"time", "kind", "hold_min", "cover"}}
             entry["day"] = day
+            entry.update(source_id=source_id, source_at=iso(stamp), source_day=day)
             known = items.get(entry["time"])
             if known:
+                same_message = source_id and known.get("source_id") == source_id and known.get("source_at") == iso(stamp)
+                if newer(known) or same_message:
+                    continue
                 if known["kind"] == "broadcast":
                     entry["kind"] = "broadcast"
                 for key in ("hold_min", "cover"):
                     if key in known and key not in entry:
                         entry[key] = known[key]
             items[entry["time"]] = entry
-    return [
-        {key: value for key, value in items[key].items() if key != "day"}
-        for key in sorted(items)
-    ]
+    exclude = {"day"} if keep_source else {"day", "source_id", "source_at", "source_day"}
+    return [{k: v for k, v in items[key].items() if k not in exclude} for key in sorted(items)]
 
 
 def combine_ad_messages(channel_messages: list[dict], inbox_messages: list[dict]) -> list[dict]:
@@ -258,7 +304,7 @@ def combine_ad_messages(channel_messages: list[dict], inbox_messages: list[dict]
         moment = message.get("message_at")
         if not text or moment is None:
             continue
-        rows.append({"text": text, "message_at": moment})
+        rows.append({**message, "text": text, "message_at": moment})
     rows.sort(key=lambda item: item["message_at"], reverse=True)
     return rows
 

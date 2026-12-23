@@ -59,6 +59,9 @@ def post_to_item(
     lexicon: dict,
     stale_at: datetime | None = None,
 ) -> dict | None:
+    posted = post.get("message_at")
+    if not isinstance(posted, datetime) or posted.tzinfo is None or posted > now:
+        return None
     raw = post.get("text") or ""
     if post.get("forwarded") or AD_MARK.search(raw):
         return None

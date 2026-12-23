@@ -436,7 +436,7 @@ def occupied_slots(conn: sqlite3.Connection) -> set[datetime]:
 
 
 def try_lock_slot(conn: sqlite3.Connection, publish_at: datetime, run_id: str) -> bool:
-    key = publish_at.astimezone(MSK).replace(microsecond=0).isoformat(timespec="seconds")
+    key = _minute_key(publish_at)
     now = _now()
     conn.execute("BEGIN IMMEDIATE")
     row = conn.execute("SELECT status, updated_at, run_id FROM slots WHERE publish_at = ?", (key,)).fetchone()
@@ -469,7 +469,11 @@ def set_slot_status(
     run_id: str,
     message_id: str = "",
 ) -> None:
-    key = publish_at.astimezone(MSK).replace(microsecond=0).isoformat(timespec="seconds")
+    with conn:
+        _put_slot(conn, _minute_key(publish_at), status, run_id, message_id)
+
+
+def _put_slot(conn: sqlite3.Connection, key: str, status: str, run_id: str, message_id: str) -> None:
     conn.execute(
         """
         INSERT INTO slots (publish_at, run_id, status, message_id, updated_at)
@@ -482,7 +486,6 @@ def set_slot_status(
         """,
         (key, run_id, status, message_id, _now()),
     )
-    conn.commit()
 
 
 def pending_slots(conn: sqlite3.Connection, now: datetime) -> list[dict]:
@@ -499,8 +502,8 @@ def pending_slots(conn: sqlite3.Connection, now: datetime) -> list[dict]:
 
 
 def move_slot(conn: sqlite3.Connection, old: datetime, new: datetime) -> None:
-    old_key = old.astimezone(MSK).replace(microsecond=0).isoformat(timespec="seconds")
-    new_key = new.astimezone(MSK).replace(microsecond=0).isoformat(timespec="seconds")
+    old_key = _minute_key(old)
+    new_key = _minute_key(new)
     if old_key == new_key:
         return
     conn.execute("BEGIN IMMEDIATE")
@@ -537,42 +540,48 @@ def adopt_channel_slots(
     Отложка без строки в базе становится `scheduled` (её можно переносить из паузы), пост ленты — `sent`.
     Будущая строка `scheduled`, которой больше нет в отложке, — пост удалили руками, слот свободен.
     """
-    rows = {row["publish_at"]: dict(row) for row in conn.execute("SELECT * FROM slots").fetchall()}
-    by_message = {
-        str(row["message_id"]): key for key, row in rows.items() if row["status"] == "scheduled" and row["message_id"]
-    }
-    live_ids = {str(message_id) for message_id, _ in scheduled}
+    # Сначала собираем снимок целиком. Два поста могут поменяться местами,
+    # а вместо удалённого в ту же минуту может уже стоять новый.
+    planned: dict[str, str] = {}
+    for message_id, when in sorted(scheduled):
+        planned.setdefault(_minute_key(when), str(message_id))
     added = moved = dropped = 0
-    for message_id, when in scheduled:
-        key = _minute_key(when)
-        old_key = by_message.get(str(message_id))
-        if old_key == key:
-            continue
-        if old_key:
-            move_slot(conn, datetime.fromisoformat(old_key), datetime.fromisoformat(key))
-            rows[key] = {**rows.pop(old_key), "publish_at": key}
-            moved += 1
-            continue
-        row = rows.get(key)
-        if row and row["status"] in {"scheduled", "sent"} and row["message_id"]:
-            continue
-        set_slot_status(conn, datetime.fromisoformat(key), "scheduled", (row or {}).get("run_id") or "telegram", str(message_id))
-        rows[key] = {"publish_at": key, "status": "scheduled", "message_id": str(message_id), "run_id": "telegram"}
-        added += 1
-    for key, row in list(rows.items()):
-        if row["status"] != "scheduled" or not row["message_id"] or str(row["message_id"]) in live_ids:
-            continue
-        if datetime.fromisoformat(key) > now + timedelta(minutes=2):
-            set_slot_status(conn, datetime.fromisoformat(key), "skipped", row.get("run_id") or "", str(row["message_id"]))
-            dropped += 1
-    for when in sent:
-        key = _minute_key(when)
-        row = rows.get(key)
-        if row and row["status"] in {"preparing", "scheduled", "queued", "sent"}:
-            continue
-        set_slot_status(conn, datetime.fromisoformat(key), "sent", "telegram")
-        rows[key] = {"publish_at": key, "status": "sent", "message_id": ""}
-        added += 1
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = {row["publish_at"]: row for row in conn.execute("SELECT * FROM slots")}
+        by_message = {str(row["message_id"]): row for row in rows.values()
+                      if row["status"] == "scheduled" and row["message_id"]}
+        live_ids = set(planned.values())
+        for message_id, old in by_message.items():
+            key = old["publish_at"]
+            if planned.get(key) == message_id:
+                continue
+            if message_id not in live_ids:
+                if datetime.fromisoformat(key) <= now + timedelta(minutes=2):
+                    continue
+                dropped += 1
+            if key not in planned:
+                _put_slot(conn, key, "skipped", old["run_id"], message_id)
+        for key, message_id in planned.items():
+            row = rows.get(key)
+            if row and row["status"] in {"sent", "delivery_unknown"}:
+                continue
+            old = by_message.get(message_id)
+            if old:
+                if old["publish_at"] == key:
+                    continue
+                run_id = old["run_id"]
+                moved += 1
+            else:
+                run_id = "telegram"
+                added += 1
+            _put_slot(conn, key, "scheduled", run_id, message_id)
+        for key in {_minute_key(when) for when in sent} - planned.keys():
+            row = rows.get(key)
+            if row and row["status"] in {"sent", "delivery_unknown"}:
+                continue
+            _put_slot(conn, key, "sent", "telegram", "")
+            added += 1
     return {"added": added, "moved": moved, "dropped": dropped}
 
 

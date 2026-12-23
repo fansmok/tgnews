@@ -139,3 +139,20 @@ def test_new_ad_schedule_moves_a_queued_post(tmp_path, monkeypatch):
     assert stored["publish_at"] == move["to"]
     assert stored["replanned_from"] == at(15, 20).isoformat()
     assert ads_watch.sync(ADS, now=NOW)["changed"] is False
+
+
+def test_last_minute_replan_retries_after_temporary_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(ads_watch, "repo_root", lambda: tmp_path)
+    conn = connect(tmp_path / "memory" / "news.db")
+    set_slot_status(conn, at(15), "scheduled", "R1", "1")
+    now = at(15) - timedelta(seconds=45)
+    calls = []
+
+    def move(row, new):
+        calls.append(row["publish_at"])
+        return len(calls) > 1, ""
+
+    monkeypatch.setattr(ads_watch, "mover", lambda *args: move)
+    assert ads_watch.sync(ADS, now=now)["moves"][0]["status"] == "failed"
+    assert ads_watch.sync(ADS, now=now)["moves"][0]["status"] == "moved"
+    assert read_json(tmp_path / "memory" / "day-ads.json")["items"] == ADS

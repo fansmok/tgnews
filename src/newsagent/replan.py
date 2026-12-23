@@ -6,6 +6,7 @@ from typing import Callable
 
 from newsagent.schedule import (
     BATCH_FROM,
+    CONFLICT_BEFORE_AD,
     MSK,
     _normalize_ads,
     day_slots,
@@ -14,7 +15,6 @@ from newsagent.schedule import (
     overwrite_minutes,
 )
 
-CONFLICT_BEFORE_AD = timedelta(minutes=30)
 NEAR = timedelta(minutes=15)
 MAX_PASSES = 3
 MOVE_FLOOR = timedelta(minutes=3)
@@ -60,10 +60,10 @@ def relocate(moment: datetime, ads: list, taken: set[datetime], now: datetime) -
     limit = datetime.combine(moment.date() + timedelta(days=1), BATCH_FROM, tzinfo=MSK)
     reserved = set(overwrite_minutes(ads))
 
-    def free(key: datetime, *, allow_reserved: bool) -> bool:
+    def free(key: datetime) -> bool:
         if key < floor or key >= limit or key in busy or conflict(key, ads):
             return False
-        if not allow_reserved and (key in reserved or _near(key, reserved, NEAR)):
+        if _near(key, reserved, NEAR):
             return False
         return not _near(key, busy, NEAR)
 
@@ -75,7 +75,7 @@ def relocate(moment: datetime, ads: list, taken: set[datetime], now: datetime) -
         if reason != "regular":
             continue
         slot_key = _key(slot)
-        if free(slot_key, allow_reserved=False):
+        if free(slot_key):
             regulars.append(slot_key)
     regulars.sort()
     later = [key for key in regulars if key >= moment]
@@ -86,15 +86,10 @@ def relocate(moment: datetime, ads: list, taken: set[datetime], now: datetime) -
     probe = max(moment, floor).replace(second=0, microsecond=0)
     if probe.minute % 5:
         probe += timedelta(minutes=5 - (probe.minute % 5))
-    fallback: datetime | None = None
     while probe < limit:
-        if free(probe, allow_reserved=False):
+        if free(probe):
             return probe, "regular"
-        if fallback is None and free(probe, allow_reserved=True):
-            fallback = probe
         probe += timedelta(minutes=5)
-    if fallback is not None:
-        return fallback, "regular"
     return None
 
 

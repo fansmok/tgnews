@@ -175,3 +175,22 @@ def test_latest_delivered_event_is_not_treated_as_waiting(monkeypatch):
     result = arm_wakes([moment])
     assert result["scheduler"] == "armed"
     assert [item.get_method() for item in seen] == ["GET", "POST"]
+
+
+def test_wake_due_in_seconds_is_not_lost(monkeypatch):
+    now = datetime(2026, 12, 5, 13, 29, 50, tzinfo=MSK)
+    monkeypatch.setattr("newsagent.wakes.now_msk", lambda: now)
+    monkeypatch.delenv("QSTASH_TOKEN", raising=False)
+    wake = now + timedelta(seconds=10)
+    assert arm_wakes([wake])["wakes"] == [iso(wake)]
+
+
+def test_malformed_log_entry_does_not_break_other_wakes(monkeypatch):
+    from newsagent import wakes
+    rows = [
+        {"messageId": "1", "state": "ACTIVE", "body": "W10="},
+        {"messageId": "2", "time": "bad", "state": "ACTIVE"},
+        {"messageId": "3", "state": "ACTIVE", "body": '{"source":"wake","prepare_at":"2026-12-05T14:00:00+03:00"}'},
+    ]
+    monkeypatch.setattr(wakes, "_log_rows", lambda _: rows)
+    assert wakes._pending_stamps("test") == {"20261205T1400"}

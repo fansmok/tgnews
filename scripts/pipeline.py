@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from copy_workflow import prepare_fallback, start_revision  # noqa: E402
 from newsagent.card_layout import copy_key  # noqa: E402
 from newsagent.channel import footer, moment_hours  # noqa: E402
-from newsagent.checks import critic_approved, reaction_issue, review_fingerprint  # noqa: E402
+from newsagent.checks import critic_approved, freshness_issue, reaction_issue, review_fingerprint  # noqa: E402
 from newsagent.ads import select_ad_entries  # noqa: E402
 from newsagent.ads_watch import adopt_channel, read_state, sync  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
@@ -55,6 +55,7 @@ from newsagent.schedule import (  # noqa: E402
     next_prepare_at,
     next_publish,
     prepare_wakes,
+    recover_late_regulars,
     slots_due,
 )
 from newsagent.wakes import arm_wakes  # noqa: E402
@@ -152,10 +153,7 @@ def resolve(value: str) -> Path:
 
 def _fallback_ads() -> list[dict]:
     """Канал рекламы не прочитался: последний известный список + текст, пришедший вебхуком."""
-    known = {item["time"]: item for item in read_state().get("items") or []}
-    for item in select_ad_entries(normalize_messages(read_inbox())):
-        known[item["time"]] = item
-    return [known[key] for key in sorted(known)]
+    return select_ad_entries(normalize_messages(read_inbox()), initial=read_state().get("items"), keep_source=True)
 
 
 def _move_blocked(ads: list, reader: str) -> list[dict]:
@@ -202,7 +200,8 @@ def stage_day(args) -> int:
     moved = _move_blocked(ads, ads_payload.get("reader") or "")
     alerts = [move for move in moved if move.get("status") != "moved"]
     now = now_msk()
-    pending = batch_slots(now, ads, occupied_slots(conn))
+    occupied = occupied_slots(conn)
+    pending, missed = recover_late_regulars(now, batch_slots(now, ads, occupied), ads, occupied)
     due = slots_due(now, pending, ads)
 
     def pack(items: list[dict]) -> list[dict]:
@@ -211,6 +210,8 @@ def stage_day(args) -> int:
     timetable = pack(pending)
     slots = pack(due)
     extra = {"moved": moved, "timetable": timetable}
+    if missed:
+        extra["missed_regulars"] = [iso(moment) for moment in missed]
     wake = next_prepare_at(now, pending, ads)
     if wake is not None:
         extra["next_prepare_at"] = iso(wake)
@@ -251,7 +252,7 @@ def stage_day(args) -> int:
             day["prepared"] = _read_plan().get("prepared") or []
         write_json(DAY_PLAN, day)
     if not slots:
-        plan = next_publish(now, ads, occupied_slots(conn)) or {}
+        plan = pending[0] if pending else next_publish(now, ads, occupied | set(missed)) or {}
         return emit(
             {
                 "stage": args.stage,
@@ -546,6 +547,12 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     load_model(run_dir, slot_key or run_dir.name)
     # Сначала факты с картинки, затем заголовок. Голос и отрисовка уже независимы.
     design = _prepare_photo(run_dir_rel)
+    if not design["problems"] and slot_key:
+        # Состав или итог иногда виден только на картинке. Не тратим запросы на заведомо старую новость.
+        stale = freshness_issue(read_json(run_dir / "story.json"), parse_iso(slot_key))
+        if stale:
+            write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {"stale": {"status": "FAIL", "detail": stale}}})
+            return {"stage": "produce", "status": "rejected", "reason": stale, "machine": "FAIL"}, 2
     copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
     if not design["problems"] and not copy["problems"]:
         rejected = _before_design(run_dir)
@@ -754,7 +761,9 @@ def publish_run(run_dir_rel: str) -> tuple[dict, int]:
         problems += [f"перенос {move.get('from')}: {move.get('detail')}" for move in moved if move.get("status") != "moved"]
         if run_dir.joinpath("publish-result.json").exists():
             result = read_json(run_dir / "publish-result.json")
-    guarded = status in {"duplicate", "abort_too_late", "abort_too_close"} and len(problems) == 1
+            status = result.get("status") or "error"
+            ok = status in {"sent", "scheduled"}
+    guarded = status in {"duplicate", "abort_too_late", "abort_too_close", "abort_ad_changed"} and len(problems) == 1
     report(run_dir, "fn-publish", problems, kind=status if guarded else "")
     note("FN-PUBLISH", [f"status: {status}", f"message_id: {result.get('message_id', '')}"])
     payload = {
@@ -1164,10 +1173,12 @@ def stage_release(args) -> int:
     posts = []
     replacements: list[dict] = []
     unfilled: list[dict] = []
+    uncertain: list[dict] = []
     published = 0
     for run_dir_rel in prepared:
         run_dir = resolve(run_dir_rel)
         if not run_dir.exists() or not (run_dir / "slot-plan.json").exists():
+            unfilled.append({"run_dir": run_dir_rel, "status": "missing_plan"})
             continue
         if _slot_is_out(run_dir):
             continue
@@ -1176,7 +1187,10 @@ def stage_release(args) -> int:
         if previous_path.exists() and read_json(previous_path).get("status") == "delivery_unknown":
             payload, code = publish_run(run_dir_rel)
             posts.append(payload)
-            published += code == 0 and payload["status"] in {"sent", "scheduled"}
+            if not code and payload["status"] in {"sent", "scheduled"}:
+                published += 1
+            else:
+                uncertain.append({"publish_at": plan["publish_at"], "status": "delivery_unknown"})
             continue
         if (run_dir / "copy-brief.md").exists():
             replacements.append({"run_dir": run_dir_rel, "publish_at": plan["publish_at"], "status": "needs_llm_copy"})
@@ -1212,7 +1226,12 @@ def stage_release(args) -> int:
             continue
         if code or status not in {"sent", "scheduled", "dry_run"}:
             post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
+            post.setdefault("publish_at", plan["publish_at"])
             posts.append(post)
+            if status == "delivery_unknown":
+                uncertain.append(post)
+            elif status != "abort_ad_changed":
+                unfilled.append(post)
             continue
         published += status in {"sent", "scheduled"} and payload.get("detail") not in {"minute_already_taken", "slot_already_occupied"}
         post = {key: payload[key] for key in ("publish_at", "status", "moved", "refit", "detail") if payload.get(key)}
@@ -1228,6 +1247,8 @@ def stage_release(args) -> int:
             "replacements": replacements,
             "fixer": "skip",
         }
+        if uncertain:
+            body["needs_reconciliation"] = uncertain
         if unfilled:
             body["unfilled"] = unfilled
         return emit(body, 0)
@@ -1236,6 +1257,8 @@ def stage_release(args) -> int:
     if unfilled:
         payload["unfilled"] = unfilled
         payload["status"] = "unfilled"
+    if uncertain:
+        payload.update(status="delivery_unknown", needs_reconciliation=uncertain)
     return emit(payload, 0)
 
 

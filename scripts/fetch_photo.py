@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
@@ -10,17 +11,22 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.photos import acceptable, extension, extract_og_image  # noqa: E402
+from newsagent.photos import MAX_BYTES, acceptable, extension, extract_og_image  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
 
 
 def download(client: httpx.Client, url: str) -> bytes | None:
     try:
-        response = client.get(url)
-        response.raise_for_status()
-    except httpx.HTTPError:
+        with client.stream("GET", url) as response:
+            response.raise_for_status()
+            data = bytearray()
+            for chunk in response.iter_bytes(chunk_size=65536):
+                if len(data) + len(chunk) > MAX_BYTES:
+                    return None
+                data.extend(chunk)
+            return bytes(data)
+    except (httpx.HTTPError, httpx.InvalidURL):
         return None
-    return response.content
 
 
 def main() -> int:
@@ -33,11 +39,15 @@ def main() -> int:
         run_dir = repo_root() / run_dir
     photo_meta = run_dir / "photo.json"
     cached = read_json(photo_meta) if photo_meta.exists() else {}
-    if cached.get("status") == "ok" and (run_dir / (cached.get("file") or "")).is_file():
-        print("photo reused")
-        return 0
     story = read_json(run_dir / "story.json")
     urls = list(story.get("image_urls") or [])
+    cached_file = run_dir / (cached.get("file") or "")
+    if (cached.get("status") == "ok" and cached_file.is_file() and story.get("url")
+            and cached.get("story_url") == story["url"]
+            and (not urls or cached.get("source_url") in urls)
+            and cached.get("sha256") == hashlib.sha256(cached_file.read_bytes()).hexdigest()):
+        print("photo reused")
+        return 0
     headers = {"User-Agent": "Mozilla/5.0"}
     with httpx.Client(headers=headers, follow_redirects=True, timeout=25) as client:
         if story.get("url") and not (story.get("source_kind") == "telegram" and urls):
@@ -58,7 +68,8 @@ def main() -> int:
             (run_dir / filename).write_bytes(payload)
             write_json(
                 run_dir / "photo.json",
-                {"status": "ok", "file": filename, "source_url": url, "width": width, "height": height},
+                {"status": "ok", "file": filename, "source_url": url, "width": width, "height": height,
+                 "story_url": story.get("url"), "sha256": hashlib.sha256(payload).hexdigest()},
             )
             print(f"photo={filename} {width}x{height}")
             return 0

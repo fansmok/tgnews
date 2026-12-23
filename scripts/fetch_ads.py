@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.ads import select_ad_entries  # noqa: E402
 from newsagent.channels import load_messages, normalize_messages  # noqa: E402
+from newsagent.sender import safe_error  # noqa: E402
 from newsagent.runtime import iso, load_dotenv, now_msk, repo_root, write_json  # noqa: E402
 
 
@@ -31,10 +32,10 @@ def main() -> int:
         messages, reader = load_messages(channel)
         messages = normalize_messages(messages)
     except Exception as exc:  # noqa: BLE001
-        write_json(run_dir / "ads.json", {"status": "error", "detail": str(exc), "slots": []})
-        print(f"ERROR {exc}")
+        write_json(run_dir / "ads.json", {"status": "error", "detail": safe_error(exc), "slots": []})
+        print(f"ERROR {safe_error(exc)}")
         return 1
-    items = select_ad_entries(messages)
+    items = select_ad_entries(messages, keep_source=True)
     slots = [item["time"] for item in items]
     write_json(
         run_dir / "ads.json",

@@ -7,7 +7,8 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from bs4 import BeautifulSoup
 
-from newsagent.runtime import iso, parse_iso, read_json, repo_root, write_json
+from newsagent.ads import latest_versions
+from newsagent.runtime import MSK, file_lock, iso, parse_iso, read_json, repo_root, write_json
 
 # Веб-превью канала может отставать на минуты: свежий текст из вебхука берётся, даже если его ещё не видно.
 INBOX_FRESH = timedelta(minutes=15)
@@ -31,7 +32,7 @@ _VIEWS = re.compile(r"^([\d.,]+)\s*([KMkm]?)$")
 
 def parse_views(raw: str) -> int:
     match = _VIEWS.match((raw or "").strip())
-    if not match:
+    if not match or not re.fullmatch(r"\d+(?:[.,]\d+)?", match.group(1)):
         return 0
     number = float(match.group(1).replace(",", "."))
     scale = {"k": 1_000, "m": 1_000_000}.get(match.group(2).lower(), 1)
@@ -75,6 +76,12 @@ def parse_public_html(html: str) -> list[dict]:
         time_node = node.select_one(".tgme_widget_message_date time") or node.select_one("time")
         if not time_node or not time_node.get("datetime"):
             continue
+        try:
+            posted = datetime.fromisoformat(time_node["datetime"])
+        except (TypeError, ValueError):
+            continue
+        if posted.tzinfo is None:
+            continue
         text = _post_text(node)
         photos = _photos(node)
         if not text and not photos:
@@ -87,7 +94,7 @@ def parse_public_html(html: str) -> list[dict]:
         messages.append(
             {
                 "text": text,
-                "message_at": datetime.fromisoformat(time_node["datetime"]),
+                "message_at": posted,
                 "message_id": message_id,
                 "url": f"https://t.me/{post}" if post else "",
                 "photos": photos,
@@ -134,7 +141,12 @@ def fetch_public_posts(handle: str, timeout: float = 20, pages: int = 1) -> list
     seen: set[str] = set()
     before: int | None = None
     for _ in range(max(1, pages)):
-        rows = page(before)
+        try:
+            rows = page(before)
+        except httpx.HTTPError:
+            if not posts:
+                raise
+            break
         oldest: int | None = None
         added = 0
         for post in rows:
@@ -214,14 +226,8 @@ def remember_updates(fresh: list[dict]) -> None:
     """Пуш из вебхука или getUpdates: правка поста заменяет старый текст с тем же message_id."""
     if not fresh:
         return
-    known = {item.get("message_id") or item["text"]: item for item in read_inbox()}
-    for item in fresh:
-        known[item.get("message_id") or item["text"]] = {
-            "text": item["text"],
-            "message_at": iso(item["message_at"]) if not isinstance(item["message_at"], str) else item["message_at"],
-            "message_id": item.get("message_id"),
-        }
-    save_inbox(list(known.values()))
+    with file_lock(inbox_path().with_suffix(".lock")):
+        save_inbox(latest_versions(normalize_messages([*read_inbox(), *fresh])))
 
 
 def pull_bot_updates(channel: str) -> list[dict]:
@@ -283,18 +289,19 @@ def _merge_inbox(messages: list[dict], now: datetime | None = None) -> list[dict
     if not inbox:
         return messages
     now = now or datetime.now(timezone.utc)
-    by_id = {item.get("message_id"): item for item in messages if item.get("message_id")}
-    texts = {_plain(item["text"]) for item in messages}
+    messages = normalize_messages(messages)
+    by_id = {str(item["message_id"]): item for item in messages if item.get("message_id")}
+    texts = {(item["message_at"].astimezone(MSK).date(), _plain(item["text"])) for item in messages}
     merged = list(messages)
     for item in inbox:
         moment = parse_iso(item["message_at"]) if isinstance(item["message_at"], str) else item["message_at"]
-        known = by_id.get(item.get("message_id")) if item.get("message_id") else None
+        known = by_id.get(str(item["message_id"])) if item.get("message_id") else None
         if known is not None:
             known_at = known["message_at"] if not isinstance(known["message_at"], str) else parse_iso(known["message_at"])
             if moment > known_at:
                 known.update({"text": item["text"], "message_at": moment})
             continue
-        if _plain(item["text"]) in texts:
+        if not item.get("message_id") and (moment.astimezone(MSK).date(), _plain(item["text"])) in texts:
             continue
         if messages and now - moment > INBOX_FRESH:
             continue
@@ -318,7 +325,9 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
     if public:
         return _merge_inbox(public), "web"
     if session and os.environ.get("TELEGRAM_API_ID") and os.environ.get("TELEGRAM_API_HASH"):
-        return _merge_inbox(fetch_telethon(channel)), "telethon"
+        rows = fetch_telethon(channel)
+        if rows:
+            return _merge_inbox(rows), "telethon"
     if os.environ.get("TELEGRAM_BOT_TOKEN", "").strip():
         bot_messages = pull_bot_updates(channel)
         if bot_messages:
@@ -331,7 +340,7 @@ def load_messages(channel: str) -> tuple[list[dict], str]:
     if public_error:
         raise RuntimeError(f"канал рекламы не прочитан: {public_error}")
     if username and not hidden:
-        return _merge_inbox([]), "web"
+        raise RuntimeError("канал рекламы не прочитан: пустое превью Telegram")
     raise RuntimeError("ADS_CHANNEL is private and TELEGRAM_STRING_SESSION is not configured")
 
 

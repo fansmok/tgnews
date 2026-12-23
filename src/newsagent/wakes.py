@@ -12,15 +12,13 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from newsagent.runtime import iso, now_msk
 from newsagent.sender import safe_error
 
 QSTASH_PUBLISH = "https://qstash.upstash.io/v2/publish/"
 QSTASH_LOGS = "https://qstash.upstash.io/v2/logs?count=100"
-# Ближе этого запаса откладывать незачем: текущий прогон уже идёт.
-ARM_GAP = timedelta(seconds=30)
 # Дедуп QStash живёт 10 минут. Прогон через полчаса снова публикует ту же минуту,
 # и в срок приходит пачка одинаковых вебхуков. Уже ждущее сообщение не дублируем.
 _PENDING_STATES = {"CREATED", "ACTIVE", "RETRY"}
@@ -30,7 +28,8 @@ _LOG_PAGES = 20
 def arm_wakes(moments: list[datetime]) -> dict:
     """Поставить пробуждение на каждую будущую минуту. Без секретов день не ломает."""
     now = now_msk()
-    future = sorted({item.astimezone(now.tzinfo).replace(microsecond=0) for item in moments if item > now + ARM_GAP})
+    # Даже за несколько секунд до срока slots_due ещё не взял пост.
+    future = sorted({item.astimezone(now.tzinfo).replace(microsecond=0) for item in moments if item > now})
     planned = [iso(item) for item in future]
     if not future:
         return {"scheduler": "none", "wakes": []}
@@ -83,14 +82,18 @@ def _body_stamp(body: object) -> str:
     raw = body
     if isinstance(raw, str):
         try:
-            raw = base64.b64decode(raw)
+            raw = base64.b64decode(raw, validate=True)
         except Exception:
             raw = raw.encode("utf-8")
     if not isinstance(raw, (bytes, bytearray)):
         return ""
     try:
         payload = json.loads(raw)
+        if not isinstance(payload, dict) or payload.get("source", "wake") != "wake":
+            return ""
         moment = datetime.fromisoformat(str(payload.get("prepare_at") or ""))
+        if moment.tzinfo is None:
+            return ""
     except (ValueError, TypeError, json.JSONDecodeError):
         return ""
     return _stamp(moment)
@@ -118,17 +121,25 @@ def _log_rows(qstash: str) -> list[dict]:
 def _pending_stamps(qstash: str) -> set[str]:
     """Минуты, на которые сообщение ещё не доставлено и не отменено."""
     latest: dict[str, dict] = {}
+    webhook = os.environ.get("CURSOR_AUTOMATION_WEBHOOK_URL", "").strip()
     for row in _log_rows(qstash):
+        if webhook and row.get("destination") and row["destination"] != webhook:
+            continue
         message_id = str(row.get("messageId") or "")
         if not message_id:
             continue
+        try:
+            stamp = int(row.get("time") or 0)
+            int(row.get("nextDeliveryTime") or 0)
+        except (ValueError, TypeError, OverflowError):
+            continue
         previous = latest.get(message_id)
-        if previous is None or int(row.get("time") or 0) >= int(previous.get("time") or 0):
+        if previous is None or stamp >= int(previous.get("time") or 0):
             latest[message_id] = row
     now_ms = int(now_msk().timestamp() * 1000)
     found: set[str] = set()
     for row in latest.values():
-        if row.get("state") not in _PENDING_STATES:
+        if str(row.get("state")) not in _PENDING_STATES:
             continue
         due = int(row.get("nextDeliveryTime") or 0)
         if due and due < now_ms - 120_000:

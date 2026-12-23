@@ -27,7 +27,7 @@ from newsagent.memory import (  # noqa: E402
     set_slot_status,
 )
 from newsagent.runtime import MSK, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
-from newsagent.schedule import OVERWRITE_MERGE, SCHEDULE_BUFFER, delivery_mode, in_blackout  # noqa: E402
+from newsagent.schedule import OVERWRITE_MERGE, SCHEDULE_BUFFER, delivery_mode, in_blackout, overwrite_minutes  # noqa: E402
 
 
 def run_dir_from(value: str) -> Path:
@@ -43,6 +43,8 @@ def mime_of(path: Path) -> str:
 def resolve_mode(plan: dict, publish_at, reason: str, ad_times: list, now) -> str:
     if in_blackout(publish_at, ad_times):
         return "abort_slot_in_pause"
+    if reason in {"ad_overwrite", "broadcast_overwrite"} and publish_at not in overwrite_minutes(ad_times):
+        return "abort_ad_changed"
     if now < publish_at <= now + SCHEDULE_BUFFER:
         # Telegram может отправить слишком близкую отложку сразу.
         return "wait_then_send"
@@ -208,13 +210,12 @@ def channel_clash(posts: list[dict], plain: str, publish_at: datetime, *, live: 
     head = plain[:80]
     now = now_msk()
     for post in posts:
-        if live and not post["scheduled"]:
-            when = post["date"].astimezone(MSK)
-            if timedelta(0) <= now - when < OVERWRITE_MERGE:
-                return "too_close"
         own = post["scheduled"] and post["text"][:80] == head
         if own and schedule_matches(message_timestamp(post), publish_at):
             continue
+        when = post["date"].astimezone(MSK)
+        if abs(when - publish_at) < OVERWRITE_MERGE or (live and abs(when - now) < OVERWRITE_MERGE):
+            return "too_close"
         reason = post_duplicate(plain, post["text"])
         # Тот же игрок того же клуба на другой день может быть новым сюжетом.
         # Повтор того же факта (рекорд, отель) и та же пара людей — дубль и назавтра.
@@ -233,7 +234,7 @@ def delete_user_message(chat: str, message_id: str, scheduled: bool) -> None:
 
 
 def slot_already_done(conn, publish_at) -> tuple[str, str] | None:
-    key = publish_at.astimezone(MSK).replace(microsecond=0).isoformat(timespec="seconds")
+    key = publish_at.astimezone(MSK).replace(second=0, microsecond=0).isoformat(timespec="seconds")
     row = conn.execute(
         "SELECT status, message_id, run_id FROM slots WHERE publish_at = ?",
         (key,),
@@ -299,7 +300,12 @@ def publish(run_dir: Path) -> int:
         print("REFUSE publish before critic and machine PASS")
         return 1
     plan = read_json(run_dir / "slot-plan.json")
-    ads = read_json(run_dir / "ads.json")
+    latest = repo_root() / "memory" / "day-ads.json"
+
+    def latest_ads() -> list:
+        ads = read_json(latest if latest.exists() else run_dir / "ads.json")
+        return ads.get("items") or [parse_iso(item) for item in ads.get("slots") or []]
+
     caption = read_json(run_dir / "caption.json")
     current = machine_check(run_dir)
     if current["status"] != "PASS" or current.get("caption") != caption:
@@ -309,7 +315,6 @@ def publish(run_dir: Path) -> int:
     story = read_json(run_dir / "story.json")
     context = read_json(run_dir / "context.json")
     publish_at = parse_iso(plan["publish_at"])
-    ad_times = ads.get("items") or [parse_iso(item) for item in ads.get("slots") or []]
     allow = os.environ.get("PUBLISH_ALLOW", "no").strip().lower() == "yes"
     conn = connect(repo_root() / "memory" / "news.db")
     existing = slot_already_done(conn, publish_at)
@@ -328,7 +333,7 @@ def publish(run_dir: Path) -> int:
         print(f"{status} {detail}".strip())
         return 1
 
-    mode = resolve_mode(plan, publish_at, plan["reason"], ad_times, now_msk())
+    mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(), now_msk())
     if mode.startswith("abort"):
         return stop(mode)
     result.update(mode=mode, status="dry_run")
@@ -365,23 +370,26 @@ def publish(run_dir: Path) -> int:
         return stop("error", "missing TELEGRAM_BOT_TOKEN")
 
     # Чтение канала могло занять время. Перепроверяем минуту и последнюю версию рекламы.
-    latest = repo_root() / "memory" / "day-ads.json"
-    if latest.exists():
-        ads = read_json(latest)
-        ad_times = ads.get("items") or [parse_iso(item) for item in ads.get("slots") or []]
     now = now_msk()
-    mode = resolve_mode(plan, publish_at, plan["reason"], ad_times, now)
+    mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(), now)
     if mode == "wait_then_send":
         time.sleep((publish_at - now).total_seconds())
-        now = now_msk()
-        mode = resolve_mode(plan, publish_at, plan["reason"], ad_times, now)
+        if backend == "user":
+            try:
+                posts = channel_posts(chat)
+            except Exception as exc:
+                return stop("channel_unavailable", safe_error(exc))
+        mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(), now_msk())
     if mode not in {"send", "schedule"}:
         return stop(mode if mode.startswith("abort") else "abort_too_early")
-    if not critic_approved(run_dir):
+    if read_json(run_dir / "slot-plan.json") != plan or not critic_approved(run_dir):
         return stop("refused", "post changed during channel check")
     if mode == "send" and backend == "user":
-        if channel_clash(posts, caption["plain"], publish_at, live=True) == "too_close":
-            return stop("abort_too_close")
+        if minute_owner(posts, publish_at):
+            return stop("abort_too_close", "minute_already_taken")
+        clash = channel_clash(posts, caption["plain"], publish_at, live=True)
+        if clash:
+            return stop("abort_too_close" if clash == "too_close" else "duplicate", clash)
     if not reserve_story(conn, story):
         return stop("duplicate", "story URL is already reserved or published")
 

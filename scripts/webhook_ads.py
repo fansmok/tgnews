@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.ads_watch import adopt_channel, current_ads, flush_outbox, sync  # noqa: E402
 from newsagent.channels import messages_from_updates, remember_updates  # noqa: E402
+from newsagent.sender import safe_error  # noqa: E402
 from newsagent.runtime import load_dotenv  # noqa: E402
 
 REACT = threading.Lock()
@@ -46,14 +47,14 @@ def react() -> None:
         try:
             adopt_channel()
         except Exception as exc:  # noqa: BLE001
-            print(f"[ADS WEBHOOK] отложка канала не прочитана: {exc}", file=sys.stderr, flush=True)
+            print(f"[ADS WEBHOOK] отложка канала не прочитана: {safe_error(exc)}", file=sys.stderr, flush=True)
         try:
             items, reader = current_ads()
             result = sync(items, reader=reader, force=True)
             for move in result["moves"]:
                 print(f"[ADS WEBHOOK] {move['status']}: {move['from']} -> {move['to']} ({move['why']})", flush=True)
         except Exception as exc:  # noqa: BLE001
-            print(f"[ADS WEBHOOK] replan error: {exc}", file=sys.stderr, flush=True)
+            print(f"[ADS WEBHOOK] replan error: {safe_error(exc)}", file=sys.stderr, flush=True)
         print(f"[ADS WEBHOOK] gate: {trigger_preflight()}", flush=True)
 
 
@@ -63,7 +64,7 @@ def outbox_loop() -> None:
             for item in flush_outbox(lead_seconds=OUTBOX_TICK + 5):
                 print(f"[ADS WEBHOOK] outbox {item['status']}: {item['publish_at']}", flush=True)
         except Exception as exc:  # noqa: BLE001
-            print(f"[ADS WEBHOOK] outbox error: {exc}", file=sys.stderr, flush=True)
+            print(f"[ADS WEBHOOK] outbox error: {safe_error(exc)}", file=sys.stderr, flush=True)
         time.sleep(OUTBOX_TICK)
 
 

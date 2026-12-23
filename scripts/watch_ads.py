@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.ads_watch import current_ads, flush_outbox, sync  # noqa: E402
+from newsagent.sender import safe_error  # noqa: E402
 from newsagent.runtime import load_dotenv, now_msk  # noqa: E402
 
 
@@ -49,13 +50,13 @@ def main() -> int:
             try:
                 check_ads(args.gate_on_change)
             except Exception as exc:  # noqa: BLE001
-                print(f"[WATCH ADS] ошибка чтения рекламы: {exc}", file=sys.stderr, flush=True)
+                print(f"[WATCH ADS] ошибка чтения рекламы: {safe_error(exc)}", file=sys.stderr, flush=True)
             last_ads = time.monotonic()
         try:
             for item in flush_outbox(lead_seconds=args.interval + 5):
                 print(f"[WATCH ADS] outbox {item['status']}: {item['publish_at']} {item.get('detail') or ''}", flush=True)
         except Exception as exc:  # noqa: BLE001
-            print(f"[WATCH ADS] ошибка очереди: {exc}", file=sys.stderr, flush=True)
+            print(f"[WATCH ADS] ошибка очереди: {safe_error(exc)}", file=sys.stderr, flush=True)
         if args.once:
             break
         time.sleep(max(1, args.interval))
