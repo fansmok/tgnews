@@ -144,7 +144,7 @@ def test_full_card_ocr_separates_editorial_text_without_assuming_a_crop(tmp_path
     assert compose_photo.compose(tmp_path) == compose_photo.compose(tmp_path) == int(bool(changes))
     assert calls == [vision.BOARD_SCHEMA, vision.COVER_SCHEMA]
     design = read_json(tmp_path / "design.json")
-    assert "slots" not in design
+    assert "board" in design.get("slots", {})
     assert (tmp_path / "designed.jpg").exists() == (not changes)
     if changes:
         assert "не совп" in design["flux_error"]
