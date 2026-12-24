@@ -160,8 +160,8 @@ def test_produce_does_not_redraw_a_minute_already_on_the_channel(tmp_path: Path,
     monkeypatch.setattr(pipeline, "resolve", lambda value: Path(value))
     monkeypatch.setattr(
         pipeline,
-        "_channel_taken_minutes",
-        lambda: {pipeline.parse_iso("2026-12-04T10:00:00+03:00")},
+        "_channel_snapshot",
+        lambda: ({pipeline.parse_iso("2026-12-04T10:00:00+03:00")}, []),
     )
     called = []
     monkeypatch.setattr(pipeline, "copy_chain", lambda *args, **kwargs: called.append("copy") or {"problems": []})

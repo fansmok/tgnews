@@ -44,7 +44,7 @@ from newsagent.channels import normalize_messages, read_inbox  # noqa: E402
 from newsagent.design_review import extreme_design_issues  # noqa: E402
 from newsagent.difficulties import EXPECTED, collect_difficulties, report_difficulty  # noqa: E402
 from newsagent.flux import load_model, non_retryable_error  # noqa: E402
-from newsagent.memory import canonical_url, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
+from newsagent.memory import canonical_url, channel_duplicate, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
 from newsagent.telegram_ids import private_id  # noqa: E402
 from newsagent.runtime import channel_env, publication_allowed, handoff_path, memory_dir, profile_id, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
@@ -526,9 +526,20 @@ def reject_empty_reaction(run_dir: Path, payload: dict) -> bool:
     return True
 
 
-def _before_design(run_dir: Path) -> dict | None:
+def _before_design(run_dir: Path, posts: list[dict]) -> dict | None:
     """Окончательный отказ по сути новости проверяем до платной обложки и реплики."""
-    issue = reaction_issue(read_json(run_dir / "copy.json"))
+    copy = read_json(run_dir / "copy.json")
+    if posts:
+        publish_at = parse_iso(read_json(run_dir / "slot-plan.json")["publish_at"])
+        plain = "\n".join([copy.get("title") or "", *(copy.get("paragraphs") or [])])
+        for post in posts:
+            reason = channel_duplicate(plain, post, publish_at)
+            if reason:
+                check = {"status": "FAIL", "detail": reason}
+                write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {"duplicate": check}})
+                return {"stage": "produce", "status": "rejected", "machine": "FAIL",
+                        "reason": "channel_duplicate", "failed_checks": {"duplicate": reason}}
+    issue = reaction_issue(copy)
     if not issue:
         return None
     payload = {"stage": "produce", "machine": "FAIL", "failed_checks": {"reaction": issue}}
@@ -537,17 +548,17 @@ def _before_design(run_dir: Path) -> dict | None:
     return payload
 
 
-def _channel_taken_minutes() -> set[datetime]:
-    """Минуты, на которые в канале уже стоит отложка или пост. preparing сюда не входит: это свой текущий слот."""
+def _channel_snapshot() -> tuple[set[datetime], list[dict]]:
+    """Одним чтением Telegram проверяем и минуту, и повторы в других слотах."""
     try:
-        adopt_channel()
+        posts = adopt_channel(include_posts=True).get("posts", [])
     except Exception:
-        pass
+        posts = []
     conn = connect(memory_dir(repo_root()) / "news.db")
     taken: set[datetime] = set()
     for row in conn.execute("SELECT publish_at FROM slots WHERE status IN ('scheduled', 'queued', 'sent', 'delivery_unknown')"):
         taken.add(parse_iso(row["publish_at"]).replace(microsecond=0))
-    return taken
+    return taken, posts
 
 
 def produce_run(run_dir_rel: str) -> tuple[dict, int]:
@@ -556,7 +567,8 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         return {"stage": "produce", "status": "refused", "detail": "выпуск другого канала"}, 1
     plan_path = run_dir / "slot-plan.json"
     slot_key = str(read_json(plan_path).get("publish_at") or "") if plan_path.exists() else ""
-    if slot_key and parse_iso(slot_key).replace(microsecond=0) in _channel_taken_minutes():
+    taken, posts = _channel_snapshot() if slot_key else (set(), [])
+    if slot_key and parse_iso(slot_key).replace(microsecond=0) in taken:
         return {"stage": "produce", "status": "slot_busy", "detail": "на эту минуту в канале уже есть пост"}, 2
     if (run_dir / "copy-brief.md").exists():
         return {"stage": "produce", "status": "needs_llm_copy"}, 3
@@ -578,7 +590,7 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
             return {"stage": "produce", "status": "rejected", "reason": stale, "machine": "FAIL"}, 2
     copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
     if not design["problems"] and not copy["problems"]:
-        rejected = _before_design(run_dir)
+        rejected = _before_design(run_dir, posts)
         if rejected:
             return rejected, 2
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -629,7 +641,12 @@ def stage_after_copy(args) -> int:
         return emit({"stage": "after_copy", "status": "needs_llm_copy", "missing": missing}, 3)
     (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
     report(run_dir, "fn-copy", ["Gemini недоступен, помог Cursor"], recovered="текст и голос готовы", kind="gemini_down")
-    rejected = _before_design(run_dir)
+    posts = []
+    if not (run_dir / "photo-review.json").exists() and (run_dir / "slot-plan.json").exists():
+        taken, posts = _channel_snapshot()
+        if parse_iso(read_json(run_dir / "slot-plan.json")["publish_at"]).replace(microsecond=0) in taken:
+            return emit({"stage": "after_copy", "status": "slot_busy"}, 2)
+    rejected = _before_design(run_dir, posts)
     if rejected:
         return emit({**rejected, "stage": "after_copy"}, 2)
     code, out = run("place_emoji.py", "--run-dir", args.run_dir)

@@ -311,3 +311,48 @@ def test_director_keeps_batch_when_another_webhook_arrives(tmp_path, monkeypatch
     monkeypatch.setattr(pipeline, "_prepare_one", lambda row: seen.append(row["reason"]) or {**row, "status": "no_news"})
     monkeypatch.setattr(sys, "argv", ["pipeline", "prepare", "--compact", "--batch-id", first_id])
     assert pipeline.main() == 2 and seen == ["regular"]
+
+
+@pytest.mark.parametrize("scheduled", [False, True], ids=["feed", "scheduled"])
+@pytest.mark.parametrize("fallback", [False, True], ids=["produce", "after_copy"])
+def test_fresh_machine_skips_repeat_before_kie(folder, tmp_path, monkeypatch, scheduled, fallback):
+    """Новая VM ещё не знает задачу Kie. У другой минуты уже есть эта новость в Telegram."""
+    from newsagent import ads_watch, telegram_user
+
+    write_json(folder / "slot-plan.json", {"publish_at": iso(NOW + timedelta(minutes=30))})
+    write_json(folder / "copy.json", {"title": "Гарри Кейн сообщил, что новый контракт с «Баварией» чрезвычайно близок",
+                                      "paragraphs": []})
+    reads = []
+
+    def posts(chat, hours):
+        reads.append(chat)
+        return [{"id": 20, "scheduled": scheduled, "date": NOW + timedelta(minutes=15 if scheduled else -10),
+                 "text": "Новый контракт Кейна с «Баварией» крайне близок и будет оформлен в ближайшие дни"}]
+
+    monkeypatch.setattr(ads_watch, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(ads_watch, "now_msk", lambda: NOW)
+    monkeypatch.setattr(ads_watch, "user_ready", lambda: True)
+    monkeypatch.setattr(ads_watch, "channel_env", lambda key: "@demo")
+    monkeypatch.setattr(telegram_user, "channel_posts", posts)
+    monkeypatch.setattr(pipeline, "_prepare_photo", lambda *a: {"problems": []})
+    monkeypatch.setattr(pipeline, "_write_copy", lambda *a: {"problems": []})
+    monkeypatch.setattr(pipeline, "_finish_copy", lambda *a: pytest.fail("unnecessary voice"))
+    monkeypatch.setattr(pipeline, "design_chain", lambda *a: pytest.fail("duplicate Kie task"))
+    monkeypatch.setattr(pipeline, "run", lambda *a: pytest.fail("unexpected script"))
+    if fallback:
+        monkeypatch.setattr(pipeline, "prepare_fallback", lambda *_: [])
+        monkeypatch.setattr(pipeline, "report", lambda *a, **kw: None)
+        assert pipeline.stage_after_copy(SimpleNamespace(run_dir=str(folder))) == 2
+    else:
+        payload, code = pipeline.produce_run(str(folder))
+        assert code == 2 and payload["reason"] == "channel_duplicate"
+    assert reads == ["@demo"]
+    assert read_json(folder / "machine.json")["checks"]["duplicate"]["status"] == "FAIL"
+    assert not (folder / "kie-job.json").exists()
+
+
+def test_unrelated_post_does_not_block_design(folder):
+    write_json(folder / "slot-plan.json", {"publish_at": iso(NOW)})
+    write_json(folder / "copy.json", {"title": "«Милан» сменил тренера", "paragraphs": []})
+    posts = [{"text": "Кейн продлил контракт с «Баварией»", "date": NOW - timedelta(hours=2)}]
+    assert pipeline._before_design(folder, posts) is None

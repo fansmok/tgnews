@@ -148,20 +148,6 @@ def main() -> int:
         state = "configured" if channel_env(name) else "missing"
         print(f"OK env {env_key(name)} {state}")
 
-    try:
-        from newsagent.kie_jobs import FluxUnavailable, check_redis
-
-        if check_redis(connect=args.production):
-            print("OK Kie shared reservation" + (" PING" if args.production else " configured"))
-        elif args.production or channel_env("CURSOR_AUTOMATION_WEBHOOK_URL"):
-            print("WARN Kie защищена только на одном диске. Для разных VM нужны KIE_REDIS_REST_URL и KIE_REDIS_REST_TOKEN")
-            warnings += 1
-        else:
-            print("OK Kie local reservation")
-    except FluxUnavailable as exc:
-        print(f"ERROR {exc}")
-        errors += 1
-
     catalog = root / "shared" / "emoji-catalog.json"
     try:
         import json

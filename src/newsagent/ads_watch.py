@@ -59,7 +59,7 @@ def current_ads() -> tuple[list[dict], str]:
     return select_ad_entries(normalize_messages(messages), keep_source=True), reader
 
 
-def adopt_channel(now: datetime | None = None) -> dict:
+def adopt_channel(now: datetime | None = None, *, include_posts: bool = False) -> dict:
     """Отложка и сегодняшняя лента канала новостей → слоты news.db. Без Telethon — пропуск."""
     from newsagent.telegram_user import channel_posts
 
@@ -73,7 +73,11 @@ def adopt_channel(now: datetime | None = None) -> dict:
         post["date"] for post in posts if not post["scheduled"] and post["date"].astimezone(now.tzinfo).date() == now.date()
     ]
     conn = connect(memory_dir(repo_root()) / "news.db")
-    return {"status": "ok", **adopt_channel_slots(conn, scheduled, sent, now)}
+    result = {"status": "ok", **adopt_channel_slots(conn, scheduled, sent, now)}
+    if include_posts:
+        # Только для сверки внутри процесса. Тексты не попадают в отчёт и журнал.
+        result["posts"] = posts
+    return result
 
 
 def _run_dir(run_id: str) -> Path:

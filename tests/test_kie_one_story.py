@@ -8,37 +8,25 @@ from pathlib import Path
 import httpx
 import pytest
 
-from newsagent import flux, kie_jobs, runtime
+from newsagent import flux, runtime
 from newsagent.runtime import read_json, write_json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import open_post
 
 URL = "https://t.me/SportsFeed/123"
-REDIS = "https://redis.example.test"
 
 
 @pytest.fixture
 def transport(monkeypatch):
     posts, waits = [], []
-    reserved = set()
     lock = threading.Lock()
 
     def post(url, **kwargs):
         with lock:
-            if url == REDIS:
-                command = kwargs["json"]
-                assert command[0] == "MSETNX" and kwargs["headers"]["Authorization"] == "Bearer test"
-                assert URL not in str(command) and "Кубок" not in str(command)
-                keys = set(command[1::2])
-                result = int(not reserved.intersection(keys))
-                if result:
-                    reserved.update(keys)
-                data = {"result": result}
-            else:
-                assert url == flux.API + "/api/v1/jobs/createTask"
-                posts.append(kwargs["json"])
-                data = {"code": 200, "data": {"taskId": f"task-{len(posts)}"}}
+            assert url == flux.API + "/api/v1/jobs/createTask"
+            posts.append(kwargs["json"])
+            data = {"code": 200, "data": {"taskId": f"task-{len(posts)}"}}
         return httpx.Response(200, request=httpx.Request("POST", url), json=data)
 
     def wait(task_id, timeout):
@@ -151,42 +139,6 @@ def test_legacy_receipt_across_slots_and_fresh(tmp_path, transport, monkeypatch,
     assert len(posts) == 1
 
 
-def _cloud(monkeypatch):
-    monkeypatch.setenv("KIE_REDIS_REST_URL", REDIS)
-    monkeypatch.setenv("KIE_REDIS_REST_TOKEN", "test")
-
-
-def test_clean_vms_one_remote_reservation_per_profile(tmp_path, transport, monkeypatch):
-    _cloud(monkeypatch)
-    posts, _ = transport
-    barrier = threading.Barrier(2)
-    with ThreadPoolExecutor(2) as workers:
-        futures = [workers.submit(_render, tmp_path / vm / "memory/runs/news", barrier=barrier)
-                   for vm in ("vm1", "vm2")]
-        denied = [job.exception() for job in futures if job.exception()]
-    assert len(denied) == 1 and "already reserved" in str(denied[0]) and len(posts) == 1
-    monkeypatch.setattr(kie_jobs, "profile_id", lambda: "hockey")
-    assert _render(tmp_path / "vm3/memory/profiles/hockey/runs/news")["task_id"] == "task-2"
-
-
-@pytest.mark.parametrize("fault", ["incomplete", "timeout", "bad_response", "error"])
-def test_broken_shared_guard_blocks_post(tmp_path, transport, monkeypatch, fault):
-    _cloud(monkeypatch)
-    if fault == "incomplete":
-        monkeypatch.setenv("KIE_REDIS_REST_TOKEN", "")
-
-    def broken(url, **kwargs):
-        assert url == REDIS
-        if fault == "timeout":
-            raise httpx.ReadTimeout("unavailable")
-        data = {"error": "denied"} if fault == "error" else {"result": True}
-        return httpx.Response(200, request=httpx.Request("POST", url), json=data)
-
-    monkeypatch.setattr(httpx, "post", broken)
-    with pytest.raises(flux.FluxUnavailable):
-        _render(tmp_path / "runs/news")
-
-
 def test_audit_distinguishes_two_receipts_from_two_tasks(tmp_path, transport):
     from audit_kie import audit
     runs = tmp_path / "runs"
@@ -206,14 +158,10 @@ def test_audit_unknown_is_not_proof_of_zero_charges(tmp_path):
     assert audit(tmp_path)["latest_unconfirmed"] == 1
 
 
-def test_redis_configuration_check_makes_no_writes(monkeypatch):
-    _cloud(monkeypatch)
-    operations = []
-
-    def ping(url, **kwargs):
-        operations.append(kwargs["json"])
-        return httpx.Response(200, request=httpx.Request("POST", url), json={"result": "PONG"})
-
-    monkeypatch.setattr(httpx, "post", ping)
-    assert kie_jobs.check_redis(connect=False) and not operations
-    assert kie_jobs.check_redis(connect=True) and operations == [["PING"]]
+def test_same_news_in_different_profiles_not_blocked(tmp_path, transport):
+    posts, _ = transport
+    football = tmp_path / "memory/runs/first"
+    other = tmp_path / "memory/profiles/club/runs/first"
+    assert _render(football)["task_id"] == _render(football)["task_id"] == "task-1"
+    assert _render(other)["task_id"] == _render(other)["task_id"] == "task-2"
+    assert len(posts) == 2

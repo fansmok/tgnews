@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.checks import critic_approved, machine_check, run_matches_profile  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
 from newsagent.memory import (  # noqa: E402
+    channel_duplicate,
     connect,
     is_duplicate,
     post_duplicate,
@@ -216,11 +217,7 @@ def channel_clash(posts: list[dict], plain: str, publish_at: datetime, *, live: 
         when = post["date"].astimezone(MSK)
         if abs(when - publish_at) < OVERWRITE_MERGE or (live and abs(when - now) < OVERWRITE_MERGE):
             return "too_close"
-        reason = post_duplicate(plain, post["text"])
-        # Тот же игрок того же клуба на другой день может быть новым сюжетом.
-        # Повтор того же факта (рекорд, отель) и та же пара людей — дубль и назавтра.
-        if reason == "post_player" and post["date"].astimezone(MSK).date() != publish_at.astimezone(MSK).date():
-            continue
+        reason = channel_duplicate(plain, post, publish_at)
         if reason:
             where = "scheduled" if post["scheduled"] else "feed"
             return f"channel:{reason}:{where}:{post['id']}"

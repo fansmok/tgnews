@@ -2,17 +2,14 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import httpx
-
 from newsagent.memory import canonical_url
-from newsagent.runtime import file_lock, memory_dir, profile_id, read_json, repo_root, utc_now, write_json
+from newsagent.runtime import file_lock, memory_dir, read_json, repo_root, utc_now, write_json
 
 
 class FluxUnavailable(RuntimeError):
@@ -43,51 +40,6 @@ def story_keys(story: dict, source_hash: str) -> tuple[str, ...]:
     if not keys:
         raise ValueError("Kie: missing story identity")
     return tuple(keys)
-
-
-def redis_config() -> tuple[str, str] | None:
-    url = os.environ.get("KIE_REDIS_REST_URL", "").strip().rstrip("/")
-    token = os.environ.get("KIE_REDIS_REST_TOKEN", "").strip()
-    if not (url or token):
-        return None
-    if not token or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::\d+)?", url):
-        raise FluxUnavailable("Kie: incomplete Redis REST settings")
-    return url, token
-
-
-def _redis_command(config: tuple[str, str], command: list[str]):
-    url, token = config
-    try:
-        response = httpx.post(url, json=command, headers={"Authorization": f"Bearer {token}"}, timeout=10)
-        response.raise_for_status()
-        data = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        raise FluxUnavailable("Kie: shared reservation unavailable") from exc
-    if not isinstance(data, dict) or "error" in data or "result" not in data:
-        raise FluxUnavailable("Kie: invalid reservation response")
-    return data["result"]
-
-
-def check_redis(*, connect: bool) -> bool:
-    config = redis_config()
-    if config and connect and _redis_command(config, ["PING"]) != "PONG":
-        raise FluxUnavailable("Kie: Redis PING failed")
-    return bool(config)
-
-
-def _reserve_remote(keys: tuple[str, ...]) -> None:
-    """Общий для чистых VM атомарный запрет. В Redis нет текста, ссылок и task_id."""
-    config = redis_config()
-    if not config:
-        return
-    command = ["MSETNX"]
-    for key in keys:
-        command.extend([f"tgnews:kie:{{{profile_id()}}}:{key}", "1"])
-    result = _redis_command(config, command)
-    if type(result) is not int or result not in (0, 1):
-        raise FluxUnavailable("Kie: invalid reservation response")
-    if result == 0:
-        raise ValueError("Kie: story already reserved by another worker")
 
 
 def _read(path: Path) -> dict:
@@ -130,11 +82,8 @@ class JobLog:
         record = {**payload, "started_at": self.previous.get("started_at") or utc_now().isoformat()}
         if self.keys:
             record["story_key"] = self.keys[0]
-        if payload["status"] == "creating":
-            if self.previous:
-                raise ValueError("Kie: story already reserved")
-            if self.keys:
-                _reserve_remote(self.keys)
+        if payload["status"] == "creating" and self.previous:
+            raise ValueError("Kie: story already reserved")
         # Сначала вне runs, затем в слоте. До обеих записей отправлять POST нельзя.
         for path in [*self.paths, self.local]:
             write_json(path, record)
@@ -183,7 +132,7 @@ def job_log(dest: Path, source_hash: str):
             # Единый порядок для пересекающихся наборов ключей. Другие сюжеты не ждут.
             for path in sorted(paths):
                 locks.enter_context(file_lock(path.with_suffix(".lock")))
-        elif run.parent.name == "runs" or redis_config():
+        elif run.parent.name == "runs":
             raise ValueError("Kie: missing story.json")
         jobs = [_read(path) for path in [*paths, local] if path.exists()]
         if not jobs and run.parent.name == "runs":

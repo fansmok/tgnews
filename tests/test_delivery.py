@@ -227,7 +227,7 @@ def test_critic_can_request_just_a_voice_revision(ready, monkeypatch):
 
 
 def test_second_prepare_with_matching_pass_only_validates(ready, monkeypatch):
-    monkeypatch.setattr(pipeline, "_channel_taken_minutes", set)
+    monkeypatch.setattr(pipeline, "_channel_snapshot", lambda: (set(), []))
     calls = []
 
     def run(script, *args):
@@ -294,7 +294,7 @@ def test_match_only_visible_in_infographic_is_rejected_before_paid_work(ready, m
     story.update(action="news", image_facts={"subtype": subtype}, published_at=iso(WHEN - timedelta(minutes=30, seconds=1)))
     write_json(ready / "story.json", story)
     assert machine_check(ready)["checks"]["stale"]["status"] == "FAIL"
-    monkeypatch.setattr(pipeline, "_channel_taken_minutes", set)
+    monkeypatch.setattr(pipeline, "_channel_snapshot", lambda: (set(), []))
     monkeypatch.setattr(pipeline, "_prepare_photo", lambda _: {"problems": []})
     monkeypatch.setattr(pipeline, "_write_copy", lambda _: pytest.fail("paid copy"))
     monkeypatch.setattr(pipeline, "design_chain", lambda *_: pytest.fail("paid picture"))

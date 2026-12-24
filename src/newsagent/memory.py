@@ -777,5 +777,14 @@ def post_duplicate(title: str, previous: str) -> str:
     return ""
 
 
+def channel_duplicate(plain: str, post: dict, publish_at: datetime) -> str:
+    """Одни правила повтора для проверки перед оплатой картинки и перед публикацией."""
+    reason = post_duplicate(plain, post["text"])
+    # В другой день у того же игрока того же клуба может быть новый сюжет.
+    if reason == "post_player" and post["date"].astimezone(MSK).date() != publish_at.astimezone(MSK).date():
+        return ""
+    return reason
+
+
 def url_hash(url: str) -> str:
     return hashlib.sha256(canonical_url(url).encode("utf-8")).hexdigest()[:16]
