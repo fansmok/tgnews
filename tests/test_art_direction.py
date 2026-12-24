@@ -350,3 +350,13 @@ def test_long_headlines_and_multiple_scores_keep_their_context():
     title = "После 1:1 «Север» победил по пенальти 4:2"
     prompt = build_prompt({}, {"title": title}, "result", {"score": "4 : 2"})
     assert prompt.count(title) == 1 and "без отдельного табло" in prompt and "Выноска:" not in prompt
+
+
+def test_missing_layout_stops_before_kie(tmp_path, monkeypatch):
+    _source(tmp_path)
+    write_json(tmp_path / "photo-kind.json", board(board_from_source=True))
+    monkeypatch.setattr(compose_photo, "plan_layout", lambda *args: {})
+    monkeypatch.setattr(compose_photo, "render_infographic", lambda *a, **kw: pytest.fail("paid before layout"))
+    assert compose_photo.compose(tmp_path) == 1
+    assert "макет" in read_json(tmp_path / "design.json")["flux_error"]
+    assert not (tmp_path / "kie-job.json").exists()

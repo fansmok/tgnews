@@ -12,6 +12,7 @@ venv/
 tmp/
 
 # runtime
+memory/kie-jobs/
 memory/news.db
 memory/news.db-*
 memory/runs/**

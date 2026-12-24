@@ -111,6 +111,8 @@ def automation_kit(root: Path, rows: list[dict]) -> Path:
         settings += ["PUBLISH_ALLOW=no", "TELEGRAM_STRING_SESSION="]
     settings += ["# Общие переменные при наличии в Dashboard повторно добавлять не нужно.",
                  "# TELEGRAM_API_ID, TELEGRAM_API_HASH, GEMINI_API_KEY, KIE_API_KEY, QSTASH_TOKEN, PUBLISH_BACKEND=user",
+                 "# Для защиты между чистыми VM используйте одну базу Upstash Redis с правом записи.",
+                 "KIE_REDIS_REST_URL=", "KIE_REDIS_REST_TOKEN=",
                  "# Для боевой отправки обязательно общее PUBLISH_ALLOW=yes. Локальное no запрещает публикацию."]
     (folder / "secrets.env.example").write_text("\n".join(settings) + "\n", encoding="utf-8")
     return folder

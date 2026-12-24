@@ -11,7 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import publication_allowed, memory_dir, profile_id, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
+from newsagent.kie_jobs import preserve_legacy_job  # noqa: E402
+from newsagent.runtime import file_lock, publication_allowed, memory_dir, profile_id, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 
 def main() -> int:
@@ -26,6 +27,11 @@ def main() -> int:
     stamp = moment.strftime("%H%M")
     run_id = f"R-{moment.strftime('%Y%m%d')}-{stamp}-{args.reason[:3]}"
     run_dir = memory_dir(root) / "runs" / run_id
+    with file_lock(run_dir / ".compose.lock"):
+        return _open_locked(args, root, moment, run_id, run_dir)
+
+
+def _open_locked(args, root, moment, run_id, run_dir) -> int:
     result_path = run_dir / "publish-result.json"
     if result_path.exists() and read_json(result_path).get("status") in {"sent", "scheduled", "delivery_unknown", "queued"}:
         print("SLOT_BUSY")
@@ -38,7 +44,10 @@ def main() -> int:
         return 0
     if run_dir.exists():
         # Замена сюжета: design.json, critic.json и фото прошлого сюжета не должны попасть в новую попытку.
+        preserve_legacy_job(run_dir)
         for path in run_dir.iterdir():
+            if path.name in {".compose.lock", ".kie.lock"}:
+                continue
             if args.fresh and path.name in {"difficulties", "ai-usage.json"}:
                 continue  # отчёты и расходы всех замен за эту минуту
             if path.is_dir() and not path.is_symlink():

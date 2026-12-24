@@ -13,6 +13,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from newsagent.art import build_prompt as build_prompt, infographic_prompt as infographic_prompt
+from newsagent.kie_jobs import FluxUnavailable, JobLog, job_log
 from newsagent.runtime import file_lock, write_json
 
 API = "https://api.kie.ai"
@@ -32,10 +33,6 @@ MODELS = (
 MODEL = MODELS[1]["id"]
 CARD_RESOLUTION = "1K"
 OUT = 600
-
-
-class FluxUnavailable(RuntimeError):
-    pass
 
 
 def _key() -> str:
@@ -307,27 +304,6 @@ RENDER_BUDGET = 420
 ATTEMPT_WAIT = 150
 
 
-def _job_path(dest: Path) -> Path:
-    return dest.parent / "kie-job.json"
-
-
-def _read_job(dest: Path) -> dict:
-    path = _job_path(dest)
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise FluxUnavailable("cannot read previous Kie task") from exc
-    if not isinstance(data, dict) or not (data.get("task_id") or data.get("status") == "creating"):
-        raise FluxUnavailable("invalid previous Kie task")
-    return data
-
-
-def _write_job(dest: Path, payload: dict) -> None:
-    write_json(_job_path(dest), payload)
-
-
 def _input_key(photo: Path, prompt: str, spec: dict, size: int, reference: Path | None = None) -> str:
     digest = hashlib.sha256()
     if reference is not None:
@@ -364,10 +340,17 @@ def _render_once(
     size: int = OUT,
     model: dict | None = None,
 ) -> dict:
-    """Одна платная задача Kie на этот файл. Повтор только дожидается уже созданный task_id."""
+    """Блокировка охватывает чтение журнала, отправку и сохранение ответа Kie."""
+    source_hash = hashlib.sha256(photo.read_bytes()).hexdigest()
+    with job_log(dest, source_hash) as log:
+        return _render_locked(log, source_hash, photo, reference, prompt, dest, wait_timeout, size, model)
+
+
+def _render_locked(log: JobLog, source_hash: str, photo: Path, reference: Path | None, prompt: str,
+                   dest: Path, wait_timeout: float, size: int, model: dict | None) -> dict:
     spec = model or pick_model(str(photo))
     key = _input_key(photo, prompt, spec, size, reference)
-    job = _read_job(dest)
+    job = log.previous
     meta = {
         "width": size,
         "height": size,
@@ -376,15 +359,14 @@ def _render_once(
         "resolution": CARD_RESOLUTION,
     }
     # Отредактировать подпись можно, подменить исходную фотографию уже оплаченной задачи нельзя.
-    source_hash = hashlib.sha256(photo.read_bytes()).hexdigest()
     if job.get("source_hash", source_hash) != source_hash:
         raise ValueError("Kie job belongs to another photo")
     state = {**meta, "input_key": job.get("input_key") or key, "source_hash": source_hash}
     task_id = str(job.get("task_id") or "")
     # При смене текста, стиля или данных уже оплаченное изображение нельзя использовать с новым заданием.
-    if reference is not None and job and job.get("input_key") != key:
+    if (reference is not None or log.keys) and job and job.get("input_key") != key:
         raise ValueError("Kie task was created with different layout or data")
-    if task_id and job.get("status") == "success" and dest.is_file():
+    if task_id and job.get("status") == "success" and (dest.is_file() or log.reuse_card(dest)):
         if job.get("card_hash") and job["card_hash"] != hashlib.sha256(dest.read_bytes()).hexdigest():
             raise ValueError("Kie result file changed")
         return {**meta, "task_id": task_id}
@@ -397,24 +379,27 @@ def _render_once(
             raise FluxUnavailable("previous Kie task was not recorded")
         urls = [upload_reference_cached(reference)] if reference is not None else []
         urls.append(upload_image(photo))
-        _write_job(dest, {**state, "status": "creating"})
+        log.save({**state, "status": "creating"})
         task_id = _create_task(urls, prompt, model=spec)
-        _write_job(dest, {**state, "task_id": task_id, "status": "pending"})
+        log.save({**state, "task_id": task_id, "status": "pending"})
     try:
         result_url = _wait(task_id, timeout=wait_timeout)
         _save_card(result_url, dest, size)
+        card_hash = hashlib.sha256(dest.read_bytes()).hexdigest()
+        if job.get("card_hash") and job["card_hash"] != card_hash:
+            dest.unlink(missing_ok=True)
+            raise ValueError("Kie result file changed")
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
         # При сбое между записью задания и design.json повтор не должен
         # превратить брак изображения в разрешение на публикацию исходника.
-        _write_job(dest, {**state, "task_id": task_id, "status": "invalid_card", "error": type(exc).__name__})
+        log.save({**state, "task_id": task_id, "status": "invalid_card", "error": type(exc).__name__})
         raise
     except Exception as exc:
         if not (timeout_error(str(exc)) or isinstance(exc, httpx.TransportError)):
             error = type(exc).__name__ if isinstance(exc, httpx.HTTPError) else str(exc)[:300]
-            _write_job(dest, {**state, "task_id": task_id, "status": "fail", "error": error})
+            log.save({**state, "task_id": task_id, "status": "fail", "error": error})
         raise
-    _write_job(dest, {**state, "task_id": task_id, "status": "success",
-                      "card_hash": hashlib.sha256(dest.read_bytes()).hexdigest()})
+    log.save({**state, "task_id": task_id, "status": "success", "card_hash": card_hash})
     return {**meta, "task_id": task_id}
 
 
@@ -466,6 +451,12 @@ def translation_prompt(pairs: list[dict]) -> str:
 
 def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 300) -> dict:
     """Перевод надписей инфографики. Результат не кадрируется: пропорции исходника сохраняются."""
+    source_hash = hashlib.sha256(photo.read_bytes()).hexdigest()
+    with job_log(dest, source_hash) as log:
+        return _translate_locked(log, photo, pairs, dest, budget)
+
+
+def _translate_locked(log: JobLog, photo: Path, pairs: list[dict], dest: Path, budget: float) -> dict:
     with Image.open(photo) as image:
         width, height = image.size
     aspect = nearest_aspect(width, height)
@@ -477,22 +468,25 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
         raise FluxUnavailable("translation budget exhausted")
     spec = model_by_id(MODEL)
     key = _input_key(photo, prompt, spec, 0)
-    job = _read_job(dest)
+    job = log.previous
+    if job and (job.get("input_key") != key or job.get("status") == "invalid_card"):
+        raise ValueError("Kie: conflicting translation request")
     task_id = str(job.get("task_id") or "")
     if job.get("status") == "fail" and task_id:
         raise FluxUnavailable(str(job.get("error") or "translation failed"))
     if job.get("status") == "creating" and not task_id:
         raise FluxUnavailable("previous Kie task was not recorded")
     if not task_id:
-        _write_job(dest, {"status": "creating", "input_key": key, "model": spec["id"]})
+        urls = [upload_image(photo)]
+        log.save({"status": "creating", "input_key": key, "model": spec["id"]})
         task_id = _create_task(
-            [upload_image(photo)],
+            urls,
             prompt,
             aspect_ratio=aspect,
             resolution=TRANSLATE_RESOLUTION,
             model=spec,
         )
-        _write_job(dest, {"task_id": task_id, "input_key": key, "status": "pending", "model": spec["id"]})
+        log.save({"task_id": task_id, "input_key": key, "status": "pending", "model": spec["id"]})
     try:
         result_url = _wait(task_id, timeout=min(ATTEMPT_WAIT * 1.5, remaining))
         response = httpx.get(result_url, timeout=60, follow_redirects=True)
@@ -501,9 +495,9 @@ def translate_image(photo: Path, pairs: list[dict], dest: Path, budget: float = 
         Image.open(io.BytesIO(response.content)).convert("RGB").save(dest, quality=94, subsampling=0)
     except Exception as exc:
         if not timeout_error(str(exc)):
-            _write_job(dest, {"task_id": task_id, "input_key": key, "status": "fail", "error": str(exc)[:300], "model": spec["id"]})
+            log.save({"task_id": task_id, "input_key": key, "status": "fail", "error": str(exc)[:300], "model": spec["id"]})
         raise
-    _write_job(dest, {"task_id": task_id, "input_key": key, "status": "success", "model": spec["id"]})
+    log.save({"task_id": task_id, "input_key": key, "status": "success", "model": spec["id"]})
     return {"task_id": task_id, "model": MODEL, "aspect_ratio": aspect, "resolution": TRANSLATE_RESOLUTION}
 
 

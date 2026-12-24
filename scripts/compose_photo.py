@@ -36,6 +36,11 @@ def _hash(path: Path) -> str:
 
 
 def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
+    with file_lock(run_dir / ".compose.lock"):
+        return _compose(run_dir, refresh_only=refresh_only)
+
+
+def _compose(run_dir: Path, *, refresh_only: bool) -> int:
     story = read_json(run_dir / "story.json")
     photo = read_json(run_dir / "photo.json")
     copy = read_json(run_dir / "copy.json")
@@ -143,10 +148,14 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
         meta["unavailable_reference"] = preferred
     try:
         plan = cover_plan(story, copy, kind)
-        # Координаты слота board нужны только пост-OCR сверке; генератор сам верстает кадр.
+        # Проверяем обязательные поля макета до оплаты. Сам кадр верстает модель.
         layout = {"reference_style": style}
         if board:
             layout = plan_layout("infographic", meta["badge"], plan["headline"], card_facts(story, copy))
+            slots = layout.get("slots")
+            if not isinstance(slots, dict) or not {"board", "badge", "headline", "footer"} <= slots.keys():
+                return fail("неполный макет инфографики")
+            meta["slots"] = slots
             layout["reference_style"] = style
             prompt = infographic_prompt(kind, plan["headline"], model=spec, layout=layout)
         else:
@@ -176,7 +185,6 @@ def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
                 task_id=flux["task_id"], resolution=flux.get("resolution", "1K"))
     meta.update(plan, render_mode="full_ai", copy_key=copy_key(copy), card_hash=_hash(out))
     if board:
-        meta["slots"] = layout["slots"]
         # Если Kie уже ответила, ошибка сверки никогда не разрешает исходник.
         try:
             # Модель выбирает расположение сама. Читаем весь квадрат, отделяя
@@ -205,8 +213,7 @@ def main() -> int:
     if not (run_dir / "copy.json").exists():
         print("ERROR copy.json is required before design")
         return 1
-    with file_lock(run_dir / ".compose.lock"):
-        return compose(run_dir, refresh_only=args.refresh_text)
+    return compose(run_dir, refresh_only=args.refresh_text)
 
 
 if __name__ == "__main__":
