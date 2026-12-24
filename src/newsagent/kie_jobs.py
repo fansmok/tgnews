@@ -1,4 +1,4 @@
-"""Одна попытка createTask на исходную новость в пределах профиля."""
+"""Одна попытка createTask на новость и на минуту выпуска в пределах профиля."""
 from __future__ import annotations
 
 import hashlib
@@ -9,11 +9,28 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from newsagent.memory import canonical_url
-from newsagent.runtime import file_lock, memory_dir, read_json, repo_root, utc_now, write_json
+from newsagent.runtime import MSK, file_lock, memory_dir, parse_iso, read_json, repo_root, utc_now, write_json
 
 
 class FluxUnavailable(RuntimeError):
     pass
+
+
+class SlotSpent(FluxUnavailable):
+    """Лимит этой минуты израсходован на предыдущий сюжет."""
+
+
+def _ledger(run: Path) -> Path:
+    memory = run.parent.parent if run.parent.name == "runs" else memory_dir(repo_root())
+    return memory / "kie-jobs"
+
+
+def slot_receipt(run: Path) -> Path | None:
+    path = run / "slot-plan.json"
+    if not path.is_file():
+        return None
+    minute = parse_iso(read_json(path)["publish_at"]).astimezone(MSK).strftime("%Y%m%d-%H%M")
+    return _ledger(run) / "slots" / f"{minute}.json"
 
 
 def _digest(value: str) -> str:
@@ -52,12 +69,26 @@ def _read(path: Path) -> dict:
     return job
 
 
+def is_replacement(run: Path, story: dict, source_hash: str) -> bool:
+    """Для замены пропускаем сборку промпта. Окончательный контроль остаётся под блокировкой."""
+    slot = slot_receipt(run)
+    if not slot or not slot.exists():
+        return False
+    paid = _read(slot)
+    keys = story_keys(story, source_hash)
+    if paid.get("story_key") in keys:
+        return False
+    # Перепечатка уже оплаченного сюжета должна пройти проверку его старой задачи.
+    return not any((_ledger(run) / f"{key}.json").exists() for key in keys)
+
+
 @dataclass
 class JobLog:
     local: Path
     keys: tuple[str, ...]
     paths: list[Path]
     previous: dict
+    slot: Path | None = None
 
     def reuse_card(self, dest: Path) -> bool:
         """Не обращаться даже за статусом, если точный результат ещё есть в другом слоте."""
@@ -84,7 +115,9 @@ class JobLog:
             record["story_key"] = self.keys[0]
         if payload["status"] == "creating" and self.previous:
             raise ValueError("Kie: story already reserved")
-        # Сначала вне runs, затем в слоте. До обеих записей отправлять POST нельзя.
+        # До createTask фиксируем оба резерва. Потеря ответа не возвращает попытку.
+        if self.slot:
+            write_json(self.slot, record)
         for path in [*self.paths, self.local]:
             write_json(path, record)
         self.previous = record
@@ -95,7 +128,8 @@ def preserve_legacy_job(run: Path) -> None:
     local = run / "kie-job.json"
     if local.is_file() and (run / "story.json").is_file():
         job = _read(local)
-        if "story_key" not in job:
+        slot = slot_receipt(run)
+        if "story_key" not in job or (slot and not slot.is_file()):
             with job_log(run / "designed.jpg", job.get("source_hash") or ""):
                 pass
 
@@ -124,27 +158,40 @@ def job_log(dest: Path, source_hash: str):
         locks.enter_context(file_lock(run / ".kie.lock"))
         keys = ()
         paths = []
+        slot = slot_receipt(run)
+        if slot:
+            locks.enter_context(file_lock(slot.with_suffix(".lock")))
         story_path = run / "story.json"
         if story_path.is_file():
             keys = story_keys(read_json(story_path), source_hash)
-            memory = run.parent.parent if run.parent.name == "runs" else memory_dir(repo_root())
-            paths = [memory / "kie-jobs" / f"{key}.json" for key in keys]
+            paths = [_ledger(run) / f"{key}.json" for key in keys]
             # Единый порядок для пересекающихся наборов ключей. Другие сюжеты не ждут.
             for path in sorted(paths):
                 locks.enter_context(file_lock(path.with_suffix(".lock")))
-        elif run.parent.name == "runs":
+        elif slot or run.parent.name == "runs":
             raise ValueError("Kie: missing story.json")
         jobs = [_read(path) for path in [*paths, local] if path.exists()]
         if not jobs and run.parent.name == "runs":
             jobs.extend(_older_receipts(run, keys))
+        if slot and slot.exists():
+            paid = _read(slot)
+            if paid.get("story_key") not in keys:
+                # Никогда не передаём файл, задачу или надписи прошлого сюжета замене.
+                if not paid.get("task_id") or not any(j.get("task_id") == paid["task_id"] for j in jobs):
+                    raise SlotSpent("Kie: slot budget spent")
+            jobs.append(paid)
         if len({job["task_id"] for job in jobs if job.get("task_id")}) > 1:
             raise ValueError("Kie: conflicting previous tasks")
         # После аварии одна копия может остаться в creating или pending.
         rank = {"creating": 0, "pending": 1, "success": 2, "fail": 3, "invalid_card": 4}
         previous = max(jobs, key=lambda job: rank.get(job.get("status"), 1), default={})
-        journal = JobLog(local, keys, paths, previous)
+        # Переиспользование из другой минуты не списывает попытку новой.
+        owns_slot = slot and (not previous or slot.is_file() or local.is_file())
+        journal = JobLog(local, keys, paths, previous, slot if owns_slot else None)
         if previous:
             # Сюда попадает и старый kie-job.json, созданный до появления журнала.
+            if journal.slot and not journal.slot.exists():
+                write_json(journal.slot, {**previous, "story_key": keys[0]})
             targets = [local]
             if paths:
                 targets.append(paths[0])
@@ -154,3 +201,75 @@ def job_log(dest: Path, source_hash: str):
                 if not path.exists():
                     write_json(path, previous)
         yield journal
+
+
+def _note(text: str) -> str:
+    from newsagent.difficulties import SECRET_MARKERS
+
+    text = re.sub(r"(?i)(?:https?://|tg\w*://|t\.me/)\S+|-100\d{7,}", "…", text)
+    return "скрыто" if SECRET_MARKERS.search(text) else " ".join(text.split())[:130]
+
+
+def _artifact(run: Path, name: str) -> dict:
+    path = run / (name + ".json")
+    try:
+        value = read_json(path)
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def record_replacement(run: Path) -> None:
+    """Оставить причину до --fresh, даже если следующим будет уже третий сюжет."""
+    slot = slot_receipt(run)
+    if not slot or not (run / "story.json").is_file():
+        return
+    story = _artifact(run, "story")
+    job = _artifact(run, "kie-job")
+    critic = _artifact(run, "critic")
+    result = _artifact(run, "publish-result")
+    design = _artifact(run, "design")
+    machine = _artifact(run, "machine")
+    if result.get("status"):
+        reason = "publish: " + result["status"]
+    elif critic.get("verdict") in {"REJECT", "REWORK"}:
+        reason = "critic: " + (" / ".join(critic.get("issues") or []) or critic["verdict"])
+    elif design.get("status") == "fail":
+        reason = "design: " + (design.get("flux_error") or "ошибка обложки")
+    elif _artifact(run, "photo-review").get("issues"):
+        reason = "photo: " + " / ".join(_artifact(run, "photo-review")["issues"])
+    else:
+        failed = [k for k, v in machine.get("checks", {}).items() if v.get("status") == "FAIL"]
+        reason = "machine: " + (", ".join(failed) or "проверка не завершена")
+    title = _artifact(run, "copy").get("title") or story.get("title") or ""
+    entry = {"title": _note(title), "reason": _note(reason), "kie": job.get("status") or "none"}
+    path = slot.parent.parent / "history" / slot.name
+    with file_lock(path.with_suffix(".lock")):
+        history = read_json(path) if path.exists() else []
+        if entry not in history:
+            write_json(path, [*history, entry])
+
+
+def cover_report(runs: list[Path]) -> list[dict]:
+    """Сводка по минутам за весь выпуск без ID задач и без ссылок источников."""
+    rows = {}
+    for run in runs:
+        slot = slot_receipt(run)
+        if not slot:
+            continue
+        path = slot.parent.parent / "history" / slot.name
+        history = read_json(path) if path.exists() else []
+        if not history and not slot.exists():
+            continue
+        design = _artifact(run, "design")
+        try:
+            state = _read(slot)["status"] if slot.exists() else "none"
+        except (FluxUnavailable, KeyError):
+            state = "unknown"
+        row = {"publish_at": _artifact(run, "slot-plan")["publish_at"], "kie": state}
+        if history:
+            row["replaced"] = history
+        if design.get("fallback") == "source":
+            row["original"] = design.get("fallback_reason") or "unavailable"
+        rows[slot.name] = row
+    return list(rows.values())

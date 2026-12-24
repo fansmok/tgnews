@@ -17,10 +17,12 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.art import card_facts, cover_plan, matches_cover, prompt_profile, reference_style  # noqa: E402
 from newsagent.card_layout import copy_key, plan_layout  # noqa: E402
 from newsagent.branding import badge_label, infographic_side, pick_template  # noqa: E402
+from newsagent.checks import draft_fingerprint  # noqa: E402
 from newsagent.channel import resolve_reference  # noqa: E402
 from newsagent.flux import (  # noqa: E402
     FluxUnavailable, build_prompt, infographic_prompt, load_model, non_retryable_error, render_card, render_infographic,
 )
+from newsagent.kie_jobs import SlotSpent, is_replacement  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, read_json, write_json  # noqa: E402
 from newsagent.vision import board_error, is_infographic, label_for, read_board  # noqa: E402
 
@@ -86,6 +88,11 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
     if refresh_only:
         print("DESIGN_FAILED no existing cover")
         return 1
+    if (run_dir / "slot-plan.json").exists() or run_dir.parent.name == "runs":
+        approval = run_dir / "text-approval.json"
+        if not approval.is_file() or read_json(approval).get("review_hash") != draft_fingerprint(run_dir):
+            print("DESIGN_FAILED нужно одобрение критиком текущего текста и исходника")
+            return 1
     with Image.open(src) as original:
         width, height = original.size
         source_size = ImageOps.exif_transpose(original).size
@@ -109,8 +116,11 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         print(f"DESIGN_FAILED {reason}")
         return 1
 
-    def original_photo(reason: str) -> int:
-        # Единственное исключение из перерисовки — недоступность генератора.
+    def original_photo(reason: str, *, spent: bool = False) -> int:
+        # Оригинал не имеет макета Kie. Никогда не переносить на него координаты чужой карточки.
+        meta.pop("slots", None)
+        if spent:
+            meta["fallback_reason"] = "slot_budget"
         out.write_bytes(src.read_bytes())
         write_json(design_path, {
             **meta, "engine": "photo", "fallback": "source", "status": "ok",
@@ -138,6 +148,11 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                 return original_photo("KIE_API_KEY is empty")
             return fail("исходная таблица прочитана не полностью")
         meta["numbers_before"] = kind.get("numbers") or []
+    try:
+        if is_replacement(run_dir, story, source_hash):
+            return original_photo("единственная попытка этой минуты уже использована", spent=True)
+    except FluxUnavailable as exc:
+        return fail(_error(exc))
     preferred = reference_style(template, meta["badge"], kind, source_size, story.get("url") or source_hash)
     try:
         style, reference = resolve_reference(preferred)
@@ -176,6 +191,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             flux = render_card(src, reference, prompt, out, model=spec)
         if not out.is_file():
             return fail("генератор вернул результат без файла")
+    except SlotSpent:
+        return original_photo("единственная попытка этой минуты уже использована", spent=True)
     except Exception as exc:
         if isinstance(exc, (FluxUnavailable, httpx.HTTPError)) or non_retryable_error(str(exc)):
             return original_photo(_error(exc))

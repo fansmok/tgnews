@@ -16,12 +16,16 @@ def main() -> int:
     load_dotenv()
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", required=True)
-    parser.add_argument("--require-critic", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--require-critic", action="store_true")
+    mode.add_argument("--draft", action="store_true")
     args = parser.parse_args()
     run_dir = Path(args.run_dir)
     if not run_dir.is_absolute():
         run_dir = repo_root() / run_dir
-    report = machine_check(run_dir)
+    report = machine_check(run_dir, draft=args.draft)
+    if args.draft:
+        report["phase"] = "draft"
     write_json(run_dir / "machine.json", {key: value for key, value in report.items() if key != "caption"})
     caption = report.get("caption")
     if caption:

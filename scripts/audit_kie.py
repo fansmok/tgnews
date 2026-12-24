@@ -2,6 +2,7 @@
 """Локальная сверка квитанций последней генерации без доступа к Kie и Telegram."""
 from __future__ import annotations
 
+import json
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -51,8 +52,16 @@ def audit(memory: Path) -> dict:
 
 def main() -> int:
     load_dotenv()
-    result = audit(memory_dir(repo_root()))
+    memory = memory_dir(repo_root())
+    result = audit(memory)
     print(" ".join(f"{k}={v}" for k, v in result.items()))
+    history = memory / "kie-jobs" / "history"
+    for path in sorted(history.glob("*.json"), reverse=True)[:10]:
+        try:
+            print(path.stem, json.dumps(read_json(path), ensure_ascii=False))
+        except (OSError, ValueError):
+            print(path.stem, "не удалось прочитать причины замен")
+            result["unreadable"] += 1
     if not result["stories"]:
         print("Нет локальных квитанций Kie. Проверить число генераций по этим данным нельзя.")
         return 2

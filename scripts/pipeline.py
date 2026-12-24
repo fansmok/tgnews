@@ -4,7 +4,7 @@
 Этапы:
   gate     doctor + start_run + реклама + слот. Холостой запуск удаляет run_dir.
   scout    блокировка слота + новости дня + память.
-  produce  текст/emoji/голос/caption и фото/карточка/ревью параллельно.
+  produce  текст, подпись и исходник до оплаты. Обложку открывает APPROVE_TEXT критика.
   rework   повтор после REWORK критика: --target fn-copy | fn-design.
   publish  validate --require-critic + publish.
   prepare  слоты из day, которым пора: open_post + scout + produce + авто-rework машинного FAIL.
@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from copy_workflow import prepare_fallback, start_revision  # noqa: E402
 from newsagent.card_layout import copy_key  # noqa: E402
 from newsagent.channel import direction, footer, load as channel_config, moment_hours, voice as voice_config  # noqa: E402
-from newsagent.checks import critic_approved, freshness_issue, reaction_issue, review_fingerprint, run_matches_profile  # noqa: E402
+from newsagent.checks import critic_approved, draft_fingerprint, freshness_issue, machine_check, reaction_issue, review_fingerprint, run_matches_profile  # noqa: E402
 from newsagent.ads import select_ad_entries  # noqa: E402
 from newsagent.ads_watch import adopt_channel, read_state, sync  # noqa: E402
 from newsagent.sender import safe_error  # noqa: E402
@@ -44,6 +44,7 @@ from newsagent.channels import normalize_messages, read_inbox  # noqa: E402
 from newsagent.design_review import extreme_design_issues  # noqa: E402
 from newsagent.difficulties import EXPECTED, collect_difficulties, report_difficulty  # noqa: E402
 from newsagent.flux import load_model, non_retryable_error  # noqa: E402
+from newsagent.kie_jobs import cover_report, record_replacement  # noqa: E402
 from newsagent.memory import canonical_url, channel_duplicate, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
 from newsagent.telegram_ids import private_id  # noqa: E402
@@ -370,7 +371,8 @@ def design_chain(run_dir_rel: str, prepared: dict | None = None) -> dict:
             return result
     design = read_json(run_dir / "design.json")
     if design.get("fallback") == "source":
-        result["notes"].append("Kie недоступна, на проверку передан исходник без обработки")
+        result["notes"].append("Лимит минуты, на проверку передан исходник замены" if design.get("fallback_reason") == "slot_budget"
+                               else "Kie недоступна, на проверку передан исходник без обработки")
     result["engine"] = design.get("engine")
     result["review"] = out.split("=", 1)[-1] if out else ""
     return result
@@ -397,7 +399,10 @@ def summary(run_dir: Path, copy: dict | None, design: dict | None) -> dict:
         if design.get("notes"):
             payload["notes"] = design["notes"]
     (run_dir / "machine.json").unlink(missing_ok=True)
-    code, out = run("validate_post.py", "--run-dir", str(run_dir))
+    draft = design is None and not (run_dir / "design.json").exists()
+    if draft:
+        payload["phase"] = "draft"
+    code, out = run("validate_post.py", "--run-dir", str(run_dir), *(["--draft"] if draft else []))
     machine = read_json(run_dir / "machine.json") if (run_dir / "machine.json").exists() else {}
     failed = {name: item.get("detail", "") for name, item in (machine.get("checks") or {}).items() if item.get("status") != "PASS"}
     payload["machine"] = machine.get("status", "missing")
@@ -458,17 +463,22 @@ def write_critic_brief(run_dir: Path) -> Path:
     facts = kind.get("facts") or (story.get("image_facts") or {}).get("facts") or []
     numbers = kind.get("numbers") or design.get("numbers_before") or []
     root = run_dir.relative_to(repo_root()) if run_dir.is_relative_to(repo_root()) else run_dir
-    image = root / str(design.get("file") or "designed.jpg")
+    draft = not (run_dir / "design.json").exists()
+    image = root / str(read_json(run_dir / "photo.json")["file"] if draft else design.get("file") or "designed.jpg")
     try:
-        version = review_fingerprint(run_dir)[:12]
+        version = (draft_fingerprint(run_dir) if draft else review_fingerprint(run_dir))[:12]
     except (OSError, KeyError, ValueError):
         version = "неполный комплект"
     lines = [
         f"# Проверка --review {version}",
         "Решение: сначала смысл. Без самого события — «из поста неясно, что случилось». Итог матча решай по смыслу.",
         _slot_age_line(story, run_dir),
-        f"Картинка: `{image}`. Подпись канала {footer()}.",
     ]
+    if draft:
+        lines.append(f"ЧЕРНОВИК. Исходник `{image}`. Проверь новость и фото до оплаты. "
+                     "Если всё верно, APPROVE_TEXT, затем проверь готовую обложку по новому брифу.")
+    else:
+        lines.append(f"ФИНАЛ. Картинка `{image}`. Подпись канала {footer()}.")
     if channel_config().get("crests", True):
         lines.append(f"Гербы: {', '.join(crests) or 'нет'}. Клубы сюжета: {', '.join(story.get('clubs') or []) or '?'}")
     if direction():
@@ -477,7 +487,10 @@ def write_critic_brief(run_dir: Path) -> Path:
         tone = voice_config().get("tone", "") if voice_mode != "off" else ""
         lines.insert(1, f"{direction()} Заголовок — {icon}. Реплика — {voice_mode}. {tone}")
     if design.get("fallback") == "source":
-        lines.append("Kie недоступна. В посте исходное фото без обработки.")
+        if design.get("fallback_reason") == "slot_budget":
+            lines.append("Лимит минуты исчерпан. Для замены проверь её оригинал без обработки, включая все строки таблицы.")
+        else:
+            lines.append("Kie недоступна. В посте исходное фото без обработки.")
     elif design.get("source_file"):
         lines.append(f"Оригинал для сверки: `{root / design['source_file']}`")
         lines.append(f"Бейдж «{design.get('badge')}», заголовок «{design.get('headline')}».")
@@ -580,7 +593,7 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
             return payload, 0
         return {**payload, "status": "machine_fail"}, 1
     load_model(run_dir, slot_key or run_dir.name)
-    # Сначала факты с картинки, затем заголовок. Голос и отрисовка уже независимы.
+    # Завершаем текст, реплику и сверку исходника до обращения к Kie.
     design = _prepare_photo(run_dir_rel)
     if not design["problems"] and slot_key:
         # Состав или итог иногда виден только на картинке. Не тратим запросы на заведомо старую новость.
@@ -593,10 +606,7 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         rejected = _before_design(run_dir, posts)
         if rejected:
             return rejected, 2
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            voice = pool.submit(_finish_copy, run_dir_rel)
-            design = design_chain(run_dir_rel, design)
-            copy = voice.result()
+        copy = _finish_copy(run_dir_rel)
     gemini_only = bool(copy["problems"]) and all(item.startswith("Gemini") for item in copy["problems"])
     report(
         run_dir,
@@ -611,13 +621,60 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         (run_dir / "machine.json").unlink(missing_ok=True)
         prepare_fallback(run_dir)
         return {"stage": "produce", "status": "needs_llm_copy"}, 3
-    payload = summary(run_dir, copy, design)
+    payload = summary(run_dir, copy, design if design["problems"] else None)
     if reject_empty_reaction(run_dir, payload):
         note("PRODUCE", ["rejected: нет слов первой стороны"])
         return payload, 2
     payload["status"] = "ok" if payload["machine"] == "PASS" else "machine_fail"
     note("PRODUCE", [f"copy: {payload.get('copy')}", f"design: {payload.get('design_engine')}", f"machine: {payload['machine']}"])
     return payload, 0 if payload["machine"] == "PASS" else 1
+
+
+def approve_text(run_dir: Path, version: str) -> int:
+    """Только из critic_verdict под блокировкой. Разрешает картинку, но не публикацию."""
+    from publish import cover_blocker, latest_ads
+
+    draft = machine_check(run_dir, draft=True)
+    if (draft["status"] != "PASS" or draft["caption"] != read_json(run_dir / "caption.json")
+            or draft_fingerprint(run_dir) != version):
+        print("REFUSE черновик изменился, нужна повторная проверка")
+        return 1
+    stop = run_dir / "cover-stop.json"
+    blocker = cover_blocker(run_dir, draft["caption"]["plain"])
+    if blocker == "abort_slot_in_pause" and read_json(run_dir / "slot-plan.json").get("reason") == "regular":
+        # Обновление рекламы не лишает обычную новость штатного переноса.
+        moved = _refit_slot(run_dir, latest_ads(run_dir))
+        if moved and moved["status"] == "moved":
+            stop.unlink(missing_ok=True)
+            result = summary(run_dir, None, None)
+            if result["machine"] == "PASS":
+                print("REVIEW_DRAFT --review", draft_fingerprint(run_dir)[:12])
+                return 0
+            print("NO_COVER machine_fail")
+            return 2
+    if blocker:
+        if blocker == "duplicate":
+            stop.unlink(missing_ok=True)
+            write_json(run_dir / "machine.json", {"status": "FAIL", "phase": "draft",
+                       "checks": {"duplicate": {"status": "FAIL", "detail": blocker}}})
+        else:
+            write_json(stop, {"status": blocker})
+        print(f"NO_COVER {blocker}")
+        return 2
+    stop.unlink(missing_ok=True)
+    if draft_fingerprint(run_dir) != version:
+        print("REFUSE черновик изменился во время сверки канала")
+        return 1
+    write_json(run_dir / "text-approval.json", {"review_hash": version})
+    design = design_chain(str(run_dir), {"problems": [], "notes": []})
+    report(run_dir, "fn-design", design["problems"], recovered=" / ".join(design["notes"]),
+           files="scripts/compose_photo.py")
+    result = summary(run_dir, None, design)
+    if result["machine"] != "PASS":
+        print("NO_COVER machine_fail", ",".join(result.get("failed_checks") or []))
+        return 2
+    print("REVIEW_IMAGE --review", review_fingerprint(run_dir)[:12])
+    return 0
 
 
 def stage_produce(args) -> int:
@@ -651,11 +708,7 @@ def stage_after_copy(args) -> int:
         return emit({**rejected, "stage": "after_copy"}, 2)
     code, out = run("place_emoji.py", "--run-dir", args.run_dir)
     problems = [f"place_emoji: {out}"] if code else []
-    design = None
-    if not problems and not (run_dir / "photo-review.json").exists():
-        design = design_chain(args.run_dir)
-        report(run_dir, "fn-design", design["problems"], recovered=" / ".join(design["notes"]), files="scripts/compose_photo.py")
-    payload = summary(run_dir, {"problems": problems}, design)
+    payload = summary(run_dir, {"problems": problems}, None)
     payload["stage"] = "after_copy"
     return emit(payload, 0 if payload["machine"] == "PASS" else 1)
 
@@ -666,7 +719,8 @@ def stage_rework(args) -> int:
     issues = critic.get("issues") or []
     if critic.get("verdict") != "REWORK" or args.target != critic.get("target") or not issues:
         return emit({"stage": "rework", "status": "refused", "detail": "нет такого REWORK критика"}, 1)
-    if critic.get("review_hash") and critic["review_hash"] != review_fingerprint(run_dir):
+    fingerprint = draft_fingerprint if critic.get("phase") == "draft" else review_fingerprint
+    if critic.get("review_hash") and critic["review_hash"] != fingerprint(run_dir):
         return emit({"stage": "rework", "status": "refused", "reason": "review_changed"}, 1)
     count_path = run_dir / "critic-reworks.json"
     count = read_json(count_path)["count"] if count_path.exists() else 0
@@ -1108,6 +1162,7 @@ def _replace_failed(run_dir_rel: str) -> dict:
     result_path = run_dir / "publish-result.json"
     if result_path.exists() and read_json(result_path).get("status") in {"delivery_unknown", "sent", "scheduled", "queued"}:
         return {"status": "slot_busy", "run_dir": run_dir_rel}
+    record_replacement(run_dir)
     attempt = _replacement_attempt(run_dir) + 1
     if attempt > REPLACEMENT_LIMIT:
         return {"status": "exhausted", "run_dir": run_dir_rel, "attempt": attempt - 1}
@@ -1233,6 +1288,13 @@ def stage_release(args) -> int:
             else:
                 uncertain.append({"publish_at": plan["publish_at"], "status": "delivery_unknown"})
             continue
+        if (run_dir / "cover-stop.json").is_file():
+            status = read_json(run_dir / "cover-stop.json")["status"]
+            row = {"publish_at": plan.get("publish_at"), "status": status}
+            posts.append(row)
+            if status not in {"slot_busy", "abort_ad_changed", "already_processed"}:
+                unfilled.append(row)
+            continue
         if (run_dir / "copy-brief.md").exists():
             replacements.append({"run_dir": run_dir_rel, "publish_at": plan["publish_at"], "status": "needs_llm_copy"})
             continue
@@ -1244,6 +1306,10 @@ def stage_release(args) -> int:
             continue
         critic = read_json(run_dir / "critic.json") if (run_dir / "critic.json").exists() else {}
         verdict = critic.get("verdict") or "missing"
+        if verdict == "missing" and (run_dir / "critic-brief.md").is_file():
+            # Незавершённая проверка не является отказом. Не затираем готовую обложку.
+            replacements.append({"run_dir": run_dir_rel, "publish_at": plan["publish_at"], "status": "ready"})
+            continue
         if verdict != "PASS":
             if _queue_replacement(run_dir_rel, plan, replacements, posts):
                 continue
@@ -1293,8 +1359,12 @@ def stage_release(args) -> int:
         if unfilled:
             body["unfilled"] = unfilled
         return emit(body, 0)
-    finish = finish_runs(_read_plan().get("prepared") or prepared)
+    final_runs = _read_plan().get("prepared") or prepared
+    covers = cover_report([resolve(rel) for rel in final_runs])
+    finish = finish_runs(final_runs)
     payload = {"stage": "release", "published": published, "posts": posts, **{k: v for k, v in finish.items() if k != "stage"}}
+    if covers:
+        payload["covers"] = covers
     if unfilled:
         payload["unfilled"] = unfilled
         payload["status"] = "unfilled"

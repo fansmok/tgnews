@@ -283,6 +283,52 @@ def recover_delivery(run_dir: Path, result: dict) -> int:
     return 1
 
 
+def latest_ads(run_dir: Path) -> list:
+    latest = memory_dir(repo_root()) / "day-ads.json"
+    path = latest if latest.exists() else run_dir / "ads.json"
+    ads = read_json(path)
+    return ads.get("items") or [parse_iso(item) for item in ads.get("slots") or []]
+
+
+def cover_blocker(run_dir: Path, caption: str) -> str:
+    """Повторяем изменчивые условия отправки непосредственно перед расходом Kie."""
+    plan = read_json(run_dir / "slot-plan.json")
+    at = parse_iso(plan["publish_at"])
+    if (run_dir / "publish-result.json").exists():
+        return "already_processed"
+    conn = connect(memory_dir(repo_root()) / "news.db")
+    if slot_already_done(conn, at):
+        return "slot_busy"
+    mode = resolve_mode(plan, at, plan["reason"], latest_ads(run_dir), now_msk())
+    if mode.startswith("abort"):
+        return mode
+    if not publication_allowed():
+        return ""
+    if is_duplicate(conn, read_json(run_dir / "story.json"), own=True)[0]:
+        return "duplicate"
+    backend = os.environ.get("PUBLISH_BACKEND", "user").strip() or "user"
+    chat = channel_env("NEWS_CHANNEL_ID")
+    if not chat or backend not in {"user", "bot"} or (profile_id() != "football" and not channel_env("ADS_CHANNEL")):
+        return "channel_unavailable"
+    if backend == "bot":
+        if mode == "schedule" or plan.get("batch_defer") or not channel_env("TELEGRAM_BOT_TOKEN"):
+            return "channel_unavailable"
+        return ""
+    from newsagent.telegram_user import channel_posts
+
+    try:
+        posts = channel_posts(chat)
+    except Exception:
+        return "channel_unavailable"
+    if minute_owner(posts, at):
+        return "slot_busy"
+    clash = channel_clash(posts, caption, at, live=mode != "schedule")
+    if clash:
+        return "abort_too_close" if clash == "too_close" else "duplicate"
+    mode = resolve_mode(plan, at, plan["reason"], latest_ads(run_dir), now_msk())
+    return mode if mode.startswith("abort") else ""
+
+
 def publish(run_dir: Path) -> int:
     if not run_matches_profile(run_dir):
         print("REFUSE выпуск принадлежит другому каналу")
@@ -300,12 +346,6 @@ def publish(run_dir: Path) -> int:
         print("REFUSE publish before critic and machine PASS")
         return 1
     plan = read_json(run_dir / "slot-plan.json")
-    latest = memory_dir(repo_root()) / "day-ads.json"
-
-    def latest_ads() -> list:
-        ads = read_json(latest if latest.exists() else run_dir / "ads.json")
-        return ads.get("items") or [parse_iso(item) for item in ads.get("slots") or []]
-
     caption = read_json(run_dir / "caption.json")
     current = machine_check(run_dir)
     if current["status"] != "PASS" or current.get("caption") != caption:
@@ -333,7 +373,7 @@ def publish(run_dir: Path) -> int:
         print(f"{status} {detail}".strip())
         return 1
 
-    mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(), now_msk())
+    mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(run_dir), now_msk())
     if mode.startswith("abort"):
         return stop(mode)
     result.update(mode=mode, status="dry_run")
@@ -373,7 +413,7 @@ def publish(run_dir: Path) -> int:
 
     # Чтение канала могло занять время. Перепроверяем минуту и последнюю версию рекламы.
     now = now_msk()
-    mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(), now)
+    mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(run_dir), now)
     if mode == "wait_then_send":
         time.sleep((publish_at - now).total_seconds())
         if backend == "user":
@@ -381,7 +421,7 @@ def publish(run_dir: Path) -> int:
                 posts = channel_posts(chat)
             except Exception as exc:
                 return stop("channel_unavailable", safe_error(exc))
-        mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(), now_msk())
+        mode = resolve_mode(plan, publish_at, plan["reason"], latest_ads(run_dir), now_msk())
     if mode not in {"send", "schedule"}:
         return stop(mode if mode.startswith("abort") else "abort_too_early")
     if read_json(run_dir / "slot-plan.json") != plan or not critic_approved(run_dir):

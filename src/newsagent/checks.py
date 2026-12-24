@@ -66,6 +66,23 @@ def run_matches_profile(run_dir: Path) -> bool:
     return actual == profile_id()
 
 
+def draft_fingerprint(run_dir: Path) -> str:
+    """Разрешение на расход действительно только для проверенного текста, исходника и минуты."""
+    if not run_matches_profile(run_dir):
+        raise ValueError("Профиль выпуска отличается от активного")
+    digest = hashlib.sha256(("draft:" + profile_version()).encode())
+    photo = read_json(run_dir / "photo.json")
+    for name in ("story.json", "copy.json", "emoji.json", "voice.json", "caption.json",
+                 "slot-plan.json", "memory-decision.json", "photo.json", photo["file"],
+                 "photo-kind.json", "kie-model.json"):
+        path = run_dir / name
+        if name in ("photo-kind.json", "kie-model.json") and not path.exists():
+            continue
+        digest.update(name.encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def review_fingerprint(run_dir: Path) -> str:
     """Вердикт относится к конкретным исходнику, тексту и картинке. Время сверяется отдельно."""
     if not run_matches_profile(run_dir):
@@ -132,7 +149,7 @@ def freshness_issue(story: dict, slot_at: datetime, rewritten: str = "", design:
     return ""
 
 
-def machine_check(run_dir: Path) -> dict:
+def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
     checks: dict[str, dict] = {}
     required = [
         "story.json",
@@ -140,11 +157,11 @@ def machine_check(run_dir: Path) -> dict:
         "emoji.json",
         "voice.json",
         "photo.json",
-        "design.json",
-        "photo-review.json",
         "slot-plan.json",
         "memory-decision.json",
     ]
+    if not draft:
+        required.extend(["design.json", "photo-review.json"])
     for name in required:
         if not (run_dir / name).exists():
             _fail(checks, name, "missing")
@@ -161,8 +178,7 @@ def machine_check(run_dir: Path) -> dict:
     emoji = read_json(run_dir / "emoji.json")
     voice = read_json(run_dir / "voice.json")
     photo = read_json(run_dir / "photo.json")
-    design = read_json(run_dir / "design.json")
-    photo_review = read_json(run_dir / "photo-review.json")
+    design = {} if draft else read_json(run_dir / "design.json")
     plan = read_json(run_dir / "slot-plan.json")
     memory = read_json(run_dir / "memory-decision.json")
     lexicon = load_lexicon()
@@ -296,55 +312,8 @@ def machine_check(run_dir: Path) -> dict:
     else:
         _ok(checks, "photo")
 
-    design_path = run_dir / (design.get("file") or "")
-    source_fallback = design.get("fallback") == "source"
-    expected = (int(design.get("width") or 0), int(design.get("height") or 0)) if source_fallback else (600, 600)
-    if not source_fallback and design.get("template") == "infographic":
-        side = infographic_side()
-        expected = (side, side)
-    if design.get("status") != "ok" or not design_path.exists():
-        _fail(checks, "design", "missing designed image")
-    else:
-        try:
-            with Image.open(design_path) as image:
-                size = image.size
-                image.load()
-        except Exception:
-            _fail(checks, "design", "designed image cannot be opened")
-        else:
-            if size != expected:
-                _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
-            elif (design.get("layout_version") or design.get("render_mode") == "full_ai") and (
-                design.get("copy_key") != copy_key(copy)
-                or design.get("card_hash") != hashlib.sha256(design_path.read_bytes()).hexdigest()
-            ):
-                _fail(checks, "design", "версия обложки не соответствует тексту или файл заменён")
-            elif design.get("render_mode") == "full_ai" and not matches_cover(
-                design, story, copy, read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").is_file() else {}
-            ):
-                _fail(checks, "design", "изменились надписи или данные на готовой обложке")
-            elif design.get("engine") == "photo" and not source_fallback:
-                _fail(checks, "design", "source photo was not redesigned")
-            elif design.get("engine") == "infographic-frame":
-                _fail(checks, "design", "infographic was framed instead of redrawn")
-            elif design.get("story_url", story.get("url")) != story.get("url"):
-                _fail(checks, "design", "card belongs to another story")
-            elif design.get("source_hash") and (
-                not photo_path.is_file() or hashlib.sha256(photo_path.read_bytes()).hexdigest() != design["source_hash"]
-            ):
-                _fail(checks, "design", "source image changed after design")
-            elif source_fallback and (not photo_path.is_file() or design_path.read_bytes() != photo_path.read_bytes()):
-                _fail(checks, "design", "fallback differs from the original")
-            elif not source_fallback and (design.get("template") == "infographic" or story.get("visual") == "infographic") and (
-                design.get("template") != "infographic" or not design.get("numbers_ok") or not design.get("rows_ok")
-            ):
-                _fail(checks, "design", "infographic rows or numbers were not checked")
-            else:
-                _ok(checks, "design", f"{size[0]}x{size[1]}")
-    if photo_review.get("verdict") != "PASS":
-        _fail(checks, "photo_review", "photo review is missing or not PASS")
-    else:
-        _ok(checks, "photo_review")
+    if not draft:
+        _check_design(run_dir, checks, design, story, copy, photo_path)
 
     raw_title_emoji = emoji.get("title_emoji") or {}
     title_emojis = raw_title_emoji if isinstance(raw_title_emoji, list) else [raw_title_emoji]
@@ -450,3 +419,56 @@ def machine_check(run_dir: Path) -> dict:
 
     status = "PASS" if all(item["status"] == "PASS" for item in checks.values()) else "FAIL"
     return {"status": status, "checks": checks, "caption": rendered}
+
+
+def _check_design(run_dir: Path, checks: dict, design: dict, story: dict, copy: dict, photo_path: Path) -> None:
+    photo_review = read_json(run_dir / "photo-review.json")
+    design_path = run_dir / (design.get("file") or "")
+    source_fallback = design.get("fallback") == "source"
+    expected = (int(design.get("width") or 0), int(design.get("height") or 0)) if source_fallback else (600, 600)
+    if not source_fallback and design.get("template") == "infographic":
+        side = infographic_side()
+        expected = (side, side)
+    if design.get("status") != "ok" or not design_path.exists():
+        _fail(checks, "design", "missing designed image")
+    else:
+        try:
+            with Image.open(design_path) as image:
+                size = image.size
+                image.load()
+        except Exception:
+            _fail(checks, "design", "designed image cannot be opened")
+        else:
+            if size != expected:
+                _fail(checks, "design", f"designed image is {size[0]}x{size[1]}, expected {expected[0]}x{expected[1]}")
+            elif (design.get("layout_version") or design.get("render_mode") == "full_ai") and (
+                design.get("copy_key") != copy_key(copy)
+                or design.get("card_hash") != hashlib.sha256(design_path.read_bytes()).hexdigest()
+            ):
+                _fail(checks, "design", "версия обложки не соответствует тексту или файл заменён")
+            elif design.get("render_mode") == "full_ai" and not matches_cover(
+                design, story, copy, read_json(run_dir / "photo-kind.json") if (run_dir / "photo-kind.json").is_file() else {}
+            ):
+                _fail(checks, "design", "изменились надписи или данные на готовой обложке")
+            elif design.get("engine") == "photo" and not source_fallback:
+                _fail(checks, "design", "source photo was not redesigned")
+            elif design.get("engine") == "infographic-frame":
+                _fail(checks, "design", "infographic was framed instead of redrawn")
+            elif design.get("story_url", story.get("url")) != story.get("url"):
+                _fail(checks, "design", "card belongs to another story")
+            elif design.get("source_hash") and (
+                not photo_path.is_file() or hashlib.sha256(photo_path.read_bytes()).hexdigest() != design["source_hash"]
+            ):
+                _fail(checks, "design", "source image changed after design")
+            elif source_fallback and (not photo_path.is_file() or design_path.read_bytes() != photo_path.read_bytes()):
+                _fail(checks, "design", "fallback differs from the original")
+            elif not source_fallback and (design.get("template") == "infographic" or story.get("visual") == "infographic") and (
+                design.get("template") != "infographic" or not design.get("numbers_ok") or not design.get("rows_ok")
+            ):
+                _fail(checks, "design", "infographic rows or numbers were not checked")
+            else:
+                _ok(checks, "design", f"{size[0]}x{size[1]}")
+    if photo_review.get("verdict") != "PASS":
+        _fail(checks, "photo_review", "photo review is missing or not PASS")
+    else:
+        _ok(checks, "photo_review")

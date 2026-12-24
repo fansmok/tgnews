@@ -27,7 +27,7 @@ def main() -> int:
     stamp = moment.strftime("%H%M")
     run_id = f"R-{moment.strftime('%Y%m%d')}-{stamp}-{args.reason[:3]}"
     run_dir = memory_dir(root) / "runs" / run_id
-    with file_lock(run_dir / ".compose.lock"):
+    with file_lock(run_dir / ".critic.lock"), file_lock(run_dir / ".compose.lock"):
         return _open_locked(args, root, moment, run_id, run_dir)
 
 
@@ -46,7 +46,7 @@ def _open_locked(args, root, moment, run_id, run_dir) -> int:
         # Замена сюжета: design.json, critic.json и фото прошлого сюжета не должны попасть в новую попытку.
         preserve_legacy_job(run_dir)
         for path in run_dir.iterdir():
-            if path.name in {".compose.lock", ".kie.lock"}:
+            if path.name in {".compose.lock", ".kie.lock", ".critic.lock"}:
                 continue
             if args.fresh and path.name in {"difficulties", "ai-usage.json"}:
                 continue  # отчёты и расходы всех замен за эту минуту
