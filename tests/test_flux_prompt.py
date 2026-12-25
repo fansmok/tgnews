@@ -193,12 +193,12 @@ def test_fallback_publishes_the_source_photo_unchanged(tmp_path, monkeypatch):
     def fake_render(*args, **kwargs):
         raise FluxUnavailable("Credits insufficient : balance isn’t enough")
 
-    monkeypatch.setattr("newsagent.flux.render_card", fake_render)
     monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
 
     from newsagent.runtime import repo_root
     sys.path.insert(0, str(repo_root() / "scripts"))
     import compose_photo
+    monkeypatch.setattr(compose_photo, "render_card", fake_render)
     assert compose_photo.main() == 0
 
     design = read_json(tmp_path / "design.json")

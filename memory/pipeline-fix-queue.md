@@ -1924,3 +1924,30 @@ category: other
 ### Fixer resolution
 - fixed
 - тот же дефект, что INC-20261223-1839: plan_layout до post-OCR, slots в design.json (уже на main)
+
+## INC-20261225-0910-fn-design-other-89f10f7271
+status: fixed
+run_date: 2026-12-25
+role: fn-design
+run_id: R-20261225-1000-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED расхождение в строке 3
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- На карточке стоимости Мандаса Kie поднял блок «Позиция» выше «Стоимость на Transfermarkt», строка 3 исходника не совпала. В промпте инфографики запрещена перестановка блоков. Сверка принимает ту же последовательность ячеек, даже если OCR склеил подпись и значение в одну строку. Перестановка полей по-прежнему брак.

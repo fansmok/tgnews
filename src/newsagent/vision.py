@@ -273,17 +273,38 @@ def _row_key(row: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def _cells(rows: list) -> list[str]:
+    cells = []
+    for row in rows:
+        cells.extend(str(row).split("|"))
+    return cells
+
+
+def _same_cells(before: list, after: list) -> bool:
+    """Одинаковые ячейки в том же порядке, даже если OCR иначе разрезал строку."""
+    left = [_row_key(cell) for cell in _cells(before)]
+    right = [_row_key(cell) for cell in _cells(after)]
+    return bool(left) and left == right and any(left)
+
+
 def board_error(before: dict, after: dict, *, cover: dict | None = None) -> str:
     """Сравниваем и расположение, и содержание ячеек, даже у списков без чисел."""
     if not before.get("data_complete") or not after.get("data_complete"):
         return "область данных прочитана не полностью"
     rows = before.get("facts") or []
     actual = after.get("facts") or []
-    if not rows or len(rows) != len(actual):
+    if not rows or not actual:
         return "не совпало число строк"
-    for index, (left, right) in enumerate(zip(rows, actual), start=1):
-        if not _row_key(left) or _row_key(left) != _row_key(right):
-            return f"расхождение в строке {index}"
+    rows_match = len(rows) == len(actual) and all(
+        _row_key(left) and _row_key(left) == _row_key(right) for left, right in zip(rows, actual)
+    )
+    # Подпись и значение на исходнике могли быть двумя строками, на карточке — одной.
+    if not rows_match and not _same_cells(rows, actual):
+        if len(rows) != len(actual):
+            return "не совпало число строк"
+        for index, (left, right) in enumerate(zip(rows, actual), start=1):
+            if not _row_key(left) or _row_key(left) != _row_key(right):
+                return f"расхождение в строке {index}"
     if not ordered_numbers(before.get("numbers") or [], after.get("numbers") or []):
         return "числа или их порядок не совпали"
     if cover is not None:

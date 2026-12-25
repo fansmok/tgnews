@@ -36,6 +36,7 @@ def test_prompt_tracks_layout_and_keeps_last_cell(subtype):
                  numbers=list(map(str, range(130))), texts=[{"src": "Milan", "ru": "Милан"}])
     prompt = infographic_prompt(kind, "Матчи Серии А")
     assert BOARD_LAYOUT[subtype] in prompt
+    assert "не переставляй блоки" in prompt
     assert prompt.splitlines()[-24:] == kind["facts"]
     # Единственный источник печатных данных — строки OCR, без второго списка цифр или словаря.
     assert "128, 129" not in prompt and "Milan → Милан" not in prompt
@@ -83,6 +84,13 @@ def test_reading_order_names_units_and_completeness():
                               board(facts=["Иванов | +2,5"], numbers=["+2,5"]))
     assert vision.board_error(board(facts=[], numbers=[]), board(facts=[], numbers=[]))
     assert not vision.board_error(board(facts=["Кейн"], numbers=[]), board(facts=["Кейн"], numbers=[]))
+    split = ["Христос Мандас", "25 лет", "Стоимость на Transfermarkt", "€20 000 000", "Позиция", "Вратарь"]
+    grouped = ["Христос Мандас", "25 лет", "Стоимость на Transfermarkt | €20 000 000", "Позиция | Вратарь"]
+    assert not vision.board_error(board(facts=split, numbers=["25", "20 000 000"]),
+                                  board(facts=grouped, numbers=["25", "20 000 000"]))
+    swapped = ["Христос Мандас", "25 лет", "Позиция", "Вратарь", "Стоимость на Transfermarkt", "€20 000 000"]
+    assert vision.board_error(board(facts=split, numbers=["25", "20 000 000"]),
+                              board(facts=swapped, numbers=["25", "20 000 000"])) == "расхождение в строке 3"
 
 
 def _source(tmp_path):
