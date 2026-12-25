@@ -91,6 +91,25 @@ def test_reading_order_names_units_and_completeness():
     swapped = ["Христос Мандас", "25 лет", "Позиция", "Вратарь", "Стоимость на Transfermarkt", "€20 000 000"]
     assert vision.board_error(board(facts=split, numbers=["25", "20 000 000"]),
                               board(facts=swapped, numbers=["25", "20 000 000"])) == "расхождение в строке 3"
+    poster = ["53", "БАЛЛЫ ПО СИСТЕМЕ ГОЛ+ПАС ЗА 2026 ГОД", "53"]
+    wrapped = ["53", "БАЛЛЫ ПО СИСТЕМЕ", "ГОЛ+ПАС ЗА 2026 ГОД", "53"]
+    cover = {"headline": "Рафинья и Ламин Ямаль набрали по 53 очка за год",
+             "badge": "СТАТИСТИКА", "footer": "GOL88.RU"}
+    leaked = ["СТАТИСТИКА", cover["headline"], *poster, "GOL88.RU"]
+    assert not vision.board_error(board(facts=poster, numbers=["53", "2026", "53"], subtype="stats"),
+                                  board(facts=wrapped, numbers=["53", "2026", "53"], subtype="stats"))
+    assert not vision.board_error(board(facts=wrapped, numbers=["53", "2026", "53"], subtype="stats"),
+                                  board(facts=poster, numbers=["53", "2026", "53"], subtype="stats"))
+    assert not vision.board_error(
+        board(facts=poster, numbers=["53", "2026", "53"], subtype="stats"),
+        board(facts=leaked, numbers=["53", "2026", "53"], subtype="stats", **cover),
+        cover=cover,
+    )
+    assert vision.board_error(board(facts=poster, numbers=["53", "2026", "53"], subtype="stats"),
+                              board(facts=poster[:2], numbers=["53", "2026"], subtype="stats")
+                              ) == "не совпало число строк"
+    assert vision.board_error(board(facts=["12", "3"], numbers=["12", "3"]),
+                              board(facts=["123"], numbers=["123"])) == "числа или их порядок не совпали"
 
 
 def _source(tmp_path):

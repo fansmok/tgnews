@@ -287,6 +287,24 @@ def _same_cells(before: list, after: list) -> bool:
     return bool(left) and left == right and any(left)
 
 
+def _same_stream(before: list, after: list) -> bool:
+    """Тот же текст подряд, даже если длинная строка перенесена без новой ячейки."""
+    left = "".join(_row_key(row) for row in before)
+    right = "".join(_row_key(row) for row in after)
+    return bool(left) and left == right
+
+
+def _without_cover_rows(rows: list, cover: dict, source_rows: list) -> list:
+    """Рубрика, заголовок и подпись канала не входят в область данных."""
+    source = {_row_key(row) for row in source_rows}
+    skip = {
+        _row_key(str(cover.get(key) or ""))
+        for key in COVER_FIELDS
+        if str(cover.get(key) or "").strip()
+    } - source
+    return [row for row in rows if _row_key(row) not in skip]
+
+
 def _player_fields(rows: list[str]) -> tuple | None:
     """Только карточка одного игрока с шапкой и двумя самостоятельными полями."""
     if not 3 <= len(rows) <= 6:
@@ -339,13 +357,19 @@ def board_error(before: dict, after: dict, *, cover: dict | None = None) -> str:
         return "область данных прочитана не полностью"
     rows = before.get("facts") or []
     actual = after.get("facts") or []
+    checked = after
+    if cover is not None:
+        actual = _without_cover_rows(actual, cover, rows)
+        checked = {**after, "facts": actual}
     if not rows or not actual:
         return "не совпало число строк"
     rows_match = len(rows) == len(actual) and all(
         _row_key(left) and _row_key(left) == _row_key(right) for left, right in zip(rows, actual)
     )
     # Подпись и значение на исходнике могли быть двумя строками, на карточке — одной.
-    if not rows_match and not _same_cells(rows, actual) and not player_fields_reordered(before, after):
+    # Длинная подпись могла перенестись на следующую строку без новой ячейки.
+    if (not rows_match and not _same_cells(rows, actual) and not _same_stream(rows, actual)
+            and not player_fields_reordered(before, checked)):
         if len(rows) != len(actual):
             return "не совпало число строк"
         for index, (left, right) in enumerate(zip(rows, actual), start=1):
