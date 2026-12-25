@@ -67,6 +67,38 @@ def test_invalid_json_and_wrong_field_type_trigger_safe_retry(monkeypatch):
     assert data["facts"] == ["Кейн | 18"]
 
 
+def test_payment_required_tries_next_flash_model(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+    monkeypatch.setattr(
+        gemini,
+        "model_order",
+        lambda: ["gemini-3.8-flash", "gemini-2.5-flash"],
+    )
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        if "gemini-3.8-flash:" in url:
+            return httpx.Response(402)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": '{"facts": []}'}]}}]})
+
+    monkeypatch.setattr(httpx, "post", post)
+    schema = {
+        "type": "OBJECT",
+        "properties": {"facts": {"type": "ARRAY", "items": {"type": "STRING"}}},
+        "required": ["facts"],
+    }
+    _, model = gemini.generate_json(
+        "vision",
+        schema,
+        temperature=0,
+        images=[gemini.image_part(b"jpeg")],
+    )
+    assert model == "gemini-2.5-flash"
+    assert any("gemini-3.8-flash:" in url for url in calls)
+    assert any("gemini-2.5-flash:" in url for url in calls)
+
+
 def test_missing_models_do_not_block_available_model(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake")
     monkeypatch.setattr(gemini, "model_order", lambda: ["old", "missing", "available"])

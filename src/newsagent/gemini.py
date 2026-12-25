@@ -178,10 +178,12 @@ def generate_json(
     last = "models cooling down"
     tried = 0
     attempts = 0
+    # Сверка инфографики после Kie не должна сдаваться после двух моделей с квотой одной версии.
+    model_cap = len(models) if images else 2
     for model in models:
         if _cooling(model):
             continue
-        if tried >= 2 or attempts >= 3:
+        if tried >= model_cap or attempts >= 3:
             break
         tried += 1
         config = body["generationConfig"]
@@ -212,10 +214,10 @@ def generate_json(
                 continue
             if response.status_code >= 400:
                 record_request(None)
-            if response.status_code in (404, 429):
+            if response.status_code in (402, 404, 429):
                 _backoff(model, response)
                 last = f"{model} {response.status_code}"
-                if response.status_code == 404:
+                if response.status_code in (402, 404):
                     tried -= 1
                     attempts -= 1
                 break

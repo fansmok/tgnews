@@ -1951,3 +1951,30 @@ category: other
 ### Fixer resolution
 - fixed
 - На карточке стоимости Мандаса Kie поднял блок «Позиция» выше «Стоимость на Transfermarkt», строка 3 исходника не совпала. В промпте инфографики запрещена перестановка блоков. Сверка принимает ту же последовательность ячеек, даже если OCR склеил подпись и значение в одну строку. Перестановка полей по-прежнему брак.
+
+## INC-20261225-1406-fn-design-other-55e242983d
+status: fixed
+run_date: 2026-12-25
+role: fn-design
+run_id: R-20261225-1425-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED не удалось проверить данные: gemini-3.8-flash 402
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- HTTP 402 на одной flash-модели больше не обрывает сверку инфографики: квота версии уходит в cooldown, перебор идёт по всему списку моделей Vision.
