@@ -371,8 +371,11 @@ def design_chain(run_dir_rel: str, prepared: dict | None = None) -> dict:
             return result
     design = read_json(run_dir / "design.json")
     if design.get("fallback") == "source":
-        result["notes"].append("Лимит минуты, на проверку передан исходник замены" if design.get("fallback_reason") == "slot_budget"
-                               else "Kie недоступна, на проверку передан исходник без обработки")
+        note = {
+            "slot_budget": "Лимит минуты, на проверку передан исходник замены",
+            "dry_run": "Пробный выпуск без обращения к Kie, на проверку передан исходник",
+        }.get(design.get("fallback_reason"), "Kie недоступна, на проверку передан исходник без обработки")
+        result["notes"].append(note)
     result["engine"] = design.get("engine")
     result["review"] = out.split("=", 1)[-1] if out else ""
     return result
@@ -489,9 +492,14 @@ def write_critic_brief(run_dir: Path) -> Path:
     if design.get("fallback") == "source":
         if design.get("fallback_reason") == "slot_budget":
             lines.append("Лимит минуты исчерпан. Для замены проверь её оригинал без обработки, включая все строки таблицы.")
+        elif design.get("fallback_reason") == "dry_run":
+            lines.append("Пробный выпуск без Kie. Проверь оригинал без обработки.")
         else:
             lines.append("Kie недоступна. В посте исходное фото без обработки.")
     elif design.get("source_file"):
+        if design.get("profile_reordered"):
+            lines.append("На карточке игрока поменялись местами блоки позиции и стоимости. Сверь имя, возраст, "
+                         "обе подписи с их значениями и валюту по оригиналу. Любая ошибка или сомнение — брак.")
         lines.append(f"Оригинал для сверки: `{root / design['source_file']}`")
         lines.append(f"Бейдж «{design.get('badge')}», заголовок «{design.get('headline')}».")
         if design.get("render_mode") == "full_ai":

@@ -356,6 +356,9 @@ def publish(run_dir: Path) -> int:
     context = read_json(run_dir / "context.json")
     publish_at = parse_iso(plan["publish_at"])
     allow = publication_allowed()
+    if allow and context.get("publish_allow") is False:
+        print("REFUSE пробный выпуск нельзя отправить в канал")
+        return 1
     conn = connect(memory_dir(repo_root()) / "news.db")
     existing = slot_already_done(conn, publish_at)
     result = {"publish_at": iso(publish_at), "reason": plan["reason"]}

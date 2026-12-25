@@ -287,6 +287,52 @@ def _same_cells(before: list, after: list) -> bool:
     return bool(left) and left == right and any(left)
 
 
+def _player_fields(rows: list[str]) -> tuple | None:
+    """Только карточка одного игрока с шапкой и двумя самостоятельными полями."""
+    if not 3 <= len(rows) <= 6:
+        return None
+    labels = {"позиция", "стоимостьнаtransfermarkt", "рыночнаястоимость"}
+    header, fields = [], []
+    lines = iter(rows)
+    for row in lines:
+        cells = [_row_key(cell) for cell in row.split("|")]
+        label = cells[0]
+        if label not in labels:
+            if fields or len(cells) != 1 or not label or len(header) == 2:
+                return None
+            header.append(label)
+            continue
+        if len(cells) == 1:
+            cells.append(_row_key(next(lines, "")))
+        if len(cells) != 2 or not cells[1] or "|" in cells[1] or cells[1] in labels:
+            return None
+        value = cells[1]
+        if label == "позиция":
+            if not value.isalpha():
+                return None
+        elif not re.search(r"\d", value) or not re.search(r"[€$£₽]|евро|руб|доллар|фунт", value):
+            return None
+        fields.append((label, value))
+    if not header or not header[0].isalpha() or len(fields) != 2:
+        return None
+    if len(header) == 2 and not re.fullmatch(r"\d{1,2}(?:год|года|лет)", header[1]):
+        return None
+    if sum(label == "позиция" for label, _ in fields) != 1:
+        return None
+    return header, fields
+
+
+def player_fields_reordered(before: dict, after: dict) -> bool:
+    """Нельзя сортировать строки таблиц или сравнивать наборы чисел без подписей."""
+    if before.get("subtype") not in {"market", "stats", "other"}:
+        return False
+    source = _player_fields(before.get("facts") or [])
+    if not source:
+        return False
+    header, fields = source
+    return _player_fields(after.get("facts") or []) == (header, fields[::-1])
+
+
 def board_error(before: dict, after: dict, *, cover: dict | None = None) -> str:
     """Сравниваем и расположение, и содержание ячеек, даже у списков без чисел."""
     if not before.get("data_complete") or not after.get("data_complete"):
@@ -299,7 +345,7 @@ def board_error(before: dict, after: dict, *, cover: dict | None = None) -> str:
         _row_key(left) and _row_key(left) == _row_key(right) for left, right in zip(rows, actual)
     )
     # Подпись и значение на исходнике могли быть двумя строками, на карточке — одной.
-    if not rows_match and not _same_cells(rows, actual):
+    if not rows_match and not _same_cells(rows, actual) and not player_fields_reordered(before, after):
         if len(rows) != len(actual):
             return "не совпало число строк"
         for index, (left, right) in enumerate(zip(rows, actual), start=1):

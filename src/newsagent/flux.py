@@ -5,8 +5,10 @@ import io
 import json
 import mimetypes
 import os
+import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import httpx
@@ -14,7 +16,7 @@ from PIL import Image, ImageOps
 
 from newsagent.art import build_prompt as build_prompt, infographic_prompt as infographic_prompt
 from newsagent.kie_jobs import FluxUnavailable, JobLog, job_log
-from newsagent.runtime import file_lock, write_json
+from newsagent.runtime import file_lock, publication_allowed, write_json
 
 API = "https://api.kie.ai"
 UPLOAD = "https://kieai.redpandaai.co"
@@ -33,12 +35,31 @@ MODELS = (
 MODEL = MODELS[1]["id"]
 CARD_RESOLUTION = "1K"
 OUT = 600
+_approved = ContextVar("kie_approved", default=False)
+
+
+@contextmanager
+def publication_render(run_dir: Path):
+    """Разрешение относится только к одной сборке, не передаётся другому потоку или процессу."""
+    from newsagent.checks import approved_cover_run
+
+    token = _approved.set(approved_cover_run(run_dir))
+    try:
+        yield
+    finally:
+        _approved.reset(token)
 
 
 def _key() -> str:
     key = os.environ.get("KIE_API_KEY", "").strip()
     if not key:
         raise FluxUnavailable("KIE_API_KEY is empty")
+    if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+        raise FluxUnavailable("Kie отключена в тестах")
+    if not publication_allowed():
+        raise FluxUnavailable("Kie отключена в dry_run")
+    if not _approved.get():
+        raise ValueError("Kie требует одобренную новость активного канала")
     return key
 
 

@@ -186,11 +186,14 @@ def test_fallback_publishes_the_source_photo_unchanged(tmp_path, monkeypatch):
 
     source = Image.new("RGB", (1200, 800), (40, 80, 120))
     source.save(tmp_path / "photo.jpg")
-    write_json(tmp_path / "story.json", {"title": "Новость", "action": "news"})
+    title = "Капитан вернулся к тренировкам"
+    write_json(tmp_path / "story.json", {"title": title, "action": "news"})
     write_json(tmp_path / "photo.json", {"status": "ok", "file": "photo.jpg", "width": 1200, "height": 800})
-    write_json(tmp_path / "copy.json", {"title": "Заголовок", "paragraphs": ["Текст"], "bold_spans": ["Текст"]})
+    write_json(tmp_path / "copy.json", {"title": title, "paragraphs": [], "bold_spans": []})
+    prompts = []
 
     def fake_render(*args, **kwargs):
+        prompts.append(args[2])
         raise FluxUnavailable("Credits insufficient : balance isn’t enough")
 
     monkeypatch.setattr(sys, "argv", ["compose_photo.py", "--run-dir", str(tmp_path)])
@@ -200,8 +203,10 @@ def test_fallback_publishes_the_source_photo_unchanged(tmp_path, monkeypatch):
     import compose_photo
     monkeypatch.setattr(compose_photo, "render_card", fake_render)
     assert compose_photo.main() == 0
+    assert len(prompts) == 1 and title in prompts[0]
 
     design = read_json(tmp_path / "design.json")
+    assert "Credits insufficient" in design["flux_error"]
     assert design["status"] == "ok"
     assert design["engine"] == "photo"
     assert design["fallback"] == "source"

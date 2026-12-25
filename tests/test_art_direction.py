@@ -368,3 +368,26 @@ def test_missing_layout_stops_before_kie(tmp_path, monkeypatch):
     assert compose_photo.compose(tmp_path) == 1
     assert "макет" in read_json(tmp_path / "design.json")["flux_error"]
     assert not (tmp_path / "kie-job.json").exists()
+
+
+def test_only_intact_player_fields_can_move():
+    header = ["Христос Мандас", "25 лет"]
+    price = ["Стоимость на Transfermarkt", "€20 000 000"]
+    position = ["Позиция", "Вратарь"]
+    before = board(subtype="market", facts=header + price + position, numbers=["25", "20 000 000"])
+    swapped = {**before, "facts": header + ["Позиция | Вратарь", *price]}
+    assert vision.player_fields_reordered(before, swapped)
+    assert not vision.board_error(before, swapped)
+    assert not vision.board_error(swapped, before)
+    for subtype in ("standings", "comparison", "ranking", "list", "timeline", "lineup", "bracket"):
+        assert vision.board_error({**before, "subtype": subtype}, swapped)
+    for rows in (
+        ["Другой игрок", "25 лет", *position, *price], header + position + [price[0], "$20 000 000"],
+        header + position + [price[0], "€2 000 000"], header + ["Позиция", "Защитник", *price],
+        header + [position[0], price[1], price[0], position[1]], header + position + position,
+        header + position + price + position, header + position, header + ["Позиция | Вратарь | " + price[0], price[1]],
+    ):
+        assert vision.board_error(before, {**swapped, "facts": rows})
+    assert vision.board_error(before, {**swapped, "numbers": ["20 000 000", "25"]})
+    assert vision.board_error(before, {**swapped, "data_complete": False})
+    assert vision.board_error(before, swapped, cover={"headline": "Мандас", "badge": "СТОИМОСТЬ", "footer": "GOL88.RU"})

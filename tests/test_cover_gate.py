@@ -48,6 +48,7 @@ def calls(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "_write_copy", lambda *a: {"problems": []})
     monkeypatch.setattr(pipeline, "_finish_copy", lambda *a: {"problems": []})
     monkeypatch.setattr(pipeline, "finish_runs", lambda *a: {"fixer": "skip"})
+    monkeypatch.setattr(flux, "_auth", lambda: {})
     monkeypatch.setattr(flux, "upload_image", lambda p: "source")
     monkeypatch.setattr(flux, "upload_reference_cached", lambda p: "style")
     monkeypatch.setattr(flux, "_wait", lambda task_id, timeout: "result")
@@ -293,9 +294,18 @@ def test_release_keeps_reasons_through_fresh_and_final_delivery(tmp_path, calls,
     assert report["posts"][0]["status"] == "dry_run"
     cover = report["covers"][0]
     assert cover["original"] == "slot_budget"
+    assert cover["generated_for"] == cover["replaced"][-1]["title"]
+    assert cover["original_for"] != cover["generated_for"]
+    assert cover["started_at"].endswith("+03:00")
     assert [(row["kie"], row["reason"]) for row in cover["replaced"]] == [
         ("none", "critic: нет события"), ("success", "critic: ошибка на обложке")]
     assert "task-1" not in str(report)
+    from audit_kie import find_task
+    assert not find_task(tmp_path / "memory", "unrelated")
+    found, = find_task(tmp_path / "memory", "task-1")
+    assert found["replaced"] == cover["replaced"]
+    assert found["generated_for"] == cover["generated_for"]
+    assert "task-1" not in str(found)
 
 
 def test_lost_response_blocks_even_a_different_story_on_same_minute(tmp_path, calls, monkeypatch):
@@ -359,4 +369,106 @@ def test_original_replacement_skips_prompt_and_model(tmp_path, calls, monkeypatc
     monkeypatch.setattr(compose_photo, "render_card", lambda *a, **kw: pytest.fail("unexpected render"))
     assert decide(folder, "APPROVE_TEXT") == 0
     assert read_json(folder / "design.json")["fallback_reason"] == "slot_budget"
+    assert len(calls) == 1
+
+
+def test_real_approval_is_bound_to_channel_slot_and_current_files(tmp_path, calls, monkeypatch):
+    from newsagent import checks
+    monkeypatch.setattr(checks, "repo_root", lambda: tmp_path)
+    folder = news(tmp_path)
+    context = {"profile": "football", "run_id": folder.name, "publish_allow": True}
+    write_json(folder / "context.json", context)
+    draft(folder)
+    assert not checks.approved_cover_run(folder)
+    write_json(folder / "text-approval.json", {"review_hash": draft_fingerprint(folder)})
+    assert checks.approved_cover_run(folder)
+    with flux.publication_render(folder):
+        assert flux._approved.get()
+        with flux.publication_render(tmp_path):
+            assert not flux._approved.get()
+        assert flux._approved.get()
+    assert not flux._approved.get()
+    for path, data in (
+        ("context", {**context, "publish_allow": False}), ("context", {**context, "profile": "hockey"}),
+        ("context", {**context, "run_id": "different"}), ("critic", {"verdict": "REJECT"}),
+        ("machine", {"status": "FAIL", "phase": "draft"}), ("machine", {"status": "PASS"}),
+        ("cover-stop", {"status": "slot_busy"}), ("publish-result", {"status": "scheduled"}),
+        ("story", {"title": TITLE}), ("copy", {"title": "Смена тренера"}),
+        ("slot-plan", {"publish_at": iso(AT + timedelta(minutes=1))}),
+    ):
+        file = folder / (path + ".json")
+        previous = file.read_bytes() if file.exists() else None
+        write_json(file, data)
+        assert not checks.approved_cover_run(folder), path
+        if previous is None:
+            file.unlink()
+        else:
+            file.write_bytes(previous)
+    assert checks.approved_cover_run(folder) and not calls
+
+
+def test_dry_run_approval_never_spends_or_becomes_live(tmp_path, calls, monkeypatch):
+    folder = news(tmp_path)
+    write_json(folder / "context.json", {"profile": "football", "run_id": folder.name, "publish_allow": False})
+    draft(folder)
+    assert decide(folder, "APPROVE_TEXT") == 0
+    assert read_json(folder / "design.json")["fallback_reason"] == "dry_run"
+    assert "Пробный выпуск" in (folder / "critic-brief.md").read_text()
+    assert decide(folder, "PASS") == 0 and publish.publish(folder) == 0
+    assert not calls and not (folder / "kie-job.json").exists()
+    assert cover_report([folder])[0]["original"] == "dry_run"
+    monkeypatch.setenv("PUBLISH_ALLOW", "yes")
+    assert publish.publish(folder) == 1
+
+
+def test_placeholder_fails_machine_before_approval(tmp_path, calls):
+    folder = news(tmp_path)
+    write_json(folder / "copy.json", {"title": "Заголовок", "paragraphs": []})
+    result = pipeline.machine_check(folder, draft=True)
+    assert result["status"] == "FAIL" and result["checks"]["title"]["status"] == "FAIL"
+    assert not calls
+
+
+def test_bad_prompt_is_stopped_even_for_valid_draft(tmp_path, calls, monkeypatch):
+    folder = news(tmp_path)
+    draft(folder)
+    monkeypatch.setattr(compose_photo, "build_prompt", lambda *a, **kw: "Рубрика: ТЕМА\nЗаголовок: Заголовок")
+    assert decide(folder, "APPROVE_TEXT") == 2
+    assert not calls and not (folder / "kie-job.json").exists()
+    assert "заголовка" in read_json(folder / "design.json")["flux_error"]
+
+
+@pytest.mark.parametrize("currency", ["€", "$"])
+def test_player_price_checked_after_one_generation(tmp_path, calls, monkeypatch, currency):
+    folder = news(tmp_path)
+    title = "Стоимость Христоса Мандаса достигла 20 млн евро"
+    story = read_json(folder / "story.json")
+    write_json(folder / "story.json", {**story, "title": title, "action": "news", "visual": "infographic"})
+    write_json(folder / "copy.json", {"title": title, "paragraphs": []})
+    header = ["Христос Мандас", "25 лет"]
+    data = {"numbers": ["25", "20 000 000"], "data_complete": True}
+    write_json(folder / "photo-kind.json", {
+        **data, "kind": "infographic", "subtype": "market", "news_in_image": True, "board_from_source": True,
+        "facts": [*header, "Стоимость на Transfermarkt", "€20 000 000", "Позиция", "Вратарь"],
+    })
+
+    def verify(path):
+        assert path.name == "designed.jpg"
+        return {**data, "headline": title, "badge": "СТОИМОСТЬ", "footer": "GOL88.RU",
+                "facts": [*header, "Позиция | Вратарь", f"Стоимость на Transfermarkt | {currency}20 000 000"]}
+
+    monkeypatch.setattr(compose_photo, "read_board", verify)
+    draft(folder)
+    assert not calls
+    if currency == "€":
+        assert decide(folder, "APPROVE_TEXT") == 0
+        assert read_json(folder / "design.json")["profile_reordered"]
+        assert "поменялись местами" in (folder / "critic-brief.md").read_text()
+        assert not critic_approved(folder) and decide(folder, "PASS") == 0
+        assert publish.publish(folder) == 0
+    else:
+        assert decide(folder, "APPROVE_TEXT") == 2
+        assert not (folder / "designed.jpg").exists() and publish.publish(folder) == 1
+        record_replacement(folder)
+        assert "design:" in cover_report([folder])[0]["replaced"][0]["reason"]
     assert len(calls) == 1

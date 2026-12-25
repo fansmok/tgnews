@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from newsagent.memory import canonical_url
-from newsagent.runtime import MSK, file_lock, memory_dir, parse_iso, read_json, repo_root, utc_now, write_json
+from newsagent.runtime import MSK, file_lock, iso, memory_dir, parse_iso, read_json, repo_root, utc_now, write_json
 
 
 class FluxUnavailable(RuntimeError):
@@ -111,6 +111,11 @@ class JobLog:
 
     def save(self, payload: dict) -> None:
         record = {**payload, "started_at": self.previous.get("started_at") or utc_now().isoformat()}
+        if self.slot:
+            # --fresh стирает исходный выпуск. Сохраняем название у оплаченной задачи, не у замены.
+            title = self.previous.get("generated_for") or _artifact(self.local.parent, "copy").get("title")
+            if title:
+                record["generated_for"] = _note(str(title))
         if self.keys:
             record["story_key"] = self.keys[0]
         if payload["status"] == "creating" and self.previous:
@@ -250,6 +255,18 @@ def record_replacement(run: Path) -> None:
             write_json(path, [*history, entry])
 
 
+def task_summary(job: dict) -> dict:
+    row = {"kie": job.get("status") or "none"}
+    if job.get("generated_for"):
+        row["generated_for"] = _note(str(job["generated_for"]))
+    if job.get("started_at"):
+        try:
+            row["started_at"] = iso(parse_iso(job["started_at"]))
+        except (ValueError, TypeError):
+            pass
+    return row
+
+
 def cover_report(runs: list[Path]) -> list[dict]:
     """Сводка по минутам за весь выпуск без ID задач и без ссылок источников."""
     rows = {}
@@ -259,17 +276,18 @@ def cover_report(runs: list[Path]) -> list[dict]:
             continue
         path = slot.parent.parent / "history" / slot.name
         history = read_json(path) if path.exists() else []
-        if not history and not slot.exists():
-            continue
         design = _artifact(run, "design")
+        if not history and not slot.exists() and design.get("fallback") != "source":
+            continue
         try:
-            state = _read(slot)["status"] if slot.exists() else "none"
+            task = task_summary(_read(slot) if slot.exists() else {})
         except (FluxUnavailable, KeyError):
-            state = "unknown"
-        row = {"publish_at": _artifact(run, "slot-plan")["publish_at"], "kie": state}
+            task = {"kie": "unknown"}
+        row = {"publish_at": _artifact(run, "slot-plan")["publish_at"], **task}
         if history:
             row["replaced"] = history
         if design.get("fallback") == "source":
             row["original"] = design.get("fallback_reason") or "unavailable"
+            row["original_for"] = _note(str(_artifact(run, "copy").get("title") or ""))
         rows[slot.name] = row
     return list(rows.values())

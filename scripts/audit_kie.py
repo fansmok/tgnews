@@ -2,6 +2,7 @@
 """Локальная сверка квитанций последней генерации без доступа к Kie и Telegram."""
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from collections import defaultdict
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.kie_jobs import story_keys  # noqa: E402
+from newsagent.kie_jobs import story_keys, task_summary  # noqa: E402
 from newsagent.runtime import load_dotenv, memory_dir, read_json, repo_root  # noqa: E402
 
 
@@ -18,6 +19,7 @@ def audit(memory: Path) -> dict:
     groups = defaultdict(lambda: {"ids": set(), "latest": 0.0, "creating": False})
     unreadable = 0
     receipts = list((memory / "kie-jobs").glob("*.json"))
+    receipts.extend((memory / "kie-jobs/slots").glob("*.json"))
     for run in (memory / "runs").glob("*/story.json"):
         receipt = run.with_name("kie-job.json")
         receipts.append(receipt if receipt.is_file() else run.with_name("design.json"))
@@ -50,9 +52,40 @@ def audit(memory: Path) -> dict:
     return result
 
 
+def find_task(memory: Path, task_id: str) -> list[dict]:
+    """Поиск по точному ID в квитанциях минут, в том числе после удаления папки выпуска."""
+    rows = []
+    for slot in sorted((memory / "kie-jobs/slots").glob("*.json")):
+        try:
+            job = read_json(slot)
+        except (OSError, ValueError):
+            continue
+        if not task_id or not isinstance(job, dict) or job.get("task_id") != task_id:
+            continue
+        row = {"slot_msk": slot.stem, **task_summary(job)}
+        history = memory / "kie-jobs/history" / slot.name
+        if history.is_file():
+            try:
+                row["replaced"] = read_json(history)
+            except (OSError, ValueError):
+                row["history_error"] = True
+        rows.append(row)
+    return rows
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task-id", help="ID из кабинета Kie для поиска по минутам этого профиля")
+    args = parser.parse_args()
     load_dotenv()
     memory = memory_dir(repo_root())
+    if args.task_id is not None:
+        rows = find_task(memory, args.task_id.strip())
+        if not rows:
+            print("Нет совпадения в локальных квитанциях минут. Это не исключает списания.")
+            return 2
+        print(json.dumps(rows, ensure_ascii=False))
+        return 0
     result = audit(memory)
     print(" ".join(f"{k}={v}" for k, v in result.items()))
     history = memory / "kie-jobs" / "history"

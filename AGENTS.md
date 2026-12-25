@@ -16,6 +16,8 @@
 
 ## Сопровождение
 
+Тесты и диагностику запускай без доступа к Kie. Только имитация HTTP, без загрузки файлов, создания задач и отправки постов. Для проверки промптов есть `python3 scripts/preview_prompts.py`. При выключенной публикации платная генерация отключена.
+
 Обязательно запускай fn-fixer только при `fixer=needed`. Штатные дубли, REWORK, отсутствие новости, недоступность Gemini или лент — expected до 3 разных дней за неделю. Этапы, after_copy и critic_verdict сдают отчёты сами. Для ручной роли — `python3 scripts/report_difficulty.py --run-dir <run_dir> --role <role> --status none`, при сбое — `--status difficulty --severity … --summary … --recovered … --fix … --files …`. Очередь в `memory/pipeline-fix-queue.md`.
 
 Секреты только в Cursor Dashboard Secrets или локальном .env, перечень в .env.example. Не раскрывать в отчётах, handoff и git. Исходники в agents/ и skills/, после правок `python3 scripts/sync_cursor_tree.py` обновляет копии в .cursor/. Долговечные изменения сразу коммить и пушь в main без force.

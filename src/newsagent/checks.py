@@ -26,7 +26,7 @@ from newsagent.copytext import (
 from newsagent.emoji_sync import ALLOWED_PACKS
 from newsagent.reactions import has_foreign_emoji, mismatched_reaction
 from newsagent.lexicon import is_roundup, load_lexicon, scope_issue
-from newsagent.runtime import now_msk, parse_iso, profile_id, read_json
+from newsagent.runtime import memory_dir, now_msk, parse_iso, profile_id, read_json, repo_root
 from newsagent.tg_sources import stale_reason
 
 GENERIC_TAGS = {
@@ -64,6 +64,36 @@ def run_matches_profile(run_dir: Path) -> bool:
     context = run_dir / "context.json"
     actual = read_json(context).get("profile", "football") if context.is_file() else "football"
     return actual == profile_id()
+
+
+def placeholder_title(title: str) -> bool:
+    words = " ".join(re.findall(r"\w+", title.casefold()))
+    return words in {"", "заголовок", "заголовок новости", "тестовый заголовок", "тест", "test",
+                     "test title", "test headline", "headline", "title", "placeholder"}
+
+
+def approved_cover_run(run_dir: Path) -> bool:
+    """Платный доступ только из открытого выпуска активного канала после APPROVE_TEXT."""
+    if run_dir.resolve().parent != (memory_dir(repo_root()) / "runs").resolve():
+        return False
+    if any((run_dir / name).exists() for name in (
+        "critic.json", "cover-stop.json", "publish-result.json", "design.json"
+    )):
+        return False
+    try:
+        context = read_json(run_dir / "context.json")
+        machine = read_json(run_dir / "machine.json")
+        approval = read_json(run_dir / "text-approval.json")
+        return (
+            context.get("run_id") == run_dir.name and context.get("profile") == profile_id()
+            and context.get("publish_allow") is True
+            and machine.get("phase") == "draft" and machine.get("status") == "PASS"
+            and bool(read_json(run_dir / "slot-plan.json").get("publish_at"))
+            and bool(str(read_json(run_dir / "story.json").get("url") or "").strip())
+            and approval.get("review_hash") == draft_fingerprint(run_dir)
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def draft_fingerprint(run_dir: Path) -> str:
@@ -193,6 +223,8 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
     paragraphs = [part.strip() for part in copy.get("paragraphs") or [] if part and part.strip()]
     if not title or len(title) > 120:
         _fail(checks, "title", "empty or longer than 120")
+    elif placeholder_title(title):
+        _fail(checks, "title", "вместо заголовка осталась заглушка")
     else:
         _ok(checks, "title")
     if len(paragraphs) > 3 or any(len(part) > 320 for part in paragraphs):

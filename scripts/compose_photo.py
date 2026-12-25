@@ -17,14 +17,15 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.art import card_facts, cover_plan, matches_cover, prompt_profile, reference_style  # noqa: E402
 from newsagent.card_layout import copy_key, plan_layout  # noqa: E402
 from newsagent.branding import badge_label, infographic_side, pick_template  # noqa: E402
-from newsagent.checks import draft_fingerprint  # noqa: E402
+from newsagent.checks import draft_fingerprint, placeholder_title  # noqa: E402
 from newsagent.channel import resolve_reference  # noqa: E402
 from newsagent.flux import (  # noqa: E402
-    FluxUnavailable, build_prompt, infographic_prompt, load_model, non_retryable_error, render_card, render_infographic,
+    FluxUnavailable, build_prompt, infographic_prompt, load_model, non_retryable_error, publication_render,
+    render_card, render_infographic,
 )
 from newsagent.kie_jobs import SlotSpent, is_replacement  # noqa: E402
-from newsagent.runtime import file_lock, load_dotenv, read_json, write_json  # noqa: E402
-from newsagent.vision import board_error, is_infographic, label_for, read_board  # noqa: E402
+from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
+from newsagent.vision import board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
 
 def _error(exc: Exception) -> str:
@@ -98,6 +99,9 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         source_size = ImageOps.exif_transpose(original).size
     spec = load_model(run_dir, str(story.get("url") or run_dir.name))
     headline = (copy.get("title") or story.get("title") or "").strip()
+    if placeholder_title(headline):
+        print("DESIGN_FAILED вместо заголовка осталась заглушка")
+        return 1
     template = "infographic" if is_infographic(kind) else pick_template(story, copy)
     board = template == "infographic"
     side = infographic_side() if board else 600
@@ -131,6 +135,14 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
 
     if kind.get("source_hash", source_hash) != source_hash:
         return fail("распознавание относится к другому изображению")
+    context_path = run_dir / "context.json"
+    opened_live = read_json(context_path).get("publish_allow") if context_path.is_file() else None
+    if opened_live is not None and opened_live is not publication_allowed():
+        print("DESIGN_FAILED режим публикации изменился, нужен новый выпуск")
+        return 1
+    if opened_live is False:
+        meta["fallback_reason"] = "dry_run"
+        return original_photo("в пробном выпуске генерация отключена")
     if board:
         meta.update(subtype=kind.get("subtype"), numbers_ok=False)
         # Поддерживаем старые прогоны и прямой вызов без предварительного OCR.
@@ -180,15 +192,19 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         return fail(_error(exc))
     if len(prompt) > 20000:
         return fail("промпт не помещается целиком, обрезать данные нельзя")
+    titles = [line.removeprefix("Заголовок:").strip() for line in prompt.splitlines() if line.startswith("Заголовок:")]
+    if titles != [plan["headline"]] or placeholder_title(plan["headline"]):
+        return fail("в промпте нет точного заголовка одобренной новости")
     meta["input_hash"] = hashlib.sha256((source_hash + meta["reference_hash"] + spec["id"] + prompt).encode()).hexdigest()
     (run_dir / "design-prompt.txt").write_text(prompt, encoding="utf-8")
     try:
         if not reference.is_file():
             raise FluxUnavailable("channel style reference is missing")
-        if board:
-            flux = render_infographic(src, reference, prompt, out, side, model=spec)
-        else:
-            flux = render_card(src, reference, prompt, out, model=spec)
+        with publication_render(run_dir):
+            if board:
+                flux = render_infographic(src, reference, prompt, out, side, model=spec)
+            else:
+                flux = render_card(src, reference, prompt, out, model=spec)
         if not out.is_file():
             return fail("генератор вернул результат без файла")
     except SlotSpent:
@@ -213,6 +229,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             return fail(f"не удалось проверить данные: {_error(exc)}")
         if error:
             return fail(error)
+        if player_fields_reordered(kind, after):
+            meta["profile_reordered"] = True
         meta["numbers_ok"] = True
     write_json(design_path, {**meta, "status": "ok", "file": out.name})
     print(f"designed template={template} reference={style} {side}x{side}")
