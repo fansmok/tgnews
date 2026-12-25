@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
-from newsagent.vision import analyze, is_infographic, label_for, needs_translation, read_board  # noqa: E402
+from newsagent.gemini import GeminiUnavailable  # noqa: E402
+from newsagent.vision import analyze, classify_source_board, is_infographic, label_for, needs_translation, read_board  # noqa: E402
 
 
 def main() -> int:
@@ -48,6 +49,11 @@ def main() -> int:
         # в запрос Kie и независимую сверку готовой карточки.
         try:
             rows = read_board(image, source=True)
+        except GeminiUnavailable:
+            rows = classify_source_board(analysis)
+            if rows is None:
+                print("PHOTO_FAILED не удалось прочитать инфографику (GeminiUnavailable)")
+                return 1
         except Exception as exc:
             print(f"PHOTO_FAILED не удалось прочитать инфографику ({type(exc).__name__})")
             return 1

@@ -2005,3 +2005,30 @@ category: other
 ### Fixer resolution
 - fixed
 - На карточке «53 / баллы гол+пас / 53» OCR мог перенести длинную подпись и занести рубрику или заголовок в facts, поэтому число строк не совпало. Сверка принимает тот же текст подряд при другом переносе и не считает редакционные надписи строками данных. Пропуск строки и перестановка по-прежнему брак.
+
+## INC-20261225-1525-fn-design-other-c1257dd64b
+status: fixed
+run_date: 2026-12-25
+role: fn-design
+run_id: R-20261225-1555-reg
+severity: medium
+category: other
+
+### What went wrong
+- inspect_photo.py: PHOTO_FAILED не удалось прочитать инфографику (GeminiUnavailable)
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- После классификации Gemini иногда кэширует недоступность до отдельного read_board. inspect_photo и compose_photo берут полную таблицу из первого ответа, если data_complete=true, вместо обрыва слота.

@@ -25,6 +25,7 @@ from newsagent.flux import (  # noqa: E402
 )
 from newsagent.kie_jobs import SlotSpent, is_replacement  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
+from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.vision import board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
 
@@ -151,6 +152,9 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                 return original_photo("KIE_API_KEY is empty")
             try:
                 kind.update(read_board(src, source=True))
+            except GeminiUnavailable:
+                if not (kind.get("data_complete") and kind.get("facts")):
+                    return fail("исходник не прочитан: GeminiUnavailable")
             except Exception as exc:
                 return fail(f"исходник не прочитан: {_error(exc)}")
             kind["board_from_source"] = True

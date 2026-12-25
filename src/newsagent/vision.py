@@ -267,6 +267,15 @@ def read_board(path: Path, *, source: bool = False) -> dict:
     return data
 
 
+def classify_source_board(analysis: dict) -> dict | None:
+    """Построчный OCR иногда недоступен между этапами. Тогда берём таблицу из классификации."""
+    facts = [str(item).strip() for item in (analysis.get("facts") or []) if str(item).strip()]
+    if not facts or analysis.get("data_complete") is not True:
+        return None
+    numbers = [str(item).strip() for item in (analysis.get("numbers") or []) if str(item).strip()]
+    return {"facts": facts, "numbers": numbers, "data_complete": True}
+
+
 def _row_key(row: str) -> str:
     text = row.casefold().replace("ё", "е").translate(str.maketrans("−–—", "---", '«»"'))
     text = re.sub(r"(?<=\d),(?=\d)", ".", text)

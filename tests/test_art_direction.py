@@ -290,6 +290,24 @@ def test_prefix_currency_and_declined_deal():
     assert pick_template({"title": "Клуб не купит игрока за 35 млн евро", "action": "transfer"}, {}) == "main"
 
 
+def test_inspect_reuses_classify_rows_when_source_ocr_unavailable(tmp_path, monkeypatch):
+    _source(tmp_path)
+    monkeypatch.setenv("KIE_API_KEY", "fake")
+    classified = board()
+
+    def read(path, *, source=False):
+        if source:
+            raise gemini.GeminiUnavailable("cached down")
+        return _final_board()
+
+    monkeypatch.setattr(inspect_photo, "analyze", lambda *_: classified)
+    monkeypatch.setattr(inspect_photo, "read_board", read)
+    monkeypatch.setattr(sys, "argv", ["inspect_photo", "--run-dir", str(tmp_path)])
+    assert inspect_photo.main() == 0
+    kind = read_json(tmp_path / "photo-kind.json")
+    assert kind["board_from_source"] and kind["facts"] == classified["facts"]
+
+
 def test_one_set_of_source_rows_for_copy_generation_and_review(tmp_path, monkeypatch):
     _source(tmp_path)
     monkeypatch.setenv("KIE_API_KEY", "fake")
