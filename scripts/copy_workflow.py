@@ -44,6 +44,59 @@ def _valid_copy(data: dict) -> bool:
     )
 
 
+def _valid_voice(voice: dict) -> bool:
+    return (
+        "comment" in voice
+        and isinstance(voice["comment"], (str, type(None)))
+        and voice.get("reason") != "gemini_unavailable"
+    )
+
+
+def _seed_cursor_stubs(folder: Path, missing: list[str]) -> None:
+    """Пустые JSON на диске: Cursor чаще дописывает файл, чем создаёт с нуля."""
+    if "copy.json" in missing and not _valid_copy(_artifact(folder / "copy.json")):
+        write_json(
+            folder / "copy.json",
+            {"title": "", "paragraphs": [], "bold_spans": [], "quote": None, "engine": "cursor"},
+        )
+    if "voice.json" in missing and not _valid_voice(_artifact(folder / "voice.json")):
+        write_json(
+            folder / "voice.json",
+            {"comment": None, "reason": "not_needed", "engine": "cursor"},
+        )
+
+
+def recover_cursor_fallback(folder: Path) -> bool:
+    """После двух сбоев Cursor: текст из story.json, голос по правилам канала."""
+    from newsagent.copytext import strip_emoji
+    from write_copy import normalize
+
+    story = read_json(folder / "story.json")
+    copy_path = folder / "copy.json"
+    if not _valid_copy(_artifact(copy_path)):
+        source = _source(story)
+        title = strip_emoji(str(story.get("title") or "").strip())
+        if not title:
+            return False
+        draft = normalize(
+            {"title": title, "paragraphs": [], "bold_spans": [], "quote_text": "", "quote_author": ""},
+            source,
+            summary=str(story.get("summary") or ""),
+        )
+        write_json(
+            copy_path,
+            {**draft, "engine": "story_fallback", "source_text": source[:4000]},
+        )
+    soul = channel_file("voice").read_text(encoding="utf-8")
+    skip, _ = voice_context(folder, soul)
+    voice_path = folder / "voice.json"
+    if skip:
+        write_json(voice_path, {"comment": None, "reason": skip, "engine": "rule"})
+    elif not _valid_voice(_artifact(voice_path)):
+        write_json(voice_path, {"comment": None, "reason": "not_needed", "engine": "rule"})
+    return not prepare_fallback(folder)
+
+
 def prepare_fallback(folder: Path) -> list[str]:
     """Дать Cursor только недостающие части. Вернуть пустой список, когда обе готовы."""
     story = read_json(folder / "story.json")
@@ -54,19 +107,24 @@ def prepare_fallback(folder: Path) -> list[str]:
     missing = []
     if not _valid_copy(copy):
         missing.append("copy.json")
-    elif copy.get("engine") != "gemini":
+    elif copy.get("engine") not in ("gemini", "story_fallback"):
         # Источник вставляет скрипт. Модели не нужно печатать его снова.
         write_json(copy_path, {**copy, "engine": "cursor", "source_text": _source(story)[:4000]})
     if skip:
         write_json(voice_path, {"comment": None, "reason": skip, "engine": "rule"})
-    elif ("comment" not in voice or not isinstance(voice["comment"], (str, type(None)))
-          or voice.get("reason") == "gemini_unavailable"):
+    elif not _valid_voice(voice):
         missing.append("voice.json")
     brief = folder / "copy-brief.md"
     if not missing:
         brief.unlink(missing_ok=True)
         return []
-    lines = ["Запиши только " + ", ".join(missing), direction() or f"Тема — {topic()}"]
+    _seed_cursor_stubs(folder, missing)
+    lines = [
+        "Запиши только " + ", ".join(missing),
+        f"Каталог выпуска: {folder.resolve()}",
+        "Заполни заготовки copy.json и voice.json в этом каталоге; пустой title или ответ только в чате — сбой.",
+        direction() or f"Тема — {topic()}",
+    ]
     if "copy.json" in missing:
         lines += [prompt_rules(channel_file("editorial").read_text(encoding="utf-8")),
                   TELEGRAM_RULE if from_telegram(story) else SITE_RULE]

@@ -60,7 +60,8 @@ def test_only_missing_voice_is_delegated_and_after_copy_never_calls_gemini(folde
     write_json(folder / "photo-review.json", {"verdict": "PASS"})
     assert prepare_fallback(folder) == ["voice.json"]
     text = (folder / "copy-brief.md").read_text()
-    assert copy["title"] in text and "Длинный исходник" not in text and "copy.json" not in text
+    assert text.startswith("Запиши только voice.json\n")
+    assert copy["title"] in text and "Длинный исходник" not in text
     write_json(folder / "voice.json", {"comment": None, "reason": "not_needed", "engine": "cursor"})
     called = []
     monkeypatch.setattr(pipeline, "run", lambda script, *args: called.append(script) or (0, ""))
@@ -138,11 +139,21 @@ def test_malformed_fallback_has_a_stop_condition(folder, monkeypatch):
     (folder / "copy.json").write_text('{"title":')
     write_json(folder / "voice.json", {"comment": []})
     monkeypatch.setattr(pipeline, "report", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "summary", lambda *a, **k: {"machine": "PASS"})
+    monkeypatch.setattr(pipeline, "run", lambda script, *args: (0, ""))
     args = SimpleNamespace(run_dir=str(folder))
     assert pipeline.stage_after_copy(args) == 3
-    assert pipeline.stage_after_copy(args) == 1
+    assert pipeline.stage_after_copy(args) == 0
+    assert read_json(folder / "copy.json")["engine"] == "story_fallback"
     assert not (folder / "copy-brief.md").exists()
-    assert read_json(folder / "machine.json")["status"] == "FAIL"
+
+
+def test_prepare_fallback_seeds_stubs_and_run_dir_path(folder):
+    assert set(prepare_fallback(folder)) == {"copy.json", "voice.json"}
+    stub = read_json(folder / "copy.json")
+    assert stub["engine"] == "cursor" and stub["title"] == ""
+    brief = (folder / "copy-brief.md").read_text()
+    assert str(folder.resolve()) in brief and "заготовки" in brief.lower()
 
 
 @pytest.mark.parametrize("replacement,limit", [(False, 2), (True, 1)])

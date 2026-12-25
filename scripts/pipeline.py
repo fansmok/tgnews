@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from copy_workflow import prepare_fallback, start_revision  # noqa: E402
+from copy_workflow import prepare_fallback, recover_cursor_fallback, start_revision  # noqa: E402
 from newsagent.card_layout import copy_key  # noqa: E402
 from newsagent.channel import direction, footer, load as channel_config, moment_hours, voice as voice_config  # noqa: E402
 from newsagent.checks import critic_approved, draft_fingerprint, freshness_issue, machine_check, reaction_issue, review_fingerprint, run_matches_profile  # noqa: E402
@@ -721,18 +721,35 @@ def stage_after_copy(args) -> int:
     """Резервная роль уже решила, нужна ли реплика. Второго запроса Gemini нет."""
     run_dir = resolve(args.run_dir)
     missing = prepare_fallback(run_dir)
+    recovered_story = False
     if missing:
         attempts = run_dir / "fallback-attempts.json"
-        if attempts.exists():
+        if not attempts.exists():
+            write_json(attempts, {"missing": missing})
+            return emit({"stage": "after_copy", "status": "needs_llm_copy", "missing": missing}, 3)
+        if not recover_cursor_fallback(run_dir):
             (run_dir / "copy-brief.md").unlink(missing_ok=True)
             (run_dir / "critic.json").unlink(missing_ok=True)
             write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {}})
-            report(run_dir, "fn-copy", ["Cursor дважды не заполнил " + ", ".join(missing)], files="agents/fn-copy.md")
+            report(
+                run_dir,
+                "fn-copy",
+                ["Cursor дважды не заполнил " + ", ".join(missing)],
+                files="agents/fn-copy.md,scripts/copy_workflow.py",
+            )
             return emit({"stage": "after_copy", "status": "machine_fail", "missing": missing}, 1)
-        write_json(attempts, {"missing": missing})
-        return emit({"stage": "after_copy", "status": "needs_llm_copy", "missing": missing}, 3)
-    (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
-    report(run_dir, "fn-copy", ["Gemini недоступен, помог Cursor"], recovered="текст и голос готовы", kind="gemini_down")
+        (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
+        report(
+            run_dir,
+            "fn-copy",
+            ["Cursor дважды не заполнил " + ", ".join(missing)],
+            recovered="story_fallback и правила голоса",
+            files="scripts/copy_workflow.py",
+        )
+        recovered_story = True
+    if not recovered_story:
+        (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
+        report(run_dir, "fn-copy", ["Gemini недоступен, помог Cursor"], recovered="текст и голос готовы", kind="gemini_down")
     posts = []
     if not (run_dir / "photo-review.json").exists() and (run_dir / "slot-plan.json").exists():
         taken, posts = _channel_snapshot()

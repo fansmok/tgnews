@@ -2086,3 +2086,30 @@ category: other
 ### Fixer resolution
 - fixed
 - В `fn-copy.md` явно: все файлы из первой строки брифа обязаны лежать в run_dir валидным JSON до завершения роли; иначе after_copy даёт одну повторную попытку и останавливает выпуск.
+
+## INC-20261225-1700-fn-copy-other-07a9cee1ae
+status: fixed
+run_date: 2026-12-25
+role: fn-copy
+run_id: R-20261225-1725-reg
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил copy.json
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `agents/fn-copy.md`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- `prepare_fallback` кладёт заготовки JSON и путь run_dir в бриф; после второго сбоя Cursor `recover_cursor_fallback` собирает copy из story.json и голос по правилам канала.
