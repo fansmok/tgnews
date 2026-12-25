@@ -140,6 +140,22 @@ def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkey
     assert inspect_photo.main() == 0 and len(calls) == 2
 
 
+def test_inspect_falls_back_to_photo_when_board_ocr_gemini_is_down(tmp_path, monkeypatch):
+    _source(tmp_path)
+    (tmp_path / "photo-kind.json").unlink()
+    monkeypatch.setenv("KIE_API_KEY", "fake")
+    monkeypatch.setattr(sys, "argv", ["inspect_photo", "--run-dir", str(tmp_path)])
+    monkeypatch.setattr(inspect_photo, "analyze", lambda *_: board(data_complete=False, facts=[]))
+    monkeypatch.setattr(
+        inspect_photo,
+        "read_board",
+        lambda *args, **kwargs: (_ for _ in ()).throw(gemini.GeminiUnavailable("offline")),
+    )
+    assert inspect_photo.main() == 0
+    assert read_json(tmp_path / "photo-kind.json")["visual"] == "photo"
+    assert "image_facts" not in read_json(tmp_path / "story.json")
+
+
 def _final_board(**changes):
     return {**board(), "badge": "ТАБЛИЦА", "headline": "У «Милана» 47 очков", "footer": "GOL88.RU", **changes}
 

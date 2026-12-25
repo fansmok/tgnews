@@ -11,8 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
+from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
 from newsagent.vision import analyze, classify_source_board, is_infographic, label_for, needs_translation, read_board  # noqa: E402
 
 
@@ -47,20 +47,22 @@ def main() -> int:
             and not analysis.get("board_from_source") and not (run_dir / "design.json").exists()):
         # Построчное чтение нужно до написания текста. Эти же строки пойдут
         # в запрос Kie и независимую сверку готовой карточки.
+        rows = None
         try:
             rows = read_board(image, source=True)
         except GeminiUnavailable:
             rows = classify_source_board(analysis)
             if rows is None:
-                print("PHOTO_FAILED не удалось прочитать инфографику (GeminiUnavailable)")
-                return 1
+                visual = "photo"
+                print("visual=photo gemini_unavailable board_ocr skipped")
         except Exception as exc:
             print(f"PHOTO_FAILED не удалось прочитать инфографику ({type(exc).__name__})")
             return 1
-        if not rows.get("data_complete") or not rows.get("facts"):
-            print("PHOTO_FAILED исходная таблица прочитана не полностью")
-            return 1
-        analysis.update(rows, board_from_source=True)
+        if rows is not None:
+            if not rows.get("data_complete") or not rows.get("facts"):
+                print("PHOTO_FAILED исходная таблица прочитана не полностью")
+                return 1
+            analysis.update(rows, board_from_source=True)
     payload = {
         **analysis,
         "source_hash": digest,

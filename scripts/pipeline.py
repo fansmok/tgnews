@@ -125,6 +125,13 @@ def note(block: str, lines: list[str]) -> None:
             handle.write(f"\n=== {block} ===\n" + "\n".join(lines) + "\n")
 
 
+def _gemini_down_problems(problems: list[str]) -> bool:
+    if not problems:
+        return False
+    needles = ("GeminiUnavailable", "gemini_unavailable", "Gemini не написал")
+    return all(any(marker in item for marker in needles) for item in problems)
+
+
 def report(
     run_dir: Path,
     role: str,
@@ -630,7 +637,15 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         files="scripts/write_copy.py",
         kind="gemini_down" if gemini_only else "",
     )
-    report(run_dir, "fn-design", design["problems"], recovered="; ".join(design["notes"]), files="scripts/compose_photo.py")
+    design_gemini = _gemini_down_problems(design["problems"])
+    report(
+        run_dir,
+        "fn-design",
+        design["problems"],
+        recovered="; ".join(design["notes"]),
+        files="scripts/compose_photo.py",
+        kind="gemini_down" if design_gemini else "",
+    )
     if copy.get("needs_llm_copy"):
         (run_dir / "machine.json").unlink(missing_ok=True)
         prepare_fallback(run_dir)
@@ -681,8 +696,14 @@ def approve_text(run_dir: Path, version: str) -> int:
         return 1
     write_json(run_dir / "text-approval.json", {"review_hash": version})
     design = design_chain(str(run_dir), {"problems": [], "notes": []})
-    report(run_dir, "fn-design", design["problems"], recovered=" / ".join(design["notes"]),
-           files="scripts/compose_photo.py")
+    report(
+        run_dir,
+        "fn-design",
+        design["problems"],
+        recovered=" / ".join(design["notes"]),
+        files="scripts/compose_photo.py",
+        kind="gemini_down" if _gemini_down_problems(design["problems"]) else "",
+    )
     result = summary(run_dir, None, design)
     if result["machine"] != "PASS":
         print("NO_COVER machine_fail", ",".join(result.get("failed_checks") or []))

@@ -2032,3 +2032,57 @@ category: other
 ### Fixer resolution
 - fixed
 - После классификации Gemini иногда кэширует недоступность до отдельного read_board. inspect_photo и compose_photo берут полную таблицу из первого ответа, если data_complete=true, вместо обрыва слота.
+
+## INC-20261225-1610-fn-design-other-01e494a250
+status: fixed
+run_date: 2026-12-25
+role: fn-design
+run_id: R-20261225-1640-reg
+severity: medium
+category: other
+
+### What went wrong
+- inspect_photo.py: PHOTO_FAILED не удалось прочитать инфографику (GeminiUnavailable)
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Тот же gemini_down: сначала `classify_source_board`, иначе кадр как обычное фото; produce помечает такие сбои design как expected.
+
+## INC-20261225-1614-fn-copy-other-f9973aef37
+status: fixed
+run_date: 2026-12-25
+role: fn-copy
+run_id: R-20261225-1640-reg
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил copy.json
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `agents/fn-copy.md`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- В `fn-copy.md` явно: все файлы из первой строки брифа обязаны лежать в run_dir валидным JSON до завершения роли; иначе after_copy даёт одну повторную попытку и останавливает выпуск.

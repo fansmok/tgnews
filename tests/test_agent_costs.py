@@ -128,6 +128,12 @@ def test_rework_fallback_revokes_stale_text_and_voice(folder):
     assert not (folder / "critic.json").exists() and not (folder / "machine.json").exists()
 
 
+def test_gemini_design_problems_are_expected_noise():
+    problem = "inspect_photo.py: PHOTO_FAILED не удалось прочитать инфографику (GeminiUnavailable)"
+    assert pipeline._gemini_down_problems([problem])
+    assert not pipeline._gemini_down_problems(["compose_photo.py: DESIGN_FAILED rows"])
+
+
 def test_malformed_fallback_has_a_stop_condition(folder, monkeypatch):
     (folder / "copy.json").write_text('{"title":')
     write_json(folder / "voice.json", {"comment": []})
