@@ -2,7 +2,7 @@
 
 from datetime import time
 
-from newsagent.channel import file, footer, moment_hours, reference_image, topic
+from newsagent.channel import grid, file, footer, moment_hours, reference_image, topic
 from newsagent.flux import build_prompt
 from newsagent.schedule import DAILY_REGULAR_POSTS, OPENING_AT, POST_BANDS
 from newsagent.tg_sources import MOMENT_HOURS
@@ -28,7 +28,6 @@ def test_prompt_and_grid_follow_the_channel_file():
     assert "#0B5D28" in text
     assert "GOL88.RU" in text
     assert "#D4BA5B" in text
-    assert OPENING_AT == time(10, 0)
-    assert POST_BANDS[0] == (9, 30, 10, 30)
-    assert DAILY_REGULAR_POSTS == 4
+    assert OPENING_AT == time.fromisoformat(grid()["start"])
+    assert len(POST_BANDS) == DAILY_REGULAR_POSTS == grid()["daily_posts"]
     assert MOMENT_HOURS == moment_hours() == 0.5

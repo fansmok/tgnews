@@ -162,6 +162,29 @@ def apply(base: dict, data: dict, name: str, root: Path) -> dict:
         visual["footer_color"] = v["accent"]
     visual["color_roles"] = [["green", "основной"], ["panel", "фон"], ["black", "тени"], ["yellow", "акцент"]]
     result["visual"] = visual
-    if "windows" in data:
-        result["grid"] = grid_from(data["windows"])
+    # Новая сетка основного канала не меняет расписания самостоятельных каналов.
+    result["grid"] = grid_from(data.get("windows", ["10:00", "13:30-14:30", "16:30-17:30", "19:30-20:30"]))
     return result
+
+
+def automatic_grid(config: dict) -> dict:
+    """Равномерная сетка с шагом пять минут. Проверяется до запуска выпуска."""
+    def minute(key: str) -> int:
+        raw = config.get(key)
+        if not isinstance(raw, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5][05]", raw):
+            raise ValueError(f"grid.{key} задаётся как ЧЧ:ММ с шагом 5 минут")
+        return int(raw[:2]) * 60 + int(raw[3:])
+
+    start, end = minute("start"), minute("end")
+    count = config.get("daily_posts")
+    if not 480 <= start < end or type(count) is not int or count < 1 or (count - 1) * 15 > end - start:
+        raise ValueError("Проверьте grid. Начало с 08:00, минимум 15 минут между постами, daily_posts — целое от 1")
+    step = (end - start) / max(1, count - 1)
+    bands = []
+    for i in range(count):
+        center = start + 5 * round(i * step / 5)
+        margin = 5 * max(0, min(2, int((step - 15) // 10)))
+        left = max(480, start - 30) if not i else center - margin
+        right = min(end, center + (min(30, int(step) - 15) if not i and count > 1 else margin))
+        bands.append([*divmod(left, 60), *divmod(right, 60)])
+    return {**config, "opening": list(divmod(start, 60)), "earliest": [8, 0], "bands": bands}

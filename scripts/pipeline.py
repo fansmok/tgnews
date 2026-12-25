@@ -52,6 +52,8 @@ from newsagent.runtime import channel_env, publication_allowed, handoff_path, me
 from newsagent.schedule import (  # noqa: E402
     BATCH_FROM,
     DAILY_REGULAR_POSTS,
+    AUTO_END,
+    regular_occupancy,
     batch_slots,
     day_slots,
     next_prepare_at,
@@ -250,6 +252,10 @@ def stage_day(args) -> int:
         planned = day_slots(now.date(), ads)
         extra["regulars"] = sum(1 for _moment, reason in planned if reason == "regular")
         extra["overwrites"] = sum(1 for _moment, reason in planned if reason != "regular")
+        if AUTO_END is not None:
+            existing = regular_occupancy(now.date(), ads, occupied)
+            extra["regulars_done_or_reserved"] = len(existing)
+            extra["regulars"] = len(existing) + sum(row["reason"] == "regular" for row in pending)
         if extra["regulars"] < DAILY_REGULAR_POSTS:
             extra["grid_warning"] = f"обычных постов {extra['regulars']} из {DAILY_REGULAR_POSTS}"
     day = {"date": now.date().isoformat(), "timetable": timetable, "slots": slots, "prepared": []}

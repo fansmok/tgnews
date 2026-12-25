@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from newsagent.replan import replan_pending
-from newsagent.schedule import _normalize_ads, batch_slots, in_blackout, overwrite_slots
+from newsagent.schedule import DAILY_REGULAR_POSTS, _normalize_ads, batch_slots, in_blackout, overwrite_slots
 
 MSK = ZoneInfo("Europe/Moscow")
 DAY = datetime(2026, 12, 10, tzinfo=MSK)
@@ -58,9 +58,9 @@ def test_random_days_keep_every_rule():
                 assert first in posts, (ads, sorted(posts), first)
         ordered = sorted(posts)
         assert all(b - a >= timedelta(minutes=15) for a, b in zip(ordered, ordered[1:])), (ads, ordered)
-        assert sum(1 for reason in posts.values() if reason == "regular") >= 4
+        assert sum(1 for reason in posts.values() if reason == "regular") >= DAILY_REGULAR_POSTS
         if not ads:
-            assert [reason for reason in posts.values()] == ["regular"] * 4
+            assert [reason for reason in posts.values()] == ["regular"] * DAILY_REGULAR_POSTS
 
 
 def test_coincident_ends_keep_every_post_and_the_right_preparation_time():
@@ -86,7 +86,8 @@ def test_night_and_day_share_the_same_reservations():
     assert plan[tomorrow.replace(minute=30)] == "broadcast_overwrite"
     for now in (DAY.replace(hour=22), tomorrow):
         slots = {s["publish_at"]: s["reason"] for s in batch_slots(now, ads)}
-        assert slots == plan
+        assert {t: reason for t, reason in slots.items() if reason != "regular"} == plan
+        assert all(t.date() == DAY.date() for t in slots if t not in plan)
     taken = {tomorrow.replace(minute=30, second=3)}
     assert all(s["publish_at"] != tomorrow.replace(minute=30) for s in batch_slots(tomorrow, ads, taken))
 

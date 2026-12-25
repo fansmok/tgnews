@@ -44,6 +44,7 @@ POST_BANDS: tuple[tuple[int, int, int, int], ...] = tuple(
     (int(band[0]), int(band[1]), int(band[2]), int(band[3])) for band in _raw_bands
 )
 BATCH_FROM = time(8, 0)
+AUTO_END = time.fromisoformat(_GRID["end"]) if "end" in _GRID else None
 
 
 def midnight(day: date) -> datetime:
@@ -317,14 +318,66 @@ def _opening_regular(day: date, ads_norm: list[dict], others: list[datetime]) ->
     return fallback
 
 
-def day_slots(day: date, ads: list) -> list[tuple[datetime, str]]:
-    """Перебития рекламы этого дня + обычные окна.
+def _fit_regulars(day: date, targets: list[datetime], ads: list[dict], busy: list[datetime],
+                  earliest: datetime) -> list[datetime]:
+    """Сначала ищем место для всех с шагом 45 минут. Уменьшаем интервал лишь при нехватке места."""
+    if not targets:
+        return []
+    start = _at(day, OPENING_AT)
+    end = _at(day, AUTO_END)
+    free = []
+    probe = start
+    while probe <= end:
+        if probe >= earliest and not _hard_conflict(probe, ads, busy):
+            free.append(probe)
+        probe += REGULAR_STEP
+    for minutes in range(45, 14, -5):
+        gap = timedelta(minutes=minutes)
+        allowed = [t for t in free if not _conflicts(t, ads, busy, gap)]
+        # Проход справа оставляет место для каждого следующего поста.
+        latest = []
+        for t in reversed(allowed):
+            if not latest or latest[-1] - t >= gap:
+                latest.append(t)
+                if len(latest) == len(targets):
+                    break
+        if len(latest) == len(targets):
+            break
+    result = []
+    for base, limit in zip(targets, reversed(latest)):
+        options = (t for t in allowed if t <= limit and (not result or t - result[-1] >= gap))
+        result.append(min(options, key=lambda t: abs(t - base)))
+    return result
 
-    Первый пост — обычная новость в 10:00. Реклама дальше может быть в любой час;
-    если она иначе открыла бы день, новость сдвигается раньше (до 8:00). Четыре обычных
-    поста ставятся всегда: нет минуты в окне — берётся ближайшая свободная, пост не отменяется.
-    Перебития к этим четырём не относятся и не занимают их место.
-    """
+
+def regular_occupancy(day: date, ads: list, occupied: set[datetime]) -> set[datetime]:
+    """Существующие посты дня, кроме минут рекламы и её перебитий."""
+    reserved = set(overwrite_minutes(ads)) | {ad["time"] for ad in _normalize_ads(ads)}
+    return {t for t in occupied if _at(day, BATCH_FROM) <= t < midnight(day + timedelta(days=1))
+            and t not in reserved}
+
+
+def _remaining_regulars(now: datetime, ads: list[dict], plan: dict[datetime, _Overwrite],
+                        taken: set[datetime], targets: list[datetime]) -> list[datetime]:
+    today = now.date()
+    existing = regular_occupancy(today, ads, taken)
+    # Даже перенесённый вручную пост расходует ровно одно место в дневной норме.
+    for t in sorted(existing, key=lambda t: (t not in targets, t)):
+        if targets:
+            targets.remove(min(targets, key=lambda base: abs(t - base)))
+    busy = list(plan) + [t for t in taken if abs(t - now) < timedelta(days=1)]
+    if all(t >= now - SCHEDULE_BUFFER and not _hard_conflict(t, ads, busy) for t in targets):
+        return targets
+    # При смене нормы днём добираем пропущенные места только в оставшееся время.
+    first = now + timedelta(minutes=15)
+    if targets and targets[0] < first:
+        span = max(timedelta(), _at(today, AUTO_END) - first)
+        targets = [first + i * span / max(1, len(targets) - 1) for i in range(len(targets))]
+    return _fit_regulars(today, targets, ads, busy, first)
+
+
+def day_slots(day: date, ads: list) -> list[tuple[datetime, str]]:
+    """Обычные новости по сетке плюс отдельные перебития рекламы."""
     norm_ads = _normalize_ads(ads)
     return _day_slots(day, norm_ads, _overwrite_plan(norm_ads))
 
@@ -338,6 +391,9 @@ def _day_slots(day: date, norm_ads: list[dict], plan: dict[datetime, _Overwrite]
     if opening is not None:
         planned.append((opening, "regular"))
         others.append(opening)
+    if AUTO_END is not None:
+        regulars = _fit_regulars(day, bases, norm_ads, others, _at(day, OPENING_AT))
+        return sorted(planned + [(t, "regular") for t in regulars])
     for band, base in zip(bands, bases):
         moment = _regular_minute(day, band, base, norm_ads, others)
         if moment is None:
@@ -399,16 +455,18 @@ def batch_slots(
     night_end = _night_limit(now)
     candidates = {at: slot.reason for at, slot in plan.items() if slot.start < night_end}
     if now.timetz().replace(tzinfo=None) >= BATCH_FROM:
-        for moment, reason in _day_slots(today, ads_norm, plan):
-            if reason == "regular":
-                candidates.setdefault(moment, reason)
+        targets = [t for t, reason in _day_slots(today, ads_norm, plan) if reason == "regular"]
+        if AUTO_END is not None:
+            targets = _remaining_regulars(now, ads_norm, plan, taken, targets)
+        for moment in targets:
+            candidates.setdefault(moment, "regular")
     reserved = set(plan)
     pending: list[dict] = []
     for moment, reason in sorted(candidates.items()):
         key = moment.replace(microsecond=0)
         if key in taken or not _slot_still_open(now, key.date(), key, reason):
             continue
-        if reason == "regular":
+        if reason == "regular" and AUTO_END is None:
             span = _occupancy_span(key.date(), key)
             if span and any(span[0] <= other <= span[1] and other not in reserved for other in taken):
                 continue

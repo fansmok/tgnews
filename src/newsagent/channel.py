@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from newsagent.profiles import apply, source_rows
+from newsagent.profiles import apply, automatic_grid, source_rows
 from newsagent.runtime import channel_env, profile_id, read_json, repo_root
 
 _CACHE: dict | None = None
@@ -159,7 +159,8 @@ def moment_hours() -> float:
 
 
 def grid() -> dict:
-    return load().get("grid") or {}
+    config = load().get("grid") or {}
+    return automatic_grid(config) if "start" in config or "end" in config else config
 
 
 def palette_phrase() -> str:

@@ -1,8 +1,10 @@
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
+from newsagent import schedule
+from newsagent.profiles import grid_from
 from newsagent.schedule import (
-    DAILY_REGULAR_POSTS,
     baseline_slots,
     batch_slots,
     day_slots,
@@ -17,6 +19,18 @@ from newsagent.replan import replan_pending
 
 MSK = ZoneInfo("Europe/Moscow")
 DAY = date(2026, 10, 22)
+
+
+DAILY_REGULAR_POSTS = 4
+
+
+@pytest.fixture(autouse=True)
+def manual_windows(monkeypatch):
+    """Регрессии исходного ручного расписания, которое остаётся у отдельных каналов."""
+    grid = grid_from(["10:00", "13:30-14:30", "16:30-17:30", "19:30-20:30"])
+    monkeypatch.setattr(schedule, "AUTO_END", None)
+    monkeypatch.setattr(schedule, "OPENING_AT", schedule.time(10))
+    monkeypatch.setattr(schedule, "POST_BANDS", grid["bands"])
 
 
 def at(hour: int, minute: int, day: int = 22, kind: str = "regular") -> dict:

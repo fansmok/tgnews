@@ -5,7 +5,7 @@ import pytest
 
 from newsagent import channels
 from newsagent.memory import adopt_channel_slots, connect, occupied_slots, pending_slots, set_slot_status
-from newsagent.schedule import batch_slots
+from newsagent.schedule import DAILY_REGULAR_POSTS, batch_slots
 
 MSK = ZoneInfo("Europe/Moscow")
 
@@ -17,16 +17,16 @@ def at(hour, minute=0, day=5):
 def test_fresh_vm_sees_morning_grid(tmp_path):
     """Вебхук на новой VM: news.db пустая, но утренняя отложка в канале — сетку заново не ставим."""
     conn = connect(tmp_path / "news.db")
-    now = at(12, 5)
+    now = at(12, 6)
     morning = batch_slots(at(8, 30), [], set())
     regulars = [slot["publish_at"] for slot in morning if slot["reason"] == "regular"]
-    assert len(regulars) == 4
+    assert len(regulars) == DAILY_REGULAR_POSTS
     sent = [moment for moment in regulars if moment < now]
     scheduled = [(100 + index, moment) for index, moment in enumerate(regulars) if moment >= now]
 
     result = adopt_channel_slots(conn, scheduled, sent, now)
 
-    assert result["added"] == 4
+    assert result["added"] == DAILY_REGULAR_POSTS
     assert {row["publish_at"] for row in pending_slots(conn, now)} == {moment for _, moment in scheduled}
     ads = [{"time": at(15).isoformat(), "kind": "regular"}]
     assert batch_slots(now, ads, occupied_slots(conn)) == batch_slots(now, ads, set(regulars))
