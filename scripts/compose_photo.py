@@ -25,7 +25,7 @@ from newsagent.flux import (  # noqa: E402
 )
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.kie_claims import ClaimBlocked  # noqa: E402
-from newsagent.kie_jobs import SlotSpent, is_replacement  # noqa: E402
+from newsagent.kie_jobs import SlotSpent, adopt_story_receipt, is_replacement  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
 from newsagent.vision import ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
@@ -202,18 +202,36 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         return fail("в промпте нет точного заголовка одобренной новости")
     meta["input_hash"] = hashlib.sha256((source_hash + meta["reference_hash"] + spec["id"] + prompt).encode()).hexdigest()
     (run_dir / "design-prompt.txt").write_text(prompt, encoding="utf-8")
-    try:
+
+    def render_kie() -> dict:
         if not reference.is_file():
             raise FluxUnavailable("channel style reference is missing")
         with publication_render(run_dir):
             if board:
-                flux = render_infographic(src, reference, prompt, out, side, model=spec)
-            else:
-                flux = render_card(src, reference, prompt, out, model=spec)
+                return render_infographic(src, reference, prompt, out, side, model=spec)
+            return render_card(src, reference, prompt, out, model=spec)
+
+    try:
+        flux = render_kie()
         if not out.is_file():
             return fail("генератор вернул результат без файла")
     except ClaimBlocked as exc:
-        if str(exc) == "duplicate":
+        if str(exc) == "duplicate" and adopt_story_receipt(run_dir, source_hash):
+            try:
+                flux = render_kie()
+                if out.is_file():
+                    pass
+                else:
+                    return fail("генератор вернул результат без файла")
+            except ClaimBlocked:
+                return fail("новость уже зарезервирована для другой минуты")
+            except SlotSpent:
+                return original_photo("единственная попытка этой минуты уже использована", spent=True)
+            except Exception as retry_exc:
+                if isinstance(retry_exc, (FluxUnavailable, httpx.HTTPError)) or non_retryable_error(str(retry_exc)):
+                    return original_photo(_error(retry_exc))
+                return fail(_error(retry_exc))
+        elif str(exc) == "duplicate":
             return fail("новость уже зарезервирована для другой минуты")
         write_json(run_dir / "cover-stop.json", {"status": str(exc)})
         print(f"NO_COVER {exc}")

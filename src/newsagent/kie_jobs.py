@@ -155,6 +155,60 @@ def _older_receipts(run: Path, keys: tuple[str, ...]):
             yield _read(path)
 
 
+def _mirror_receipt(run: Path, keys: tuple[str, ...], job: dict, *, donor: Path | None = None) -> None:
+    write_json(run / "kie-job.json", {**job, "story_key": keys[0]})
+    ledger = _ledger(run)
+    for key in keys:
+        write_json(ledger / f"{key}.json", {**job, "story_key": key})
+    if not donor:
+        return
+    cover = donor / "designed.jpg"
+    card_hash = job.get("card_hash")
+    if not card_hash or not cover.is_file():
+        return
+    data = cover.read_bytes()
+    if hashlib.sha256(data).hexdigest() == card_hash:
+        dest = run / "designed.jpg"
+        temporary = dest.with_suffix(".part.jpg")
+        temporary.write_bytes(data)
+        temporary.replace(dest)
+
+
+def adopt_story_receipt(run: Path, source_hash: str) -> bool:
+    """Общая бронь сюжета в git есть, локальная квитанция могла остаться в другом слоте."""
+    story_path = run / "story.json"
+    if not story_path.is_file():
+        return False
+    keys = story_keys(read_json(story_path), source_hash)
+    ledger = _ledger(run)
+    for key in keys:
+        path = ledger / f"{key}.json"
+        if not path.is_file():
+            continue
+        job = _read(path)
+        if job.get("task_id") and job.get("status") == "success":
+            _mirror_receipt(run, keys, job)
+            return True
+    for path in run.parent.glob("*/kie-job.json"):
+        sibling = path.parent
+        if sibling == run or not (sibling / "story.json").is_file():
+            continue
+        try:
+            data = read_json(sibling / "story.json")
+            job = _read(path)
+        except (OSError, ValueError, FluxUnavailable):
+            continue
+        if story_keys(data, "")[0] not in keys:
+            continue
+        if job.get("source_hash", source_hash) != source_hash:
+            continue
+        if not job.get("task_id") or job.get("status") != "success":
+            continue
+        _mirror_receipt(run, keys, job, donor=sibling)
+        return True
+    return False
+
+
 @contextmanager
 def job_log(dest: Path, source_hash: str):
     run = dest.parent

@@ -165,3 +165,25 @@ def test_same_news_in_different_profiles_not_blocked(tmp_path, transport):
     assert _render(football)["task_id"] == _render(football)["task_id"] == "task-1"
     assert _render(other)["task_id"] == _render(other)["task_id"] == "task-2"
     assert len(posts) == 2
+
+
+def test_adopt_story_receipt_from_sibling_slot(tmp_path, transport):
+    import hashlib
+
+    from newsagent.kie_jobs import adopt_story_receipt
+
+    photo = b"source"
+    runs = tmp_path / "memory/runs"
+    _render(runs / "1630", photo=photo)
+    donor = runs / "1630"
+    run = runs / "1800"
+    run.mkdir(parents=True)
+    write_json(run / "story.json", read_json(donor / "story.json"))
+    (run / "photo.jpg").write_bytes(photo)
+    sh = hashlib.sha256(photo).hexdigest()
+    ledger = tmp_path / "memory/kie-jobs"
+    for path in ledger.glob("*.json"):
+        path.unlink()
+    assert adopt_story_receipt(run, sh)
+    assert read_json(run / "kie-job.json")["task_id"] == "task-1"
+    assert (run / "designed.jpg").read_bytes() == b"card"
