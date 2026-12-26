@@ -295,6 +295,7 @@ def test_release_keeps_reasons_through_fresh_and_final_delivery(tmp_path, calls,
     cover = report["covers"][0]
     assert cover["original"] == "slot_budget"
     assert cover["generated_for"] == cover["replaced"][-1]["title"]
+    assert len(cover["task_ref"]) == 16
     assert cover["original_for"] != cover["generated_for"]
     assert cover["started_at"].endswith("+03:00")
     assert [(row["kie"], row["reason"]) for row in cover["replaced"]] == [
@@ -438,7 +439,7 @@ def test_bad_prompt_is_stopped_even_for_valid_draft(tmp_path, calls, monkeypatch
     assert "заголовка" in read_json(folder / "design.json")["flux_error"]
 
 
-@pytest.mark.parametrize("currency", ["€", "$", "offline"])
+@pytest.mark.parametrize("currency", ["€", "$", "offline", "wrapped"])
 def test_player_price_checked_after_one_generation(tmp_path, calls, monkeypatch, currency):
     folder = news(tmp_path)
     title = "Стоимость Христоса Мандаса достигла 20 млн евро"
@@ -454,6 +455,9 @@ def test_player_price_checked_after_one_generation(tmp_path, calls, monkeypatch,
 
     def verify(path):
         assert path.name == "designed.jpg"
+        if currency == "wrapped":
+            return {**data, "headline": title, "badge": "СТОИМОСТЬ", "footer": "GOL88.RU",
+                    "facts": header + ["Стоимость на Transfermarkt €20 000 000", "Позиция | Вратарь"]}
         if currency == "offline":
             raise compose_photo.GeminiUnavailable("402")
         return {**data, "headline": title, "badge": "СТОИМОСТЬ", "footer": "GOL88.RU",
@@ -462,7 +466,7 @@ def test_player_price_checked_after_one_generation(tmp_path, calls, monkeypatch,
     monkeypatch.setattr(compose_photo, "read_board", verify)
     draft(folder)
     assert not calls
-    if currency == "offline":
+    if currency in {"offline", "wrapped"}:
         assert decide(folder, "APPROVE_TEXT") == 0
         assert "critic-board.json" in (folder / "critic-brief.md").read_text()
         assert (folder / "designed.jpg").exists() and decide(folder, "PASS") == 1
@@ -500,5 +504,6 @@ def test_competing_vm_cannot_publish_original_or_replace(tmp_path, calls, monkey
     monkeypatch.setattr(compose_photo, "render_card", busy)
     assert decide(folder, "APPROVE_TEXT") == 2
     assert read_json(folder / "cover-stop.json") == {"status": "slot_busy"}
+    assert cover_report([folder])[0]["stopped_before_render"] == "slot_busy"
     assert not calls and not (folder / "designed.jpg").exists()
     assert publish.publish(folder) == 1

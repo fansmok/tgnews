@@ -394,6 +394,21 @@ def board_error(before: dict, after: dict, *, cover: dict | None = None) -> str:
     return ""
 
 
+def ambiguous_line_breaks(before: dict, after: dict, cover: dict) -> bool:
+    """Только повод для независимой расшифровки. Нельзя автоматически одобрять без границ ячеек."""
+    if not before.get("data_complete") or not after.get("data_complete"):
+        return False
+    rows = before.get("facts") or []
+    result = _without_cover_rows(after.get("facts") or [], cover, rows)
+    if not rows or not result or len(rows) == len(result):
+        return False
+    if any(not _row_key(str(after.get(k) or "")) or
+           _row_key(str(after[k])) != _row_key(cover[k]) for k in COVER_FIELDS):
+        return False
+    return (ordered_numbers(before.get("numbers") or [], after.get("numbers") or [])
+            and _same_stream(_cells(rows), _cells(result)))
+
+
 def ordered_numbers(before: list[str], after: list[str]) -> bool:
     return list(map(_norm_number, before)) == list(map(_norm_number, after))
 

@@ -6,13 +6,15 @@ import argparse
 import json
 import sys
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.kie_jobs import story_keys, task_summary  # noqa: E402
-from newsagent.runtime import load_dotenv, memory_dir, read_json, repo_root  # noqa: E402
+from newsagent.kie_claims import check_ledger  # noqa: E402
+from newsagent.kie_jobs import story_keys, task_summary, task_ref  # noqa: E402
+from newsagent.runtime import load_dotenv, memory_dir, profile_id, read_json, repo_root  # noqa: E402
 
 
 def audit(memory: Path) -> dict:
@@ -76,10 +78,25 @@ def find_task(memory: Path, task_id: str) -> list[dict]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task-id", help="ID из кабинета Kie для поиска по минутам этого профиля")
+    parser.add_argument("--ledger", nargs="?", const="", metavar="YYYYMMDD-HHMM",
+                        help="сверить общий журнал Git, при необходимости указать минуту МСК")
     args = parser.parse_args()
     load_dotenv()
     memory = memory_dir(repo_root())
+    if args.ledger is not None:
+        if args.ledger:
+            try:
+                if datetime.strptime(args.ledger, "%Y%m%d-%H%M").strftime("%Y%m%d-%H%M") != args.ledger:
+                    raise ValueError
+            except ValueError:
+                parser.error("укажите минуту МСК в формате YYYYMMDD-HHMM")
+        info = check_ledger(repo_root(), profile_id(), args.ledger)
+        print(json.dumps(info, ensure_ascii=False))
+        return 0 if info["ledger"] == "readable" else 2
     if args.task_id is not None:
+        if not args.task_id.strip():
+            parser.error("пустой ID")
+        print("task_ref=" + task_ref(args.task_id.strip()))
         rows = find_task(memory, args.task_id.strip())
         if not rows:
             print("Нет совпадения в локальных квитанциях минут. Это не исключает списания.")

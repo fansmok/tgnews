@@ -88,3 +88,22 @@ def test_bad_result_stays_rejected_after_interruption(tmp_path, monkeypatch, bad
     with pytest.raises(ValueError, match="invalid card"):
         render()
     assert calls == ["POST", "GET", "GET"]
+
+
+def test_expired_download_only_refreshes_existing_task(tmp_path, monkeypatch):
+    render, calls, dest = _render(tmp_path, monkeypatch, [CREATE, SUCCESS, SUCCESS, _image(1024)])
+    get = httpx.get
+    ids = []
+    expired = []
+
+    def get_with_expired_url(url, **kwargs):
+        if url.endswith("/recordInfo"):
+            ids.append(kwargs["params"]["taskId"])
+        elif not expired:
+            expired.append(url)
+            return httpx.Response(403, request=httpx.Request("GET", url))
+        return get(url, **kwargs)
+
+    monkeypatch.setattr(httpx, "get", get_with_expired_url)
+    assert render()["task_id"] == "one" and dest.exists()
+    assert ids == ["one", "one"] and calls.count("POST") == 1 and len(expired) == 1

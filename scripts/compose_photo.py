@@ -27,7 +27,7 @@ from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.kie_claims import ClaimBlocked  # noqa: E402
 from newsagent.kie_jobs import SlotSpent, is_replacement  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
-from newsagent.vision import board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
+from newsagent.vision import ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
 
 def _error(exc: Exception) -> str:
@@ -245,10 +245,13 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             return fail(f"не удалось проверить данные: {_error(exc)}")
         else:
             if error:
-                return fail(error)
-            if player_fields_reordered(kind, after):
-                meta["profile_reordered"] = True
-            meta["numbers_ok"] = True
+                if not (run_dir / "text-approval.json").is_file() or not ambiguous_line_breaks(kind, after, plan):
+                    return fail(error)
+                meta.update(board_review="critic", board_reason="line_breaks")
+            else:
+                if player_fields_reordered(kind, after):
+                    meta["profile_reordered"] = True
+                meta["numbers_ok"] = True
     write_json(design_path, {**meta, "status": "ok", "file": out.name})
     print(f"designed template={template} reference={style} {side}x{side}")
     return 0

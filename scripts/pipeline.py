@@ -511,7 +511,8 @@ def write_critic_brief(run_dir: Path) -> Path:
             lines.append("Kie недоступна. В посте исходное фото без обработки.")
     elif design.get("source_file"):
         if design.get("board_review") == "critic":
-            lines.append("Vision недоступен. До PASS прочитай финальный JPEG и запиши в папке выпуска critic-board.json "
+            reason = "OCR по-разному разделил строки." if design.get("board_reason") == "line_breaks" else "Vision недоступен."
+            lines.append(reason + " До PASS прочитай финальный JPEG и запиши в папке выпуска critic-board.json "
                          "с полями facts (массив строк, ячейки через |), numbers (массив строк по порядку без чисел "
                          "из оформления), badge, headline, footer (строки), data_complete (true). Не копируй эталон. "
                          "При нечитаемых данных или расхождении REWORK fn-design.")

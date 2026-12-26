@@ -255,8 +255,15 @@ def record_replacement(run: Path) -> None:
             write_json(path, [*history, entry])
 
 
+def task_ref(task_id: str) -> str:
+    """Короткая метка для сверки с кабинетом, без публикации ID."""
+    return _digest("kie-task:" + task_id)[:16]
+
+
 def task_summary(job: dict) -> dict:
     row = {"kie": job.get("status") or "none"}
+    if job.get("task_id"):
+        row["task_ref"] = task_ref(str(job["task_id"]))
     if job.get("generated_for"):
         row["generated_for"] = _note(str(job["generated_for"]))
     if job.get("started_at"):
@@ -277,13 +284,16 @@ def cover_report(runs: list[Path]) -> list[dict]:
         path = slot.parent.parent / "history" / slot.name
         history = read_json(path) if path.exists() else []
         design = _artifact(run, "design")
-        if not history and not slot.exists() and design.get("fallback") != "source":
+        stop = _artifact(run, "cover-stop").get("status")
+        if not stop and not history and not slot.exists() and design.get("fallback") != "source":
             continue
         try:
             task = task_summary(_read(slot) if slot.exists() else {})
         except (FluxUnavailable, KeyError):
             task = {"kie": "unknown"}
         row = {"publish_at": _artifact(run, "slot-plan")["publish_at"], **task}
+        if stop:
+            row["stopped_before_render"] = stop
         if history:
             row["replaced"] = history
         if design.get("fallback") == "source":

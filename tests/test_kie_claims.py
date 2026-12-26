@@ -95,3 +95,39 @@ def test_two_clones_only_one_create_task(copies, monkeypatch):
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(render, roots)) == ["paid", "slot_busy"]
     assert len(attempts) == len(uploads) == 1
+
+
+def test_read_only_ledger_and_profile_separation(copies):
+    remote, (a, b) = copies
+    assert claims.check_ledger(b, "football", "") == {"ledger": "missing"}
+    claims.reserve(a, "football", "20261225-1425", ("story",))
+    assert claims.check_ledger(b, "football", "20261225-1425")["reserved"]
+    assert not claims.check_ledger(b, "hockey", "20261225-1425")["reserved"]
+    assert git(remote, "rev-list", "--count", claims.REF) == "1"
+
+
+def test_split_push_and_fetch_cannot_both_pay(copies, tmp_path):
+    _, (a, b) = copies
+    wrong = tmp_path / "wrong.git"
+    git(tmp_path, "init", "-q", "--bare", str(wrong))
+    git(a, "remote", "set-url", "--push", "origin", str(wrong))
+    with pytest.raises(claims.ClaimBlocked, match="unavailable"):
+        claims.reserve(a, "football", "1425", ("story",))
+    claims.reserve(b, "football", "1425", ("story",))
+
+
+def test_lost_push_acknowledgement_uses_existing_commit(copies, monkeypatch):
+    remote, (a, b) = copies
+    actual = claims._git
+
+    def git_with_lost_reply(root, command, *args, **kwargs):
+        result = actual(root, command, *args, **kwargs)
+        if command == "push":
+            raise subprocess.TimeoutExpired("git", 20)
+        return result
+
+    monkeypatch.setattr(claims, "_git", git_with_lost_reply)
+    claims.reserve(a, "football", "1425", ("story",))
+    with pytest.raises(claims.ClaimBlocked, match="slot_busy"):
+        claims.reserve(b, "football", "1425", ("story",))
+    assert git(remote, "rev-list", "--count", claims.REF) == "1"

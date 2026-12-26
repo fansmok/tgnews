@@ -368,6 +368,30 @@ def _render_once(
         return _render_locked(log, source_hash, photo, reference, prompt, dest, wait_timeout, size, model)
 
 
+def _temporary_read_error(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in {408, 429, 500, 502, 503, 504}
+    return isinstance(exc, (httpx.TransportError, _IncompleteResponse))
+
+
+def _receive_card(task_id: str, dest: Path, size: int, wait_timeout: float) -> None:
+    """Повторяем только чтение известного ID, в пределах исходного бюджета ожидания."""
+    deadline = time.monotonic() + wait_timeout
+    for attempt in range(2):
+        result_url = None
+        try:
+            result_url = _wait(task_id, timeout=max(0, deadline - time.monotonic()))
+            _save_card(result_url, dest, size)
+            return
+        except httpx.HTTPError as exc:
+            # Временная ссылка на готовый файл могла истечь. Новую даёт recordInfo.
+            expired = (result_url is not None and isinstance(exc, httpx.HTTPStatusError)
+                       and exc.response.status_code in {403, 404, 410})
+            if attempt or not (expired or _temporary_read_error(exc)) or deadline - time.monotonic() < 10:
+                raise
+            time.sleep(2)
+
+
 def _render_locked(log: JobLog, source_hash: str, photo: Path, reference: Path | None, prompt: str,
                    dest: Path, wait_timeout: float, size: int, model: dict | None) -> dict:
     spec = model or pick_model(str(photo))
@@ -408,8 +432,7 @@ def _render_locked(log: JobLog, source_hash: str, photo: Path, reference: Path |
         task_id = _create_task(urls, prompt, model=spec)
         log.save({**state, "task_id": task_id, "status": "pending"})
     try:
-        result_url = _wait(task_id, timeout=wait_timeout)
-        _save_card(result_url, dest, size)
+        _receive_card(task_id, dest, size, wait_timeout)
         card_hash = hashlib.sha256(dest.read_bytes()).hexdigest()
         if job.get("card_hash") and job["card_hash"] != card_hash:
             dest.unlink(missing_ok=True)
@@ -420,7 +443,7 @@ def _render_locked(log: JobLog, source_hash: str, photo: Path, reference: Path |
         log.save({**state, "task_id": task_id, "status": "invalid_card", "error": type(exc).__name__})
         raise
     except Exception as exc:
-        if not (timeout_error(str(exc)) or isinstance(exc, httpx.TransportError)):
+        if not (timeout_error(str(exc)) or _temporary_read_error(exc)):
             error = type(exc).__name__ if isinstance(exc, httpx.HTTPError) else str(exc)[:300]
             log.save({**state, "task_id": task_id, "status": "fail", "error": error})
         raise

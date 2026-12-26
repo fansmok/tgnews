@@ -39,24 +39,43 @@ def _head(root: Path) -> str:
     return sha
 
 
+def _claims(root: Path, parent: str) -> list[str]:
+    _git(root, "fetch", "--no-tags", "--no-write-fetch-head", "origin", parent)
+    claims = json.loads(_git(root, "show", parent + ":claims.json"))
+    if not isinstance(claims, list) or not all(
+        isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) for key in claims
+    ):
+        raise ValueError
+    return claims
+
+
+def _digest(profile: str, key: str) -> str:
+    return hashlib.sha256(f"{profile}/{key}".encode()).hexdigest()
+
+
+def check_ledger(root: Path, profile: str, minute: str) -> dict:
+    """Только чтение. Наличие брони не доказывает, что Kie списал кредиты."""
+    try:
+        parent = _head(root)
+        if not parent:
+            return {"ledger": "missing"}
+        claims = _claims(root, parent)
+        result = {"ledger": "readable"}
+        if minute:
+            result.update(slot_msk=minute, reserved=_digest(profile, "slot/" + minute) in claims)
+        return result
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return {"ledger": "unavailable"}
+
+
 def reserve(root: Path, profile: str, minute: str, keys: tuple[str, ...]) -> None:
     """Один fast-forward сразу для минуты, ссылки и точной перепечатки. Без checkout и force."""
-    def digest(key: str) -> str:
-        return hashlib.sha256(f"{profile}/{key}".encode()).hexdigest()
-
-    slot = digest("slot/" + minute)
-    stories = [digest("story/" + key) for key in keys]
+    slot = _digest(profile, "slot/" + minute)
+    stories = [_digest(profile, "story/" + key) for key in keys]
     try:
         parent = _head(root)
         for _ in range(4):
-            claims = []
-            if parent:
-                _git(root, "fetch", "--no-tags", "--no-write-fetch-head", "origin", parent)
-                claims = json.loads(_git(root, "show", parent + ":claims.json"))
-                if not isinstance(claims, list) or not all(
-                    isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) for key in claims
-                ):
-                    raise ValueError
+            claims = _claims(root, parent) if parent else []
             if slot in claims:
                 raise ClaimBlocked("slot_busy")
             if any(key in claims for key in stories):
@@ -70,7 +89,16 @@ def reserve(root: Path, profile: str, minute: str, keys: tuple[str, ...]) -> Non
             commit = _git(root, "commit-tree", tree, *parents, "-m", "reserve " + secrets.token_hex(16))
             try:
                 _git(root, "push", "origin", f"{commit}:{REF}")
-                return
+                # Push URL может отличаться от fetch URL. Нельзя тратить деньги,
+                # пока другие VM не видят результат в общем журнале.
+                observed = _head(root)
+                if observed == commit:
+                    return
+                if observed:
+                    _git(root, "fetch", "--no-tags", "--no-write-fetch-head", "origin", observed)
+                    _git(root, "merge-base", "--is-ancestor", commit, observed)
+                    return
+                break
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 current = _head(root)
                 if current == commit:
