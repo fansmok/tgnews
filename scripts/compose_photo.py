@@ -98,8 +98,7 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             print(f"reused {previous.get('engine')} template={previous.get('template')}")
             return 0
         if previous.get("status") == "fail":
-            print(f"DESIGN_FAILED {previous.get('flux_error') or 'already failed'}")
-            return 1
+            design_path.unlink(missing_ok=True)
 
     if refresh_only:
         print("DESIGN_FAILED no existing cover")
@@ -233,7 +232,7 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         if reason == "duplicate":
             recovered = _recover_kie_receipt(run_dir, source_hash)
         elif reason in {"slot_busy", "already_reserved"}:
-            recovered = _recover_kie_receipt(run_dir, source_hash, wait=(reason == "slot_busy"))
+            recovered = _recover_kie_receipt(run_dir, source_hash, wait=True)
         else:
             recovered = False
         if recovered:
@@ -251,6 +250,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                 return fail(_error(retry_exc))
         elif reason == "duplicate":
             return fail("новость уже зарезервирована для другой минуты")
+        elif reason == "already_reserved" and (run_dir / "text-approval.json").is_file():
+            return original_photo("бронь Kie без локальной квитанции", spent=True)
         else:
             stop_status = "slot_busy" if reason == "already_reserved" else reason
             write_json(run_dir / "cover-stop.json", {"status": stop_status})
