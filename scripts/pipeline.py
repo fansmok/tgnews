@@ -510,6 +510,11 @@ def write_critic_brief(run_dir: Path) -> Path:
         else:
             lines.append("Kie недоступна. В посте исходное фото без обработки.")
     elif design.get("source_file"):
+        if design.get("board_review") == "critic":
+            lines.append("Vision недоступен. До PASS прочитай финальный JPEG и запиши в папке выпуска critic-board.json "
+                         "с полями facts (массив строк, ячейки через |), numbers (массив строк по порядку без чисел "
+                         "из оформления), badge, headline, footer (строки), data_complete (true). Не копируй эталон. "
+                         "При нечитаемых данных или расхождении REWORK fn-design.")
         if design.get("profile_reordered"):
             lines.append("На карточке игрока поменялись местами блоки позиции и стоимости. Сверь имя, возраст, "
                          "обе подписи с их значениями и валюту по оригиналу. Любая ошибка или сомнение — брак.")
@@ -696,6 +701,9 @@ def approve_text(run_dir: Path, version: str) -> int:
         return 1
     write_json(run_dir / "text-approval.json", {"review_hash": version})
     design = design_chain(str(run_dir), {"problems": [], "notes": []})
+    if stop.is_file():
+        print("NO_COVER", read_json(stop)["status"])
+        return 2
     report(
         run_dir,
         "fn-design",

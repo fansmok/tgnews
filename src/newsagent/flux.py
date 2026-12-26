@@ -15,6 +15,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from newsagent.art import build_prompt as build_prompt, infographic_prompt as infographic_prompt
+from newsagent.kie_claims import reserve_job
 from newsagent.kie_jobs import FluxUnavailable, JobLog, job_log
 from newsagent.runtime import file_lock, publication_allowed, write_json
 
@@ -398,6 +399,9 @@ def _render_locked(log: JobLog, source_hash: str, photo: Path, reference: Path |
     if not task_id:
         if job.get("status") == "creating":
             raise FluxUnavailable("previous Kie task was not recorded")
+        if _approved.get():
+            _key()  # тесты и пробные запуски не пишут даже в служебную ветку
+            reserve_job(log)
         urls = [upload_reference_cached(reference)] if reference is not None else []
         urls.append(upload_image(photo))
         log.save({**state, "status": "creating"})

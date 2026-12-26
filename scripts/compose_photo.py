@@ -23,9 +23,10 @@ from newsagent.flux import (  # noqa: E402
     FluxUnavailable, build_prompt, infographic_prompt, load_model, non_retryable_error, publication_render,
     render_card, render_infographic,
 )
+from newsagent.gemini import GeminiUnavailable  # noqa: E402
+from newsagent.kie_claims import ClaimBlocked  # noqa: E402
 from newsagent.kie_jobs import SlotSpent, is_replacement  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
-from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.vision import board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
 
@@ -211,6 +212,12 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                 flux = render_card(src, reference, prompt, out, model=spec)
         if not out.is_file():
             return fail("генератор вернул результат без файла")
+    except ClaimBlocked as exc:
+        if str(exc) == "duplicate":
+            return fail("новость уже зарезервирована для другой минуты")
+        write_json(run_dir / "cover-stop.json", {"status": str(exc)})
+        print(f"NO_COVER {exc}")
+        return 2
     except SlotSpent:
         return original_photo("единственная попытка этой минуты уже использована", spent=True)
     except Exception as exc:
@@ -229,13 +236,19 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             after = read_board(out)
             error = board_error(kind, after, cover=plan)
             meta.update(numbers_after=after["numbers"], rows_ok=not error, rows=len(kind["facts"]))
+        except GeminiUnavailable as exc:
+            # Сервис недоступен. Файл оставляем для независимой расшифровки критиком.
+            if not (run_dir / "text-approval.json").is_file():
+                return fail(f"не удалось проверить данные: {_error(exc)}")
+            meta.update(board_review="critic", rows_ok=False, rows=len(kind["facts"]))
         except Exception as exc:
             return fail(f"не удалось проверить данные: {_error(exc)}")
-        if error:
-            return fail(error)
-        if player_fields_reordered(kind, after):
-            meta["profile_reordered"] = True
-        meta["numbers_ok"] = True
+        else:
+            if error:
+                return fail(error)
+            if player_fields_reordered(kind, after):
+                meta["profile_reordered"] = True
+            meta["numbers_ok"] = True
     write_json(design_path, {**meta, "status": "ok", "file": out.name})
     print(f"designed template={template} reference={style} {side}x{side}")
     return 0

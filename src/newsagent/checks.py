@@ -128,11 +128,29 @@ def review_fingerprint(run_dir: Path) -> str:
     return digest.hexdigest()
 
 
+def board_review_ok(run_dir: Path, verdict: dict) -> bool:
+    """При сбое Vision тот же алгоритм сверяет независимую расшифровку критика."""
+    from newsagent.vision import board_error
+
+    design = read_json(run_dir / "design.json")
+    if design.get("board_review") != "critic":
+        return True
+    actual = verdict.get("board")
+    if not isinstance(actual, dict) or actual.get("data_complete") is not True:
+        return False
+    for key in ("numbers", "facts"):
+        if not isinstance(actual.get(key), list) or not all(isinstance(v, str) for v in actual[key]):
+            return False
+    if not all(isinstance(actual.get(k), str) for k in ("headline", "footer", "badge")):
+        return False
+    return not board_error(read_json(run_dir / "photo-kind.json"), actual, cover=design)
+
+
 def critic_approved(run_dir: Path) -> bool:
     try:
         verdict = read_json(run_dir / "critic.json")
         return (verdict.get("verdict") == "PASS" and not verdict.get("target") and not verdict.get("issues")
-                and verdict.get("review_hash") == review_fingerprint(run_dir))
+                and verdict.get("review_hash") == review_fingerprint(run_dir) and board_review_ok(run_dir, verdict))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -497,7 +515,10 @@ def _check_design(run_dir: Path, checks: dict, design: dict, story: dict, copy: 
             elif not source_fallback and (design.get("template") == "infographic" or story.get("visual") == "infographic") and (
                 design.get("template") != "infographic" or not design.get("numbers_ok") or not design.get("rows_ok")
             ):
-                _fail(checks, "design", "infographic rows or numbers were not checked")
+                if design.get("board_review") == "critic" and design.get("render_mode") == "full_ai" and design.get("template") == "infographic":
+                    _ok(checks, "design", "файл готов к обязательной сверке строк при PASS")
+                else:
+                    _fail(checks, "design", "infographic rows or numbers were not checked")
             else:
                 _ok(checks, "design", f"{size[0]}x{size[1]}")
     if photo_review.get("verdict") != "PASS":

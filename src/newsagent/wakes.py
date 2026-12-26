@@ -7,6 +7,7 @@ HTTP-вызов до unix-времени и тогда будит тот же в
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import urllib.error
@@ -156,6 +157,8 @@ def _publish(qstash: str, webhook: str, hook_token: str, moment: datetime) -> No
     stamp = moment.astimezone(now_msk().tzinfo).strftime("%Y%m%dT%H%M")
     if profile_id() != "football":
         stamp = f"{profile_id()}-{stamp}"
+    # При переносе аккаунта старый URL не должен поглотить будильник для нового.
+    stamp += "-" + hashlib.sha256(webhook.encode()).hexdigest()[:16]
     body = json.dumps(
         {"source": "wake", "prepare_at": iso(moment), "profile": profile_id()},
         ensure_ascii=False,

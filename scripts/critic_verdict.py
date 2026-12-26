@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.checks import draft_fingerprint, review_fingerprint  # noqa: E402
+from newsagent.checks import board_review_ok, draft_fingerprint, review_fingerprint  # noqa: E402
 from newsagent.difficulties import report_difficulty  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, read_json, repo_root, write_json  # noqa: E402
 
@@ -66,6 +66,15 @@ def decide(run_dir: Path, args) -> int:
     if args.verdict in {"APPROVE_TEXT", "PASS"} and machine.get("status") != "PASS":
         print("ERROR нужен machine PASS")
         return 1
+    if args.verdict == "PASS" and read_json(run_dir / "design.json").get("board_review") == "critic":
+        try:
+            verdict["board"] = read_json(run_dir / "critic-board.json")
+            correct = board_review_ok(run_dir, verdict)
+        except (OSError, ValueError, TypeError, KeyError):
+            correct = False
+        if not correct:
+            print("REFUSE нужна точная расшифровка готовой инфографики в critic-board.json")
+            return 1
     if draft:
         verdict["phase"] = "draft"
         if args.verdict == "APPROVE_TEXT":

@@ -438,7 +438,7 @@ def test_bad_prompt_is_stopped_even_for_valid_draft(tmp_path, calls, monkeypatch
     assert "заголовка" in read_json(folder / "design.json")["flux_error"]
 
 
-@pytest.mark.parametrize("currency", ["€", "$"])
+@pytest.mark.parametrize("currency", ["€", "$", "offline"])
 def test_player_price_checked_after_one_generation(tmp_path, calls, monkeypatch, currency):
     folder = news(tmp_path)
     title = "Стоимость Христоса Мандаса достигла 20 млн евро"
@@ -454,13 +454,29 @@ def test_player_price_checked_after_one_generation(tmp_path, calls, monkeypatch,
 
     def verify(path):
         assert path.name == "designed.jpg"
+        if currency == "offline":
+            raise compose_photo.GeminiUnavailable("402")
         return {**data, "headline": title, "badge": "СТОИМОСТЬ", "footer": "GOL88.RU",
                 "facts": [*header, "Позиция | Вратарь", f"Стоимость на Transfermarkt | {currency}20 000 000"]}
 
     monkeypatch.setattr(compose_photo, "read_board", verify)
     draft(folder)
     assert not calls
-    if currency == "€":
+    if currency == "offline":
+        assert decide(folder, "APPROVE_TEXT") == 0
+        assert "critic-board.json" in (folder / "critic-brief.md").read_text()
+        assert (folder / "designed.jpg").exists() and decide(folder, "PASS") == 1
+        actual = {**data, "headline": title, "badge": "СТОИМОСТЬ", "footer": "GOL88.RU",
+                  "facts": header + ["Стоимость на Transfermarkt | €20 000 000", "Позиция | Вратарь"]}
+        write_json(folder / "critic-board.json", {**actual, "numbers": ["25", "30"]})
+        assert decide(folder, "PASS") == 1 and publish.publish(folder) == 1
+        write_json(folder / "critic-board.json", actual)
+        assert decide(folder, "PASS") == 0 and publish.publish(folder) == 0
+        verdict = read_json(folder / "critic.json")
+        verdict.pop("board")
+        write_json(folder / "critic.json", verdict)
+        assert not critic_approved(folder)
+    elif currency == "€":
         assert decide(folder, "APPROVE_TEXT") == 0
         assert read_json(folder / "design.json")["profile_reordered"]
         assert "поменялись местами" in (folder / "critic-brief.md").read_text()
@@ -472,3 +488,17 @@ def test_player_price_checked_after_one_generation(tmp_path, calls, monkeypatch,
         record_replacement(folder)
         assert "design:" in cover_report([folder])[0]["replaced"][0]["reason"]
     assert len(calls) == 1
+
+
+def test_competing_vm_cannot_publish_original_or_replace(tmp_path, calls, monkeypatch):
+    folder = news(tmp_path)
+    draft(folder)
+
+    def busy(*args, **kwargs):
+        raise compose_photo.ClaimBlocked("slot_busy")
+
+    monkeypatch.setattr(compose_photo, "render_card", busy)
+    assert decide(folder, "APPROVE_TEXT") == 2
+    assert read_json(folder / "cover-stop.json") == {"status": "slot_busy"}
+    assert not calls and not (folder / "designed.jpg").exists()
+    assert publish.publish(folder) == 1

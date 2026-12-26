@@ -57,7 +57,11 @@ def test_each_future_minute_is_published_once(monkeypatch):
     assert len(posts) == 1
     request = posts[0]
     assert request.get_header("Upstash-not-before") == str(int(moment.timestamp()))
-    assert request.get_header("Upstash-deduplication-id") == moment.strftime("news-wake-%Y%m%dT%H%M")
+    dedup = request.get_header("Upstash-deduplication-id")
+    assert dedup.startswith(moment.strftime("news-wake-%Y%m%dT%H%M-"))
+    monkeypatch.setenv("CURSOR_AUTOMATION_WEBHOOK_URL", "https://example.test/new-account")
+    arm_wakes([moment])
+    assert seen[-1].get_header("Upstash-deduplication-id") != dedup
     assert request.get_header("Upstash-retries") == "0"
     assert request.full_url == "https://qstash.upstash.io/v2/publish/https://example.test/hook"
     assert b"hook-secret" not in request.data
