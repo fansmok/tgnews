@@ -31,7 +31,7 @@ def test_only_one_fresh_machine_can_pay(copies):
         def start(root):
             barrier.wait(timeout=5)
             try:
-                claims.reserve(root, "football", str(n), (f"story-{n}",))
+                claims.reserve(root, "football", str(n), (f"story-{n}-{root.name}",))
             except claims.ClaimBlocked as exc:
                 return str(exc)
             return "won"
@@ -46,6 +46,8 @@ def test_only_one_fresh_machine_can_pay(copies):
 def test_other_slots_accounts_and_aliases(copies):
     _, (a, b) = copies
     claims.reserve(a, "football", "1425", ("first", "same-copy"))
+    with pytest.raises(claims.ClaimBlocked, match="already_reserved"):
+        claims.reserve(a, "football", "1425", ("first", "same-copy"))
     with pytest.raises(claims.ClaimBlocked, match="slot_busy"):
         claims.reserve(b, "football", "1425", ("second",))
     with pytest.raises(claims.ClaimBlocked, match="duplicate"):
@@ -93,7 +95,7 @@ def test_two_clones_only_one_create_task(copies, monkeypatch):
             flux._approved.reset(token)
 
     with ThreadPoolExecutor(2) as pool:
-        assert sorted(pool.map(render, roots)) == ["paid", "slot_busy"]
+        assert sorted(pool.map(render, roots)) == ["already_reserved", "paid"]
     assert len(attempts) == len(uploads) == 1
 
 
@@ -128,6 +130,6 @@ def test_lost_push_acknowledgement_uses_existing_commit(copies, monkeypatch):
 
     monkeypatch.setattr(claims, "_git", git_with_lost_reply)
     claims.reserve(a, "football", "1425", ("story",))
-    with pytest.raises(claims.ClaimBlocked, match="slot_busy"):
+    with pytest.raises(claims.ClaimBlocked, match="already_reserved"):
         claims.reserve(b, "football", "1425", ("story",))
     assert git(remote, "rev-list", "--count", claims.REF) == "1"

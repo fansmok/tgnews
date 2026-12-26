@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import os
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -25,7 +26,7 @@ from newsagent.flux import (  # noqa: E402
 )
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.kie_claims import ClaimBlocked  # noqa: E402
-from newsagent.kie_jobs import SlotSpent, adopt_story_receipt, is_replacement  # noqa: E402
+from newsagent.kie_jobs import SlotSpent, adopt_slot_receipt, adopt_story_receipt, is_replacement  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
 from newsagent.vision import ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
@@ -38,6 +39,18 @@ def _error(exc: Exception) -> str:
 
 def _hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _recover_kie_receipt(run_dir: Path, source_hash: str, *, wait: bool = False) -> bool:
+    if adopt_story_receipt(run_dir, source_hash) or adopt_slot_receipt(run_dir, source_hash):
+        return True
+    if not wait:
+        return False
+    for _ in range(23):
+        time.sleep(5)
+        if adopt_story_receipt(run_dir, source_hash) or adopt_slot_receipt(run_dir, source_hash):
+            return True
+    return False
 
 
 def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
@@ -216,12 +229,17 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         if not out.is_file():
             return fail("генератор вернул результат без файла")
     except ClaimBlocked as exc:
-        if str(exc) == "duplicate" and adopt_story_receipt(run_dir, source_hash):
+        reason = str(exc)
+        if reason == "duplicate":
+            recovered = _recover_kie_receipt(run_dir, source_hash)
+        elif reason in {"slot_busy", "already_reserved"}:
+            recovered = _recover_kie_receipt(run_dir, source_hash, wait=(reason == "slot_busy"))
+        else:
+            recovered = False
+        if recovered:
             try:
                 flux = render_kie()
-                if out.is_file():
-                    pass
-                else:
+                if not out.is_file():
                     return fail("генератор вернул результат без файла")
             except ClaimBlocked:
                 return fail("новость уже зарезервирована для другой минуты")
@@ -231,11 +249,13 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                 if isinstance(retry_exc, (FluxUnavailable, httpx.HTTPError)) or non_retryable_error(str(retry_exc)):
                     return original_photo(_error(retry_exc))
                 return fail(_error(retry_exc))
-        elif str(exc) == "duplicate":
+        elif reason == "duplicate":
             return fail("новость уже зарезервирована для другой минуты")
-        write_json(run_dir / "cover-stop.json", {"status": str(exc)})
-        print(f"NO_COVER {exc}")
-        return 2
+        else:
+            stop_status = "slot_busy" if reason == "already_reserved" else reason
+            write_json(run_dir / "cover-stop.json", {"status": stop_status})
+            print(f"NO_COVER {stop_status}")
+            return 2
     except SlotSpent:
         return original_photo("единственная попытка этой минуты уже использована", spent=True)
     except Exception as exc:

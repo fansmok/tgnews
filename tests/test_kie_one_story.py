@@ -167,6 +167,26 @@ def test_same_news_in_different_profiles_not_blocked(tmp_path, transport):
     assert len(posts) == 2
 
 
+def test_adopt_slot_receipt_restores_task_without_new_create(tmp_path, transport):
+    import hashlib
+
+    from newsagent.kie_jobs import adopt_slot_receipt
+
+    posts, _ = transport
+    runs = tmp_path / "memory/runs"
+    folder = runs / "2030"
+    write_json(folder / "slot-plan.json", {"publish_at": "2026-12-26T20:30:00+03:00"})
+    job = _render(folder)
+    (folder / "kie-job.json").unlink()
+    sh = hashlib.sha256(b"source").hexdigest()
+    assert adopt_slot_receipt(folder, sh)
+    assert read_json(folder / "kie-job.json")["task_id"] == job["task_id"]
+    dest = folder / "designed.jpg"
+    dest.unlink()
+    _render(folder)
+    assert len(posts) == 1 and dest.is_file()
+
+
 def test_adopt_story_receipt_from_sibling_slot(tmp_path, transport):
     import hashlib
 

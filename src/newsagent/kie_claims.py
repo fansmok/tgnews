@@ -77,6 +77,8 @@ def reserve(root: Path, profile: str, minute: str, keys: tuple[str, ...]) -> Non
         for _ in range(4):
             claims = _claims(root, parent) if parent else []
             if slot in claims:
+                if stories and all(key in claims for key in stories):
+                    raise ClaimBlocked("already_reserved")
                 raise ClaimBlocked("slot_busy")
             if any(key in claims for key in stories):
                 raise ClaimBlocked("duplicate")

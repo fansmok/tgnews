@@ -174,6 +174,42 @@ def _mirror_receipt(run: Path, keys: tuple[str, ...], job: dict, *, donor: Path 
         temporary.replace(dest)
 
 
+def adopt_slot_receipt(run: Path, source_hash: str) -> bool:
+    """Оплаченная минута в git, а квитанция ещё в слоте или у соседа с той же отложкой."""
+    story_path = run / "story.json"
+    if not story_path.is_file():
+        return False
+    keys = story_keys(read_json(story_path), source_hash)
+    slot = slot_receipt(run)
+    candidates: list[tuple[Path, Path | None]] = []
+    if slot and slot.is_file():
+        candidates.append((slot, run))
+    publish_at = _artifact(run, "slot-plan").get("publish_at")
+    if publish_at and run.parent.name == "runs":
+        for plan_path in run.parent.glob("*/slot-plan.json"):
+            sibling = plan_path.parent
+            if sibling == run:
+                continue
+            try:
+                if read_json(plan_path).get("publish_at") != publish_at:
+                    continue
+            except (OSError, ValueError):
+                continue
+            other_slot = slot_receipt(sibling)
+            if other_slot and other_slot.is_file():
+                candidates.append((other_slot, sibling))
+    for path, donor in candidates:
+        try:
+            job = _read(path)
+        except FluxUnavailable:
+            continue
+        if not job.get("task_id") or job.get("story_key") not in keys:
+            continue
+        _mirror_receipt(run, keys, job, donor=donor if donor != run else None)
+        return True
+    return False
+
+
 def adopt_story_receipt(run: Path, source_hash: str) -> bool:
     """Общая бронь сюжета в git есть, локальная квитанция могла остаться в другом слоте."""
     story_path = run / "story.json"
