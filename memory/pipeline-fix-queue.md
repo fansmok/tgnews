@@ -2113,3 +2113,30 @@ category: other
 ### Fixer resolution
 - fixed
 - `prepare_fallback` кладёт заготовки JSON и путь run_dir в бриф; после второго сбоя Cursor `recover_cursor_fallback` собирает copy из story.json и голос по правилам канала.
+
+## INC-20261226-1635-fn-design-other-97586d3bf7
+status: open
+run_date: 2026-12-26
+role: fn-design
+run_id: R-20261226-1800-ad_
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED новость уже зарезервирована для другой минуты
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- При `ClaimBlocked(duplicate)` подтягиваем оплаченную квитанцию сюжета из журнала или соседнего слота (`adopt_story_receipt`) и повторяем render без второй брони в git.
