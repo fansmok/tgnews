@@ -2140,3 +2140,30 @@ category: other
 ### Fixer resolution
 - fixed
 - При `ClaimBlocked(duplicate)` подтягиваем оплаченную квитанцию сюжета из журнала или соседнего слота (`adopt_story_receipt`) и повторяем render без второй брони в git.
+
+## INC-20261226-1853-fn-critic-other-a401131394
+status: fixed
+run_date: 2026-12-26
+role: fn-critic
+run_id: R-20261226-2030-ad_
+severity: low
+category: other
+
+### What went wrong
+- NO_COVER slot_busy: минута 20:30 занята в журнале Kie, обложка не собрана
+
+### How the agent recovered this run
+- no
+
+### Durable fix needed before next run
+- директору release/ожидание
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Своя бронь минуты+сюжета в git отдаёт `already_reserved`; при `slot_busy` compose ждёт квитанцию слота (`adopt_slot_receipt`) и повторяет render без второй оплаты. Чужая минута по-прежнему NO_COVER.
