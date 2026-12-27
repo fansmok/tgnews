@@ -28,6 +28,9 @@ def clean_post(text: str) -> str:
         line = raw.strip()
         if not line:
             continue
+        # strip_emoji удаляет медали, но оставляет комбинируемый знак клавиши без VS16.
+        if line[0] in "🥇🥈🥉":
+            line = f"{'🥇🥈🥉'.index(line[0]) + 1}) " + line[1:]
         plain = strip_emoji(line)
         if not plain or TAIL_LINE.match(plain) or TAIL_LINE.match(line) or is_channel_plug(plain):
             continue

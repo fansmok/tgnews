@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from newsagent.channel import topic
+from newsagent.editing import ranked_rows
 from newsagent.gemini import GeminiUnavailable, generate_json, image_part
 
 INFO_CUES = re.compile(
@@ -24,7 +25,8 @@ STRUCTURAL_CUES = re.compile(
     r"теплов\w* карт|карт\w* (?:удар|передач)|\bграфик\w*\b|диаграмм|хронологи|по группам|"
     r"корзин\w* жереб|заявк\w* на (?:матч|турнир|чемпионат|евро|чм)|сетк[еу]|"
     r"таблиц|рейтинг|топ-?\s?\d|претендент|номинант|шорт-?лист|символическ|"
-    r"сетк[аи]|жеребь[её]вк|инфографик|список|календар|расстановк|стартов\w* состав|расписани",
+    r"сетк[аи]|жеребь[её]вк|инфографик|список|календар|расстановк|стартов\w* состав|расписани|"
+    r"посещаемост|самые посещаемые|гонка бомбардиров|в цифрах|по (?:голам|очкам|ассистам)",
     re.IGNORECASE,
 )
 SUBTYPE_LABEL = {
@@ -121,7 +123,7 @@ def heuristic(story: dict, path: Path) -> dict:
     structural = bool(STRUCTURAL_CUES.search(text))
     # Любая доска с несколькими строками: таблица, рейтинг, список сумм, гонка бомбардиров.
     # Один рекорд на портрете сюда не входит.
-    market_board = bool(BOARD_CAPTION.search(text))
+    market_board = bool(BOARD_CAPTION.search(text) or ranked_rows(text))
     flat = ratio >= 0.35
     # Брендированные фото-карточки СМИ тоже «плоские», поэтому одного цвета мало: нужна подпись-подсказка.
     # «Рекорд» и «стоимость» не делают портрет таблицей.
@@ -155,7 +157,7 @@ def _prompt(story: dict) -> str:
 
 Определи:
 - kind: photo — обычное фото людей/матча; infographic — таблица, статистика, рейтинг, список, турнирная сетка, претенденты, составы, графика с цифрами, карточка Transfermarkt со списком рыночных стоимостей; poster — афиша/постер с крупным текстом; screenshot — скриншот текста/соцсети.
-- news_in_image: true, если суть новости передаёт сама картинка (без неё новость не понять: таблица, топ, претенденты, цифры, список новых рыночных стоимостей нескольких игроков). Для фото одного игрока с подписью — false. Список оценок с несколькими суммами — всегда true, даже если на карточке есть портреты.
+- news_in_image: true для таблицы, нескольких результатов, списка, сетки или сравнения на самом изображении, даже если все эти данные повторены в тексте или рядом крупное фото. Для обычного снимка без данных — false. Не переноси цифры из подписи в распознавание.
 - subtype: standings — турнирная таблица; stats — статистика игрока/команды; ranking — топ/рейтинг; nominees — претенденты/номинанты; lineup — состав; fixtures — календарь; results — результаты; draw — жеребьёвка; comparison — сравнение; market — цены и их изменения; bracket — дерево плей-офф; groups — группы или корзины; squad — заявка без тактики; timeline — события по минутам; chart — график; map — тепловая карта или удары; list — список без мест; quote — одна цитата; other.
 Портрет с одной подписью, единичным счётом или цитатой не превращай в таблицу. У списка имён без цифр и у диаграммы с подписями news_in_image=true. Обозначения колонок и иностранные имена в facts передай в принятой русской форме. Если таблица обрезана, всё равно определи её тип и отметь data_complete=false.
 - language: язык надписей на картинке (ru, en, es, it, de, fr, pt...) или none.
@@ -201,6 +203,8 @@ def is_infographic(analysis: dict) -> bool:
     news = analysis.get("news_in_image")
     if subtype == "quote":
         return False
+    if analysis.get("board_origin") == "caption" and analysis.get("board_from_source"):
+        return True
     if news is True and kind == "infographic" and (analysis.get("facts") or analysis.get("data_complete") is False):
         return True
     # Доска с цифрами остаётся доской, даже если на ней портреты и модель назвала кадр фото.

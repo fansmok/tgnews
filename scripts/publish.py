@@ -241,15 +241,6 @@ def slot_already_done(conn, publish_at) -> tuple[str, str] | None:
     return row["status"], str(row["message_id"])
 
 
-def slot_preparing_for_run(conn, publish_at, run_id: str) -> bool:
-    key = publish_at.astimezone(MSK).replace(second=0, microsecond=0).isoformat(timespec="seconds")
-    row = conn.execute(
-        "SELECT run_id, status FROM slots WHERE publish_at = ?",
-        (key,),
-    ).fetchone()
-    return bool(row and row["run_id"] == run_id and row["status"] == "preparing")
-
-
 def main() -> int:
     load_dotenv()
     if len(sys.argv) != 3 or sys.argv[1] != "--run-dir":
@@ -299,31 +290,6 @@ def latest_ads(run_dir: Path) -> list:
     return ads.get("items") or [parse_iso(item) for item in ads.get("slots") or []]
 
 
-def cover_resume_same_post(
-    conn,
-    run_dir: Path,
-    caption: str,
-    publish_at: datetime,
-    posts: list[dict],
-) -> bool:
-    """Минута уже с нашей отложкой — можно догнать обложку до PASS."""
-    context = read_json(run_dir / "context.json")
-    sitting = minute_owner(posts, publish_at)
-    if sitting is not None and slot_preparing_for_run(conn, publish_at, context.get("run_id", "")):
-        return same_post(caption, sitting.get("text") or "")
-    done = slot_already_done(conn, publish_at)
-    if not done or done[0] not in {"scheduled", "queued"}:
-        return False
-    message_id = done[1]
-    for post in posts:
-        if str(post.get("id")) != message_id or not post.get("scheduled"):
-            continue
-        return schedule_matches(message_timestamp(post), publish_at) and same_post(
-            caption, post.get("text") or ""
-        )
-    return False
-
-
 def cover_blocker(run_dir: Path, caption: str) -> str:
     """Повторяем изменчивые условия отправки непосредственно перед расходом Kie."""
     plan = read_json(run_dir / "slot-plan.json")
@@ -353,7 +319,8 @@ def cover_blocker(run_dir: Path, caption: str) -> str:
     except Exception:
         return "channel_unavailable"
     taken = slot_already_done(conn, at) or minute_owner(posts, at) is not None
-    if taken and not cover_resume_same_post(conn, run_dir, caption, at, posts):
+    # publish не меняет фото уже отправленного или отложенного поста.
+    if taken:
         return "slot_busy"
     clash = channel_clash(posts, caption, at, live=mode != "schedule")
     if clash:

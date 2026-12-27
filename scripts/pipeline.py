@@ -493,6 +493,9 @@ def write_critic_brief(run_dir: Path) -> Path:
     if draft:
         lines.append(f"ЧЕРНОВИК. Исходник `{image}`. Проверь новость и фото до оплаты. "
                      "Если всё верно, APPROVE_TEXT, затем проверь готовую обложку по новому брифу.")
+        lines.append("Сравни с исходником. Понятны действие, причина реакции, величина и период? "
+                     "Верни потерянный смысл и естественные слова. Для рекорда проверь основание и масштаб. "
+                     "В рейтинге сверь каждое место, участников и числа. Исправимое — REWORK fn-copy до оплаты.")
     else:
         lines.append(f"ФИНАЛ. Картинка `{image}`. Подпись канала {footer()}.")
     if channel_config().get("crests", True):
@@ -508,7 +511,7 @@ def write_critic_brief(run_dir: Path) -> Path:
         elif design.get("fallback_reason") == "dry_run":
             lines.append("Пробный выпуск без Kie. Проверь оригинал без обработки.")
         else:
-            lines.append("Kie недоступна. В посте исходное фото без обработки.")
+            lines.append(f"Kie недоступна ({design.get('fallback_reason') or 'unavailable'}). В посте исходное фото без обработки.")
     elif design.get("source_file"):
         if design.get("board_review") == "critic":
             reason = "OCR по-разному разделил строки." if design.get("board_reason") == "line_breaks" else "Vision недоступен."
@@ -525,11 +528,17 @@ def write_critic_brief(run_dir: Path) -> Path:
             if design.get("detail"):
                 lines.append("Выноска дословно — " + design["detail"])
             lines.append("Сверь каждую букву и цифру на изображении. Все заданные надписи по одному разу, без добавлений. "
-                         "Проверь рамку, статус события, лицо и читаемость в превью. Брак — «ошибка на обложке».")
+                         "Проверь статус события и читаемость в превью. Брак — «ошибка на обложке».")
+            if design.get("template") != "infographic":
+                lines.append("Проверь рамку, лицо и жесты.")
         elif design.get("layout_version"):
             lines.append("Сверь статус события, одну рубрику и подпись. Проверь края рамки, лица, жесты и последнюю строку.")
     if story.get("visual") == "infographic" or design.get("template") == "infographic":
-        lines.append(f"Инфографика {kind.get('subtype') or ''}. Сверь все строки.")
+        lines.append(f"Инфографика {kind.get('subtype') or ''}. Свободная композиция, рамка не требуется. Сверь все строки.")
+        if kind.get("board_origin") == "caption":
+            lines.append("Данные взяты из подписи источника, фото служит фоном. Сверь места, пары, даты и значения с подписью.")
+        elif kind.get("board_origin") == "cursor":
+            lines.append("Расшифровка fn-copy. Самостоятельно сверь с картинкой все строки, порядок и тип события до оплаты.")
     row_numbers = re.findall(r"\d+", " ".join(map(str, facts)))
     if numbers and row_numbers != re.findall(r"\d+", " ".join(map(str, numbers))):
         lines.append("Цифры источника: " + ", ".join(map(str, numbers)))
@@ -628,6 +637,11 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         if stale:
             write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {"stale": {"status": "FAIL", "detail": stale}}})
             return {"stage": "produce", "status": "rejected", "reason": stale, "machine": "FAIL"}, 2
+    kind_path = run_dir / "photo-kind.json"
+    if not design["problems"] and kind_path.is_file() and read_json(kind_path).get("needs_source_board"):
+        missing = prepare_fallback(run_dir)
+        if missing:
+            return {"stage": "produce", "status": "needs_llm_copy", "missing": missing}, 3
     copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
     if not design["problems"] and not copy["problems"]:
         rejected = _before_design(run_dir, posts)
@@ -988,7 +1002,7 @@ def _read_plan() -> dict:
 def _auto_rework(run_dir_rel: str, payload: dict, code: int) -> tuple[dict, int]:
     """Машинный FAIL до критика чинится скриптом: текст — Gemini по списку проваленных проверок, брак карточки — заменой сюжета."""
     previous = None
-    repairable = {"title", "paragraphs", "subject", "figures", "source_numbers", "people", "ads_in_text",
+    repairable = {"title", "paragraphs", "wording", "subject", "figures", "source_numbers", "people", "ads_in_text",
                   "plagiarism", "comment", "repeat", "quote", "length", "bold_spans"}
     for attempt in range(MAX_AUTO_REWORK):
         failed = set(payload.get("failed_checks") or {})
@@ -1353,7 +1367,7 @@ def stage_release(args) -> int:
             status = read_json(run_dir / "cover-stop.json")["status"]
             row = {"publish_at": plan.get("publish_at"), "status": status}
             posts.append(row)
-            if status not in {"slot_busy", "abort_ad_changed", "already_processed"}:
+            if status not in {"slot_busy", "already_reserved", "abort_ad_changed", "already_processed"}:
                 unfilled.append(row)
             continue
         if (run_dir / "copy-brief.md").exists():

@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import os
 import sys
-import time
 from pathlib import Path
 
 import httpx
@@ -16,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.art import card_facts, cover_plan, matches_cover, prompt_profile, reference_style  # noqa: E402
-from newsagent.card_layout import copy_key, plan_layout  # noqa: E402
+from newsagent.card_layout import copy_key  # noqa: E402
 from newsagent.branding import badge_label, infographic_side, pick_template  # noqa: E402
 from newsagent.checks import draft_fingerprint, placeholder_title  # noqa: E402
 from newsagent.channel import resolve_reference  # noqa: E402
@@ -26,12 +25,14 @@ from newsagent.flux import (  # noqa: E402
 )
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.kie_claims import ClaimBlocked  # noqa: E402
-from newsagent.kie_jobs import SlotSpent, adopt_slot_receipt, adopt_story_receipt, is_replacement  # noqa: E402
+from newsagent.kie_jobs import SlotSpent, adopt_slot_receipt, adopt_story_receipt, is_replacement, replacement_allowed  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
 from newsagent.vision import ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
 
 def _error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP_{exc.response.status_code}"
     if isinstance(exc, httpx.HTTPError):
         return type(exc).__name__
     return (str(exc) or type(exc).__name__)[:300]
@@ -41,16 +42,27 @@ def _hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _recover_kie_receipt(run_dir: Path, source_hash: str, *, wait: bool = False) -> bool:
-    if adopt_story_receipt(run_dir, source_hash) or adopt_slot_receipt(run_dir, source_hash):
-        return True
-    if not wait:
-        return False
-    for _ in range(23):
-        time.sleep(5)
-        if adopt_story_receipt(run_dir, source_hash) or adopt_slot_receipt(run_dir, source_hash):
-            return True
-    return False
+def _fallback_reason(run_dir: Path, reason: str) -> str:
+    """В сводку передаём только код причины, без ответа провайдера и адресов."""
+    message = reason.casefold()
+    if "kie_api_key is empty" in message:
+        return "missing_key"
+    if "channel style reference" in message:
+        return "missing_reference"
+    if any(term in message for term in ("credit", "balance", "billing", "payment", "top up", "http_402")):
+        return "credits"
+    if any(term in message for term in ("access denied", "forbidden", "api key", "invalid api", "http_401", "http_403")):
+        return "access"
+    path = run_dir / "kie-job.json"
+    if path.is_file():
+        status = read_json(path).get("status")
+        if status == "creating":
+            return "create_unconfirmed"
+        if status == "pending":
+            return "result_unconfirmed"
+        if status == "fail":
+            return "generation_failed"
+    return "upload_failed" if "upload" in message else "unavailable"
 
 
 def compose(run_dir: Path, *, refresh_only: bool = False) -> int:
@@ -98,7 +110,9 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             print(f"reused {previous.get('engine')} template={previous.get('template')}")
             return 0
         if previous.get("status") == "fail":
-            design_path.unlink(missing_ok=True)
+            # Финальный брак не снимается повторным запуском compose или --force.
+            print(f"DESIGN_FAILED {previous.get('flux_error') or 'already failed'}")
+            return 1
 
     if refresh_only:
         print("DESIGN_FAILED no existing cover")
@@ -134,21 +148,32 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         print(f"DESIGN_FAILED {reason}")
         return 1
 
+    def stop_cover(status: str) -> int:
+        write_json(run_dir / "cover-stop.json", {"status": status})
+        print(f"NO_COVER {status}")
+        return 2
+
     def original_photo(reason: str, *, spent: bool = False) -> int:
         # Оригинал не имеет макета Kie. Никогда не переносить на него координаты чужой карточки.
         meta.pop("slots", None)
         if spent:
+            if not replacement_allowed(run_dir):
+                return stop_cover("slot_busy")
             meta["fallback_reason"] = "slot_budget"
+        elif not meta.get("fallback_reason"):
+            meta["fallback_reason"] = _fallback_reason(run_dir, reason)
         out.write_bytes(src.read_bytes())
         write_json(design_path, {
             **meta, "engine": "photo", "fallback": "source", "status": "ok",
             "file": out.name, "width": width, "height": height, "flux_error": reason,
         })
-        print(f"SOURCE_PHOTO {width}x{height}")
+        print(f"SOURCE_PHOTO {width}x{height} reason={meta['fallback_reason']}")
         return 0
 
     if kind.get("source_hash", source_hash) != source_hash:
         return fail("распознавание относится к другому изображению")
+    if kind.get("needs_source_board"):
+        return fail("нет проверенных строк исходной инфографики")
     context_path = run_dir / "context.json"
     opened_live = read_json(context_path).get("publish_allow") if context_path.is_file() else None
     if opened_live is not None and opened_live is not publication_allowed():
@@ -192,15 +217,11 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         meta["unavailable_reference"] = preferred
     try:
         plan = cover_plan(story, copy, kind)
-        # Проверяем обязательные поля макета до оплаты. Сам кадр верстает модель.
+        # У full_ai нет фиксированных координат. Важны надписи и полные строки.
         layout = {"reference_style": style}
         if board:
-            layout = plan_layout("infographic", meta["badge"], plan["headline"], card_facts(story, copy))
-            slots = layout.get("slots")
-            if not isinstance(slots, dict) or not {"board", "badge", "headline", "footer"} <= slots.keys():
-                return fail("неполный макет инфографики")
-            meta["slots"] = slots
-            layout["reference_style"] = style
+            if not all(plan.get(field) for field in ("headline", "badge", "footer", "rows_hash")):
+                return fail("неполное задание инфографики")
             prompt = infographic_prompt(kind, plan["headline"], model=spec, layout=layout)
         else:
             prompt = build_prompt(story, copy, template, card_facts(story, copy), model=spec,
@@ -229,12 +250,11 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             return fail("генератор вернул результат без файла")
     except ClaimBlocked as exc:
         reason = str(exc)
-        if reason == "duplicate":
-            recovered = _recover_kie_receipt(run_dir, source_hash)
-        elif reason in {"slot_busy", "already_reserved"}:
-            recovered = _recover_kie_receipt(run_dir, source_hash, wait=True)
-        else:
-            recovered = False
+        # Бронь другой VM не даёт права опубликовать сырой кадр поверх её работы.
+        # Проверяем доступные квитанции под блокировкой, не ждём локальный файл на чужой машине.
+        recovered = reason in {"already_reserved", "duplicate"} and (
+            adopt_story_receipt(run_dir, source_hash) or adopt_slot_receipt(run_dir, source_hash)
+        )
         if recovered:
             try:
                 flux = render_kie()
@@ -250,13 +270,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                 return fail(_error(retry_exc))
         elif reason == "duplicate":
             return fail("новость уже зарезервирована для другой минуты")
-        elif reason == "already_reserved" and (run_dir / "text-approval.json").is_file():
-            return original_photo("бронь Kie без локальной квитанции", spent=True)
         else:
-            stop_status = "slot_busy" if reason == "already_reserved" else reason
-            write_json(run_dir / "cover-stop.json", {"status": stop_status})
-            print(f"NO_COVER {stop_status}")
-            return 2
+            return stop_cover(reason)
     except SlotSpent:
         return original_photo("единственная попытка этой минуты уже использована", spent=True)
     except Exception as exc:

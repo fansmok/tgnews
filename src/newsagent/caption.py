@@ -4,7 +4,7 @@ import html
 import re
 from dataclasses import dataclass
 
-from newsagent.copytext import is_channel_plug
+from newsagent.copytext import RANK_MARK, is_channel_plug
 from newsagent.channel import voice as voice_config
 from newsagent.reactions import split_comment
 
@@ -138,17 +138,20 @@ def _quote_text(text: str) -> str:
 
 
 def render_post(post: dict) -> dict:
-    title = (post.get("title") or "").strip()
+    def lines(text: str) -> str:
+        return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+    title = " ".join((post.get("title") or "").split())
     paragraphs = []
     for part in post.get("paragraphs") or []:
-        cleaned = strip_ads(str(part)).strip()
+        cleaned = lines(strip_ads(str(part)))
         if cleaned:
             paragraphs.append(cleaned)
     spans = [span for span in post.get("bold_spans") or [] if span]
     title_emoji = post.get("title_emoji") or None
     paragraph_emoji = post.get("paragraph_emoji") or []
     quote = post.get("quote") or None
-    comment = (post.get("comment") or "").strip()
+    comment = lines(post.get("comment") or "")
 
     html_parts: list[str] = []
     plain_parts: list[str] = []
@@ -182,19 +185,27 @@ def render_post(post: dict) -> dict:
         add(fallback, [{"type": "custom_emoji", "custom_emoji_id": emoji_id}])
         add(" ")
 
+    def separate() -> None:
+        add("\n\n")
+        html_parts.append("\n\n")
+
     if isinstance(title_emoji, list):
+        seen = set()
         for single in title_emoji:
+            # Два разных герба могут иметь одинаковый запасной символ.
+            key = (single.get("custom_emoji_id") or "", single.get("fallback") or "⚽")
+            if key in seen:
+                continue
+            seen.add(key)
             add_emoji(single)
     else:
         add_emoji(title_emoji)
     html_parts.append(f"<b>{html.escape(title)}</b>")
     add(title, [{"type": "bold"}])
-    add("\n\n")
-    html_parts.append("\n\n")
-
     for index, paragraph in enumerate(paragraphs):
+        separate()
         emoji = paragraph_emoji[index] if index < len(paragraph_emoji) else None
-        if emoji:
+        if emoji and not RANK_MARK.match(paragraph):
             add_emoji(emoji)
         html_parts.append(_bold_fragments(paragraph, spans))
         cursor = 0
@@ -203,23 +214,19 @@ def render_post(post: dict) -> dict:
             add(paragraph[start:end], [{"type": "bold"}])
             cursor = end
         add(paragraph[cursor:])
-        if index != len(paragraphs) - 1:
-            add("\n\n")
-            html_parts.append("\n\n")
 
-    if quote and quote.get("text"):
-        body = _quote_text(quote["text"])
+    if quote and (quote.get("text") or "").strip():
+        body = _quote_text(lines(quote["text"]))
         author = (quote.get("author") or "").strip()
         block = body if not author else f"{body}\n— {author}"
-        add("\n\n")
-        html_parts.append("\n\n<blockquote>")
+        separate()
+        html_parts.append("<blockquote>")
         html_parts.append(html.escape(block))
         html_parts.append("</blockquote>")
         add(block, [{"type": "blockquote"}])
 
     if comment:
-        add("\n\n")
-        html_parts.append("\n\n")
+        separate()
         config = voice_config()
         if config.get("mode") == "author":
             prefix = config.get("label", "Мнение автора") + " — "
@@ -247,8 +254,7 @@ def render_post(post: dict) -> dict:
 
     credit = (post.get("image_credit") or "").strip()
     if credit:
-        add("\n\n")
-        html_parts.append("\n\n")
+        separate()
         html_parts.append(html.escape(credit))
         add(credit)
 

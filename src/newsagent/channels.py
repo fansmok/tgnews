@@ -48,6 +48,11 @@ def _post_text(node) -> str:
             continue
         for br in text_node.find_all("br"):
             br.replace_with("\n")
+        # В веб-ленте место иногда записано только в alt значка.
+        for image in text_node.select("img[alt]"):
+            rank = image["alt"].strip()
+            if re.fullmatch(r"[🥇🥈🥉]|\d\ufe0f?\u20e3", rank):
+                image.replace_with(rank)
         return text_node.get_text("", strip=False).strip()
     return ""
 

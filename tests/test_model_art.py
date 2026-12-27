@@ -195,7 +195,8 @@ def test_both_models_receive_all_structural_data_once(subtype):
     prompts = [art.infographic_prompt(data, header, model=m, layout=layout) for m in flux.MODELS[1:]]
     assert prompts[0] != prompts[1]
     for prompt in prompts:
-        assert "78%" in prompt and art.BOARD_LAYOUT[subtype] in prompt
+        assert "78%" not in prompt and art.BOARD_LAYOUT[subtype] in prompt
+        assert "Без внешней рамки" in prompt and "цельная рамка" not in prompt
         assert prompt.splitlines()[-len(rows):] == rows
         assert prompt.count(rows[-1]) == 1 and header in prompt and footer() in prompt
         assert "Плотная сетка" in prompt

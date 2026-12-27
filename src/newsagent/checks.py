@@ -24,6 +24,7 @@ from newsagent.copytext import (
     value_update_without_amount,
 )
 from newsagent.emoji_sync import ALLOWED_PACKS
+from newsagent.editing import ranking_issue, short_ranking, wording_issue
 from newsagent.reactions import has_foreign_emoji, mismatched_reaction
 from newsagent.lexicon import is_roundup, load_lexicon, scope_issue
 from newsagent.runtime import memory_dir, now_msk, parse_iso, profile_id, read_json, repo_root
@@ -223,6 +224,9 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
         return {"status": "FAIL", "checks": checks}
     story = read_json(run_dir / "story.json")
     copy = read_json(run_dir / "copy.json")
+    kind_path = run_dir / "photo-kind.json"
+    if kind_path.is_file() and read_json(kind_path).get("needs_source_board"):
+        _fail(checks, "source_board", "нет полной расшифровки исходной инфографики")
     emoji = read_json(run_dir / "emoji.json")
     voice = read_json(run_dir / "voice.json")
     photo = read_json(run_dir / "photo.json")
@@ -245,7 +249,12 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
         _fail(checks, "title", "вместо заголовка осталась заглушка")
     else:
         _ok(checks, "title")
-    if len(paragraphs) > 3 or any(len(part) > 320 for part in paragraphs):
+    telegram = story.get("source_kind") == "telegram"
+    source_post = story.get("post_text") or "\n".join(filter(None, (story.get("title"), story.get("summary"))))
+    rows = short_ranking(source_post) if telegram else []
+    if rows and (issue := ranking_issue(rows, paragraphs)):
+        _fail(checks, "paragraphs", issue)
+    elif len(paragraphs) > (len(rows) or 3) or any(len(part) > 320 for part in paragraphs):
         _fail(checks, "paragraphs", "too many or a paragraph is longer than 320")
     elif any(restates_title(title, part) for part in paragraphs):
         _fail(checks, "paragraphs", "paragraph repeats the title")
@@ -261,7 +270,6 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
     quote_body = (copy.get("quote") or {}).get("text") or ""
     quote_author = (copy.get("quote") or {}).get("author") or ""
     facts = (story.get("image_facts") or {}).get("facts") or []
-    telegram = story.get("source_kind") == "telegram"
     original = story.get("post_text") if telegram else copy.get("source_text")
     source_text = "\n".join(part for part in (story.get("title"), story.get("summary"), original, *facts) if part)
     rewritten = " ".join([title, *paragraphs, quote_body, quote_author])
@@ -270,6 +278,8 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
         if scope:
             _fail(checks, "scope", scope)
     if telegram:
+        if issue := wording_issue(source_text, " ".join([title, *paragraphs])):
+            _fail(checks, "wording", issue)
         extra = _figures(rewritten + "\n" + (voice.get("comment") or "")) - _figures(source_text)
         if extra:
             _fail(checks, "source_numbers", "в источнике нет чисел: " + ", ".join(sorted(extra)))

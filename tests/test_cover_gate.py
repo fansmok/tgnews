@@ -507,3 +507,96 @@ def test_competing_vm_cannot_publish_original_or_replace(tmp_path, calls, monkey
     assert cover_report([folder])[0]["stopped_before_render"] == "slot_busy"
     assert not calls and not (folder / "designed.jpg").exists()
     assert publish.publish(folder) == 1
+
+
+def test_matching_reservation_in_another_vm_never_authorizes_original(tmp_path, calls, monkeypatch):
+    folder = news(tmp_path)
+    draft(folder)
+
+    def busy(*args, **kwargs):
+        raise compose_photo.ClaimBlocked("already_reserved")
+
+    monkeypatch.setattr(compose_photo, "render_card", busy)
+    assert decide(folder, "APPROVE_TEXT") == 2
+    assert cover_report([folder])[0]["stopped_before_render"] == "already_reserved"
+    assert not calls and not (folder / "designed.jpg").exists()
+    assert publish.publish(folder) == 1
+
+
+def test_different_worker_is_not_a_replacement_before_critic_rejects(tmp_path, calls):
+    first = news(tmp_path)
+    draft(first)
+    assert decide(first, "APPROVE_TEXT") == 0
+    second = news(tmp_path, 2, reason="ad_other")
+    draft(second)
+    assert decide(second, "APPROVE_TEXT") == 2
+    assert read_json(second / "cover-stop.json")["status"] == "slot_busy"
+    assert not (second / "designed.jpg").exists()
+    assert len(calls) == 1 and decide(first, "PASS") == 0
+
+
+@pytest.mark.parametrize("error,expected", [
+    ("KIE_API_KEY is empty", "missing_key"), ("Credits insufficient", "credits"),
+    ("Invalid API key", "access"), ("upload returned no url", "upload_failed"),
+])
+def test_reason_for_raw_photo_reaches_release_without_provider_message(tmp_path, calls, monkeypatch, error, expected):
+    folder = news(tmp_path)
+    draft(folder)
+
+    def unavailable(*args, **kwargs):
+        raise flux.FluxUnavailable(error + " private-provider-details")
+
+    monkeypatch.setattr(compose_photo, "render_card", unavailable)
+    assert decide(folder, "APPROVE_TEXT") == 0 and not calls
+    report, = cover_report([folder])
+    assert report["original"] == expected and report["original_for"] == TITLE
+    assert "private-provider-details" not in str(report)
+    assert not critic_approved(folder)
+
+
+def test_invalid_wording_and_missing_context_block_kie_before_approval(tmp_path, calls):
+    folder = news(tmp_path)
+    story = read_json(folder / "story.json")
+    for source, misleading in [
+        ("Клуб забил 38 голов за первые 16 туров", "Клуб обновил рубеж результативности за 16 туров"),
+        ("Клуб забил 38 голов за первые 16 туров", "Клуб установил рекорд лиги — 38 голов"),
+        ("Разница в росте двух игроков — 40 сантиметров", "Между двумя игроками 40 см"),
+    ]:
+        write_json(folder / "story.json", {**story, "title": source, "post_text": source})
+        write_json(folder / "copy.json", {"title": misleading, "paragraphs": []})
+        result = pipeline.summary(folder, None, None)
+        assert "wording" in result["failed_checks"]
+        assert pipeline.approve_text(folder, draft_fingerprint(folder)) == 1
+    assert not calls and not (folder / "text-approval.json").exists()
+
+
+def test_caption_ranking_has_one_paid_task_and_independent_review(tmp_path, calls, monkeypatch):
+    from newsagent.editing import caption_board, keep_ranking
+
+    folder = news(tmp_path)
+    title = "Три самых посещаемых матча сезона прошли в одном городе. Два из них — на одной арене"
+    body = title + "\n1) Финал — 50 100 зрителей\n2) Дерби — 44 500 зрителей\n3) Полуфинал — 43 200 зрителей"
+    story = {**read_json(folder / "story.json"), "title": title, "post_text": body, "action": "news",
+             "visual": "infographic"}
+    kind = caption_board(story)
+    write_json(folder / "photo-kind.json", kind)
+    write_json(folder / "story.json", story)
+    write_json(folder / "copy.json", keep_ranking(body))
+    draft(folder)
+    assert not calls
+    expected = title.split(". ")[0]
+    assert "Данные взяты из подписи" in (folder / "critic-brief.md").read_text()
+    monkeypatch.setattr(compose_photo, "read_board", lambda path: {
+        **kind, "headline": expected, "badge": "РЕЙТИНГ", "footer": "GOL88.RU",
+    })
+    assert decide(folder, "APPROVE_TEXT") == 0
+    assert not critic_approved(folder)
+    assert len(calls) == 1
+    prompt = calls[0]["input"]["prompt"]
+    assert "Заголовок: " + expected + "\n" in prompt and "Два из них" not in prompt
+    assert "Два из них" in read_json(folder / "caption.json")["plain"]
+    assert "Проверь рамку" not in (folder / "critic-brief.md").read_text()
+    assert "Без внешней рамки" in prompt and prompt.splitlines()[-3:] == kind["facts"]
+    assert decide(folder, "PASS") == 0
+    assert compose_photo.compose(folder) == 0 and len(calls) == 1
+    assert critic_approved(folder)

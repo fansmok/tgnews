@@ -82,6 +82,17 @@ def is_replacement(run: Path, story: dict, source_hash: str) -> bool:
     return not any((_ledger(run) / f"{key}.json").exists() for key in keys)
 
 
+def replacement_allowed(run: Path) -> bool:
+    """Конкурирующий запуск не становится заменой, пока владелец не отказался от сюжета."""
+    slot = slot_receipt(run)
+    if not slot or not slot.is_file():
+        return False
+    try:
+        return _read(slot).get("replacement_run") == run.name
+    except FluxUnavailable:
+        return False
+
+
 @dataclass
 class JobLog:
     local: Path
@@ -343,6 +354,13 @@ def record_replacement(run: Path) -> None:
         history = read_json(path) if path.exists() else []
         if entry not in history:
             write_json(path, [*history, entry])
+    if (job.get("story_key") and slot.is_file()
+            and (critic.get("verdict") in {"REJECT", "REWORK"} or machine.get("status") == "FAIL"
+                 or result.get("status") in {"duplicate", "refused"})):
+        with file_lock(slot.with_suffix(".lock")):
+            paid = _read(slot)
+            if paid.get("story_key") == job["story_key"] and paid.get("started_at") == job.get("started_at"):
+                write_json(slot, {**paid, "replacement_run": run.name})
 
 
 def task_ref(task_id: str) -> str:
@@ -375,15 +393,18 @@ def cover_report(runs: list[Path]) -> list[dict]:
         history = read_json(path) if path.exists() else []
         design = _artifact(run, "design")
         stop = _artifact(run, "cover-stop").get("status")
-        if not stop and not history and not slot.exists() and design.get("fallback") != "source":
+        local = _artifact(run, "kie-job")
+        if not stop and not history and not slot.exists() and not local and design.get("fallback") != "source":
             continue
         try:
-            task = task_summary(_read(slot) if slot.exists() else {})
+            task = task_summary(_read(slot) if slot.exists() else local)
         except (FluxUnavailable, KeyError):
             task = {"kie": "unknown"}
         row = {"publish_at": _artifact(run, "slot-plan")["publish_at"], **task}
         if stop:
             row["stopped_before_render"] = stop
+        if design.get("template"):
+            row["template"] = design["template"]
         if history:
             row["replaced"] = history
         if design.get("fallback") == "source":

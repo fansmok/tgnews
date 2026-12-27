@@ -140,7 +140,7 @@ def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkey
     assert inspect_photo.main() == 0 and len(calls) == 2
 
 
-def test_inspect_falls_back_to_photo_when_board_ocr_gemini_is_down(tmp_path, monkeypatch):
+def test_unreadable_board_is_never_downgraded_to_a_portrait(tmp_path, monkeypatch):
     _source(tmp_path)
     (tmp_path / "photo-kind.json").unlink()
     monkeypatch.setenv("KIE_API_KEY", "fake")
@@ -152,8 +152,19 @@ def test_inspect_falls_back_to_photo_when_board_ocr_gemini_is_down(tmp_path, mon
         lambda *args, **kwargs: (_ for _ in ()).throw(gemini.GeminiUnavailable("offline")),
     )
     assert inspect_photo.main() == 0
-    assert read_json(tmp_path / "photo-kind.json")["visual"] == "photo"
-    assert "image_facts" not in read_json(tmp_path / "story.json")
+    assert read_json(tmp_path / "photo-kind.json")["needs_source_board"]
+    from copy_workflow import prepare_fallback
+    assert "source-board.json" in prepare_fallback(tmp_path)
+    assert "photo.png" in (tmp_path / "copy-brief.md").read_text()
+    write_json(tmp_path / "source-board.json", board(numbers=["42", "47"]))
+    assert "source-board.json" in prepare_fallback(tmp_path)
+    write_json(tmp_path / "source-board.json", board())
+    assert "source-board.json" not in prepare_fallback(tmp_path)
+    restored = read_json(tmp_path / "photo-kind.json")
+    assert restored["board_origin"] == "cursor" and restored["facts"] == board()["facts"]
+    assert restored["visual"] == "infographic" and restored["board_from_source"]
+    assert read_json(tmp_path / "story.json")["image_facts"]["facts"] == board()["facts"]
+    assert not (tmp_path / "kie-job.json").exists()
 
 
 def _final_board(**changes):
@@ -187,7 +198,7 @@ def test_full_card_ocr_separates_editorial_text_without_assuming_a_crop(tmp_path
     assert compose_photo.compose(tmp_path) == compose_photo.compose(tmp_path) == int(bool(changes))
     assert calls == [vision.BOARD_SCHEMA, vision.COVER_SCHEMA]
     design = read_json(tmp_path / "design.json")
-    assert "board" in design.get("slots", {})
+    assert "slots" not in design
     assert (tmp_path / "designed.jpg").exists() == (not changes)
     if changes:
         assert "не совп" in design["flux_error"]
@@ -413,13 +424,13 @@ def test_long_headlines_and_multiple_scores_keep_their_context():
     assert prompt.count(title) == 1 and "без отдельного табло" in prompt and "Выноска:" not in prompt
 
 
-def test_missing_layout_stops_before_kie(tmp_path, monkeypatch):
+def test_missing_board_assignment_stops_before_kie(tmp_path, monkeypatch):
     _source(tmp_path)
     write_json(tmp_path / "photo-kind.json", board(board_from_source=True))
-    monkeypatch.setattr(compose_photo, "plan_layout", lambda *args: {})
+    monkeypatch.setattr(compose_photo, "cover_plan", lambda *args: {"headline": "Таблица"})
     monkeypatch.setattr(compose_photo, "render_infographic", lambda *a, **kw: pytest.fail("paid before layout"))
     assert compose_photo.compose(tmp_path) == 1
-    assert "макет" in read_json(tmp_path / "design.json")["flux_error"]
+    assert "неполное задание" in read_json(tmp_path / "design.json")["flux_error"]
     assert not (tmp_path / "kie-job.json").exists()
 
 

@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from newsagent.kie_jobs import preserve_legacy_job  # noqa: E402
+from newsagent.kie_jobs import preserve_legacy_job, record_replacement  # noqa: E402
 from newsagent.runtime import file_lock, publication_allowed, memory_dir, profile_id, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 
@@ -45,6 +45,8 @@ def _open_locked(args, root, moment, run_id, run_dir) -> int:
     if run_dir.exists():
         # Замена сюжета: design.json, critic.json и фото прошлого сюжета не должны попасть в новую попытку.
         preserve_legacy_job(run_dir)
+        if args.fresh and (run_dir / "kie-job.json").is_file():
+            record_replacement(run_dir)
         for path in run_dir.iterdir():
             if path.name in {".compose.lock", ".kie.lock", ".critic.lock"}:
                 continue

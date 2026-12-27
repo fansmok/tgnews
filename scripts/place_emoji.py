@@ -26,6 +26,11 @@ def main() -> int:
     story = read_json(run_dir / "story.json")
     copy = read_json(run_dir / "copy.json") if (run_dir / "copy.json").exists() else {}
     copy_text = " ".join([copy.get("title") or "", *(copy.get("paragraphs") or [])])
+    if len(story.get("clubs") or []) > 2:
+        # В рейтинге гербы относятся к заголовку. Очерёдность в словаре не задаёт пару.
+        head = merge_story_clubs([], copy.get("title") or "", story.get("title") or "")
+        if head:
+            story["clubs"] = head
     story = {
         **story,
         "clubs": merge_story_clubs(

@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from newsagent.editing import caption_board  # noqa: E402
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
 from newsagent.vision import analyze, classify_source_board, is_infographic, label_for, needs_translation, read_board  # noqa: E402
@@ -36,13 +37,17 @@ def main() -> int:
         return 1
     cache = run_dir / "photo-kind.json"
     analysis = read_json(cache) if cache.exists() else {}
-    context = "\n".join(str(story.get(key) or "") for key in ("title", "summary", "action"))
+    context = "\n".join(str(story.get(key) or "") for key in ("title", "summary", "action", "post_text"))
     context_hash = hashlib.sha256(context.encode()).hexdigest()
     reused = (analysis.get("source_hash") == digest and analysis.get("story_url") == story.get("url")
               and analysis.get("context_hash") == context_hash)
     if not reused:
         analysis = analyze(story, image)
     visual = "infographic" if analysis.get("board_from_source") or is_infographic(analysis) else "photo"
+    if (visual == "photo" and analysis.get("kind") == "photo" and analysis.get("news_in_image") is False
+            and analysis.get("subtype") != "quote" and (board := caption_board(story))):
+        analysis.update(board)
+        visual = "infographic"
     if (visual == "infographic" and os.environ.get("KIE_API_KEY", "").strip()
             and not analysis.get("board_from_source") and not (run_dir / "design.json").exists()):
         # Построчное чтение нужно до написания текста. Эти же строки пойдут
@@ -53,8 +58,10 @@ def main() -> int:
         except GeminiUnavailable:
             rows = classify_source_board(analysis)
             if rows is None:
-                visual = "photo"
-                print("visual=photo gemini_unavailable board_ocr skipped")
+                # Ту же картинку сможет прочитать резервный редактор с текстом за один проход.
+                analysis.update(needs_source_board=True, data_complete=False, facts=[], numbers=[])
+                if not reused:
+                    (run_dir / "source-board.json").unlink(missing_ok=True)
         except Exception as exc:
             print(f"PHOTO_FAILED не удалось прочитать инфографику ({type(exc).__name__})")
             return 1
@@ -63,6 +70,7 @@ def main() -> int:
                 print("PHOTO_FAILED исходная таблица прочитана не полностью")
                 return 1
             analysis.update(rows, board_from_source=True)
+            analysis.pop("needs_source_board", None)
     payload = {
         **analysis,
         "source_hash": digest,

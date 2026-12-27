@@ -12,7 +12,7 @@ from newsagent.channel import file as channel_file  # noqa: E402
 from newsagent.channel import prompt_rules, topic, valid_author_comment, voice as voice_config  # noqa: E402
 from newsagent.copytext import invented_persons  # noqa: E402
 from newsagent.gemini import GeminiUnavailable, generate_json  # noqa: E402
-from newsagent.reactions import ALLOWED_REACTIONS, clean_comment  # noqa: E402
+from newsagent.reactions import ALLOWED_REACTIONS, clean_comment, generic_cheer  # noqa: E402
 from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 SCHEMA = {
@@ -78,6 +78,14 @@ def voice_context(run_dir: Path, soul: str) -> tuple[str, list[str]]:
     settings = voice_config()
     if settings.get("mode") == "off":
         return "voice_disabled", []
+    copy_path = run_dir / "copy.json"
+    if settings.get("mode", "fan") == "fan" and copy_path.is_file():
+        try:
+            engine = read_json(copy_path).get("engine")
+        except (ValueError, OSError, AttributeError):
+            engine = None
+        if engine == "source_ranking":
+            return "ranking_without_comment", []
     if "STATUS: ready" not in soul:
         return "voice_not_configured", []
     for index, path in enumerate(_history(run_dir)):
@@ -133,6 +141,8 @@ def normalize(data: dict, model: str) -> dict:
     if voice_config().get("mode") == "author":
         reason = "author"
     comment = clean_comment(comment)
+    if generic_cheer(comment):
+        return {"comment": None, "reason": "generic", "engine": "rule", "model": model}
     if not comment:
         return {"comment": None, "reason": reason, "engine": "gemini", "model": model}
     if voice_config().get("mode") == "author" and not valid_author_comment(comment):

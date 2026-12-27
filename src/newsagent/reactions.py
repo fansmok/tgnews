@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from newsagent.runtime import repo_root
 
@@ -171,6 +172,17 @@ def split_comment(text: str) -> tuple[list[dict], bool]:
         index += 1
     flush()
     return parts, foreign
+
+
+def generic_cheer(comment: str) -> bool:
+    """Убираем пустую похвалу. Многострочный опрос проверяется отдельно."""
+    if not comment or "\n" in comment.strip() or re.search(r"\d", comment):
+        return False
+    text = " ".join(re.findall(r"[а-яёa-z]+", comment.casefold()))
+    return bool(re.fullmatch(
+        r"(?:так\w+|эт\w+) .{1,65} (?:запомнят|запомнится|запомним|не забудут|войд[её]т в историю)"
+        r"|(?:вот это|просто|какой|какая) (?:старт|игра|класс|уровень|матч|красота|результат)", text,
+    ))
 
 
 def clean_comment(text: str) -> str:
