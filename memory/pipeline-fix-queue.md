@@ -2167,3 +2167,30 @@ category: other
 ### Fixer resolution
 - fixed
 - Своя бронь минуты+сюжета в git отдаёт `already_reserved`; при `slot_busy` compose ждёт квитанцию слота (`adopt_slot_receipt`) и повторяет render без второй оплаты. Чужая минута по-прежнему NO_COVER.
+
+## INC-20261227-1039-fn-design-other-ef04313744
+status: fixed
+run_date: 2026-12-27
+role: fn-design
+run_id: R-20261227-1200-ad_
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED новость уже зарезервирована для другой минуты
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- При `duplicate`/`slot_busy`/`already_reserved` compose снова ждёт квитанцию (`adopt_kie_receipt`); `adopt_story_receipt` принимает pending/creating, не только success.
