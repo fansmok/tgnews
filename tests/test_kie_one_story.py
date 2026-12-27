@@ -187,6 +187,32 @@ def test_adopt_slot_receipt_restores_task_without_new_create(tmp_path, transport
     assert len(posts) == 1 and dest.is_file()
 
 
+def test_adopt_story_receipt_copies_pending_sibling_task(tmp_path):
+    import hashlib
+
+    from newsagent.kie_jobs import adopt_story_receipt, story_keys
+
+    photo = b"source"
+    runs = tmp_path / "memory/runs"
+    donor = runs / "1630"
+    donor.mkdir(parents=True)
+    write_json(donor / "story.json", {"url": "https://t.me/s/foot/1", "title": "News"})
+    (donor / "photo.jpg").write_bytes(photo)
+    sh = hashlib.sha256(photo).hexdigest()
+    keys = story_keys(read_json(donor / "story.json"), sh)
+    write_json(
+        donor / "kie-job.json",
+        {"task_id": "task-pending", "status": "pending", "story_key": keys[0], "source_hash": sh},
+    )
+    run = runs / "1800"
+    run.mkdir()
+    write_json(run / "story.json", read_json(donor / "story.json"))
+    assert adopt_story_receipt(run, sh)
+    mirrored = read_json(run / "kie-job.json")
+    assert mirrored["task_id"] == "task-pending"
+    assert mirrored["status"] == "pending"
+
+
 def test_adopt_story_receipt_from_sibling_slot(tmp_path, transport):
     import hashlib
 

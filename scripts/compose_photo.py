@@ -25,7 +25,7 @@ from newsagent.flux import (  # noqa: E402
 )
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.kie_claims import ClaimBlocked  # noqa: E402
-from newsagent.kie_jobs import SlotSpent, adopt_slot_receipt, adopt_story_receipt, is_replacement, replacement_allowed  # noqa: E402
+from newsagent.kie_jobs import SlotSpent, adopt_kie_receipt, is_replacement, replacement_allowed  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
 from newsagent.vision import ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
@@ -252,8 +252,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         reason = str(exc)
         # Бронь другой VM не даёт права опубликовать сырой кадр поверх её работы.
         # Проверяем доступные квитанции под блокировкой, не ждём локальный файл на чужой машине.
-        recovered = reason in {"already_reserved", "duplicate"} and (
-            adopt_story_receipt(run_dir, source_hash) or adopt_slot_receipt(run_dir, source_hash)
+        recovered = reason in {"slot_busy", "already_reserved", "duplicate"} and adopt_kie_receipt(
+            run_dir, source_hash, wait=True,
         )
         if recovered:
             try:

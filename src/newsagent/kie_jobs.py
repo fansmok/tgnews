@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import sys
+import time
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -185,6 +188,26 @@ def _mirror_receipt(run: Path, keys: tuple[str, ...], job: dict, *, donor: Path 
         temporary.replace(dest)
 
 
+def _adoptable_job(job: dict) -> bool:
+    """Квитанция с task_id или creating — общая оплата, повторный reserve не нужен."""
+    return bool(job.get("task_id") or job.get("status") == "creating")
+
+
+def adopt_kie_receipt(run: Path, source_hash: str, *, wait: bool = False) -> bool:
+    """Вернуть локальную квитанцию из журнала, слота или соседа; при wait — дождаться записи."""
+    testing = "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ
+    if wait:
+        attempts, delay = (2, 0) if testing else (24, 5)
+    else:
+        attempts, delay = 1, 0
+    for attempt in range(attempts):
+        if adopt_story_receipt(run, source_hash) or adopt_slot_receipt(run, source_hash):
+            return True
+        if delay and attempt + 1 < attempts:
+            time.sleep(delay)
+    return False
+
+
 def adopt_slot_receipt(run: Path, source_hash: str) -> bool:
     """Оплаченная минута в git, а квитанция ещё в слоте или у соседа с той же отложкой."""
     story_path = run / "story.json"
@@ -233,7 +256,7 @@ def adopt_story_receipt(run: Path, source_hash: str) -> bool:
         if not path.is_file():
             continue
         job = _read(path)
-        if job.get("task_id") and job.get("status") == "success":
+        if _adoptable_job(job):
             _mirror_receipt(run, keys, job)
             return True
     for path in run.parent.glob("*/kie-job.json"):
@@ -249,7 +272,7 @@ def adopt_story_receipt(run: Path, source_hash: str) -> bool:
             continue
         if job.get("source_hash", source_hash) != source_hash:
             continue
-        if not job.get("task_id") or job.get("status") != "success":
+        if not _adoptable_job(job):
             continue
         _mirror_receipt(run, keys, job, donor=sibling)
         return True
