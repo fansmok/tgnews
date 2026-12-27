@@ -2194,3 +2194,30 @@ category: other
 ### Fixer resolution
 - fixed
 - При `duplicate`/`slot_busy`/`already_reserved` compose снова ждёт квитанцию (`adopt_kie_receipt`); `adopt_story_receipt` принимает pending/creating, не только success.
+
+## INC-20261227-2203-fn-design-other-4eaa8eb85b
+status: fixed
+run_date: 2026-12-27
+role: fn-design
+run_id: R-20261227-2210-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED новость уже зарезервирована для другой минуты
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- `adopt_slot_receipt` принимает квитанцию слота в статусе creating без task_id; в журнале сюжета сверяется source_hash; при повторном ClaimBlocked после adopt compose ещё раз подтягивает квитанцию.

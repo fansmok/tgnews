@@ -167,6 +167,29 @@ def test_same_news_in_different_profiles_not_blocked(tmp_path, transport):
     assert len(posts) == 2
 
 
+def test_adopt_slot_receipt_accepts_creating_without_task_id(tmp_path):
+    import hashlib
+
+    from newsagent.kie_jobs import adopt_slot_receipt, slot_receipt, story_keys
+
+    runs = tmp_path / "memory/runs"
+    folder = runs / "2210"
+    folder.mkdir(parents=True)
+    write_json(folder / "slot-plan.json", {"publish_at": "2026-12-27T22:10:00+03:00"})
+    write_json(folder / "story.json", {"url": "https://t.me/sportexpress/85923", "title": "News"})
+    photo = b"source"
+    (folder / "photo.jpg").write_bytes(photo)
+    sh = hashlib.sha256(photo).hexdigest()
+    keys = story_keys(read_json(folder / "story.json"), sh)
+    slot = slot_receipt(folder)
+    assert slot is not None
+    write_json(slot, {"status": "creating", "story_key": keys[0], "source_hash": sh})
+    assert adopt_slot_receipt(folder, sh)
+    mirrored = read_json(folder / "kie-job.json")
+    assert mirrored["status"] == "creating"
+    assert mirrored["story_key"] == keys[0]
+
+
 def test_adopt_slot_receipt_restores_task_without_new_create(tmp_path, transport):
     import hashlib
 

@@ -261,7 +261,21 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                 if not out.is_file():
                     return fail("генератор вернул результат без файла")
             except ClaimBlocked:
-                return fail("новость уже зарезервирована для другой минуты")
+                if adopt_kie_receipt(run_dir, source_hash, wait=False):
+                    try:
+                        flux = render_kie()
+                        if not out.is_file():
+                            return fail("генератор вернул результат без файла")
+                    except ClaimBlocked:
+                        return fail("новость уже зарезервирована для другой минуты")
+                    except SlotSpent:
+                        return original_photo("единственная попытка этой минуты уже использована", spent=True)
+                    except Exception as inner_exc:
+                        if isinstance(inner_exc, (FluxUnavailable, httpx.HTTPError)) or non_retryable_error(str(inner_exc)):
+                            return original_photo(_error(inner_exc))
+                        return fail(_error(inner_exc))
+                else:
+                    return fail("новость уже зарезервирована для другой минуты")
             except SlotSpent:
                 return original_photo("единственная попытка этой минуты уже использована", spent=True)
             except Exception as retry_exc:

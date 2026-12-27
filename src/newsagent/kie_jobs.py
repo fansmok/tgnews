@@ -237,7 +237,7 @@ def adopt_slot_receipt(run: Path, source_hash: str) -> bool:
             job = _read(path)
         except FluxUnavailable:
             continue
-        if not job.get("task_id") or job.get("story_key") not in keys:
+        if not _adoptable_job(job) or job.get("story_key") not in keys:
             continue
         _mirror_receipt(run, keys, job, donor=donor if donor != run else None)
         return True
@@ -256,6 +256,9 @@ def adopt_story_receipt(run: Path, source_hash: str) -> bool:
         if not path.is_file():
             continue
         job = _read(path)
+        stored = job.get("source_hash")
+        if stored and stored != source_hash:
+            continue
         if _adoptable_job(job):
             _mirror_receipt(run, keys, job)
             return True
