@@ -20,6 +20,8 @@ from newsagent.runtime import channel_env
 
 HTTP_PORT = 80
 CONNECT_DEADLINE = 12
+# Ответ HTTP-прокси на сырой MTProto/TCP: длина пакета читается как ASCII «HTTP».
+_TCP_HTTP_PROXY_MISREAD = 0x50545448
 
 
 class ConnectDeadline(TimeoutError):
@@ -134,10 +136,24 @@ def _client(transport: str, session: str | None = None) -> TelegramClient:
     )
 
 
+def _tcp_http_proxy_misread(exc: BaseException) -> bool:
+    text = str(exc)
+    if "expected bytes" not in text:
+        return False
+    # Прокси отвечает «HTTP/…»; Telethon читает это как длину пакета (~0x50545448).
+    return "134770387" in text or hex(_TCP_HTTP_PROXY_MISREAD) in text.lower()
+
+
+def _cursor_cloud_agent() -> bool:
+    return bool(os.environ.get("CURSOR_AGENT", "").strip())
+
+
 def transports() -> list[str]:
     wanted = os.environ.get("TELEGRAM_TRANSPORT", "auto").strip().lower() or "auto"
     if wanted in {"http", "tcp"}:
         return [wanted]
+    if _cursor_cloud_agent():
+        return ["http"]
     return ["http", "tcp"]
 
 
@@ -171,7 +187,10 @@ def connect_user(session: str | None = None, attempts: int = 2) -> TelegramClien
                     return client
                 last = PermissionError("user session is not authorized")
             except Exception as exc:  # noqa: BLE001
-                last = exc
+                if transport == "tcp" and last is not None and _tcp_http_proxy_misread(exc):
+                    pass
+                else:
+                    last = exc
             try:
                 client.disconnect()
             except Exception:  # noqa: BLE001

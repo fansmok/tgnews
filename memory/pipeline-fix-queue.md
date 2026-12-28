@@ -2221,3 +2221,30 @@ category: other
 ### Fixer resolution
 - fixed
 - `adopt_slot_receipt` принимает квитанцию слота в статусе creating без task_id; в журнале сюжета сверяется source_hash; при повторном ClaimBlocked после adopt compose ещё раз подтягивает квитанцию.
+
+## INC-20261228-2109-fn-publish-other-a148f6864d
+status: fixed
+run_date: 2026-12-28
+role: fn-publish
+run_id: R-20261228-2130-reg
+severity: medium
+category: other
+
+### What went wrong
+- публикация: channel_unavailable Telethon did not connect: 146 bytes read on a total of 1347703872 expected bytes
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `none`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- HTTP не подключился, fallback TCP на Cloud Agent получил ответ прокси «HTTP» (1347703872 bytes) и замаскировал сбой. В Cloud (`CURSOR_AGENT`) auto ходит только по MTProto/HTTP; ошибка TCP-прокси не перекрывает исходную.
