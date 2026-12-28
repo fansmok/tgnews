@@ -6,6 +6,7 @@ from newsagent import telegram_user
 
 def test_transport_order_prefers_http_on_auto(monkeypatch):
     monkeypatch.delenv("TELEGRAM_TRANSPORT", raising=False)
+    monkeypatch.delenv("CURSOR_AGENT", raising=False)
     assert telegram_user.transports() == ["http", "tcp"]
     monkeypatch.setenv("TELEGRAM_TRANSPORT", "tcp")
     assert telegram_user.transports() == ["tcp"]
@@ -73,6 +74,7 @@ def test_hung_http_connect_falls_through_to_tcp(monkeypatch):
     monkeypatch.setattr(telegram_user, "CONNECT_DEADLINE", 0.3)
     monkeypatch.setattr(telegram_user, "_client", lambda transport, session=None: Fake(transport))
     monkeypatch.delenv("TELEGRAM_TRANSPORT", raising=False)
+    monkeypatch.delenv("CURSOR_AGENT", raising=False)
     client = telegram_user.connect_user(session="", attempts=1)
     assert calls == ["http", "tcp"]
     assert client.transport == "tcp"
