@@ -9,9 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.channel import sources as channel_sources  # noqa: E402
+from newsagent.checks import freshness_issue  # noqa: E402
 from newsagent.editor import cached_ratings, final_score  # noqa: E402
 from newsagent.memory import connect, is_duplicate, pick_story_record, recent_titles  # noqa: E402
-from newsagent.runtime import memory_dir, file_lock, iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
+from newsagent.runtime import memory_dir, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 BATCH_URLS = "batch-urls.json"
 
@@ -76,9 +77,28 @@ def main() -> int:
         exclude = set(read_json(exclude_path).get("urls") or [])
     exclude |= batch_urls()
     conn = connect(memory_dir(repo_root()) / "news.db")
+    slot_at = None
+    plan_path = run_dir / "slot-plan.json"
+    if plan_path.exists():
+        raw = read_json(plan_path).get("publish_at")
+        if raw:
+            slot_at = parse_iso(raw)
     skipped = []
-    pool: list[dict] = []
+    eligible: list[dict] = []
+    max_age = float(channel_sources().get("max_age_hours", 8))
     limit = shortlist_size()
+
+    def _slot_age_hours(item: dict) -> float | None:
+        ages: list[float] = []
+        if isinstance(item.get("age_hours"), (int, float)):
+            ages.append(float(item["age_hours"]))
+        if slot_at and item.get("published_at"):
+            try:
+                ages.append((slot_at - parse_iso(item["published_at"])).total_seconds() / 3600)
+            except (ValueError, TypeError):
+                pass
+        return max(ages) if ages else None
+
     for item in sorted(payload.get("items") or [], key=lambda row: row.get("score", 0), reverse=True):
         if item["url"] in exclude:
             skipped.append({"url": item["url"], "reason": "excluded"})
@@ -87,7 +107,20 @@ def main() -> int:
         if duplicate:
             skipped.append({"url": item["url"], "reason": reason})
             continue
-        pool.append(item)
+        if slot_at:
+            stale = freshness_issue(item, slot_at)
+            if stale:
+                skipped.append({"url": item["url"], "reason": f"stale:{stale}"})
+                continue
+        eligible.append(item)
+    if slot_at:
+        within = [item for item in eligible if (_slot_age_hours(item) or 0) <= max_age]
+        pool = within if within else eligible
+        for item in eligible:
+            if item not in pool:
+                skipped.append({"url": item["url"], "reason": f"older_than_{max_age:g}h"})
+    else:
+        pool = eligible
     if not pool:
         write_json(
             run_dir / "memory-decision.json",

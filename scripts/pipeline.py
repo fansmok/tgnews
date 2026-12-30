@@ -666,6 +666,7 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
                 ["Cursor дважды не заполнил " + ", ".join(missing)],
                 recovered="story_fallback и правила голоса",
                 files="scripts/copy_workflow.py",
+                kind="cursor_fallback",
             )
     if critic_approved(run_dir):
         # Валидатор повторно проверит свежесть и текущее состояние, без генераций.
@@ -703,6 +704,7 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
                 ["Cursor дважды не заполнил " + ", ".join(missing)],
                 recovered="story_fallback и правила голоса",
                 files="scripts/copy_workflow.py",
+                kind="cursor_fallback",
             )
     copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
     if not design["problems"] and not copy["problems"]:
@@ -842,6 +844,7 @@ def stage_after_copy(args) -> int:
             ["Cursor дважды не заполнил " + ", ".join(missing)],
             recovered="story_fallback и правила голоса",
             files="scripts/copy_workflow.py",
+            kind="cursor_fallback",
         )
     elif copy_status is None:
         (run_dir / "fallback-attempts.json").unlink(missing_ok=True)

@@ -2330,3 +2330,57 @@ category: other
 ### Fixer resolution
 - fixed
 - Та же единая граница попыток Cursor: лишний цикл produce→fn-copy до after_copy убран; для инфографики с source-board действует тот же `_cursor_copy_pending`.
+
+## INC-20261230-1922-fn-copy-other-53a0587f94
+status: fixed
+run_date: 2026-12-30
+role: fn-copy
+run_id: R-20261230-2030-ad_
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил copy.json
+
+### How the agent recovered this run
+- story_fallback и правила голоса
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Успешный story_fallback после Cursor помечается kind=cursor_fallback (expected), лишний инцидент не создаётся.
+
+## INC-20261230-1930-fn-design-other-3899251741
+status: fixed
+run_date: 2026-12-30
+role: fn-design
+run_id: R-20261230-2100-ad_
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED новость уже зарезервирована для другой минуты
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- На цепочке замен при duplicate без квитанции — исходник байт в байт (replacement_allowed), не DESIGN_FAILED.
