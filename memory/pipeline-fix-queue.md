@@ -2275,3 +2275,58 @@ category: other
 ### Fixer resolution
 - fixed
 - Заготовка copy с title из story и `_stub`: пустой title больше не считается готовым; бриф и fn-copy требуют запись на диск и снятие `_stub`.
+
+## INC-20261230-1613-fn-copy-other-44e21e59eb
+status: fixed
+run_date: 2026-12-30
+role: fn-copy
+run_id: R-20261230-1630-ad_
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил copy.json
+
+### How the agent recovered this run
+- story_fallback и правила голоса
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- `fallback-attempts.json` создаётся при первом needs_llm_copy в produce; повтор produce с copy-brief больше не зовёт Cursor второй раз — сразу story_fallback через `_cursor_copy_pending`.
+
+## INC-20261230-1613-fn-copy-other-41abb31434
+status: fixed
+run_date: 2026-12-30
+role: fn-copy
+run_id: R-20261230-1630-ad_
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил source-board.json, copy.json
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `agents/fn-copy.md`
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Та же единая граница попыток Cursor: лишний цикл produce→fn-copy до after_copy убран; для инфографики с source-board действует тот же `_cursor_copy_pending`.

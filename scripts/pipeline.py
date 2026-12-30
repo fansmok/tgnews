@@ -165,6 +165,26 @@ def resolve(value: str) -> Path:
     return path if path.is_absolute() else repo_root() / path
 
 
+def _cursor_copy_pending(run_dir: Path) -> tuple[str | None, list[str]]:
+    """Одна попытка Cursor, затем story_fallback. None — текста достаточно для пайплайна."""
+    missing = prepare_fallback(run_dir)
+    if not missing:
+        (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
+        return None, []
+    attempts = run_dir / "fallback-attempts.json"
+    if not attempts.exists():
+        write_json(attempts, {"missing": missing})
+        return "needs_llm_copy", missing
+    if recover_cursor_fallback(run_dir):
+        attempts.unlink(missing_ok=True)
+        (run_dir / "copy-brief.md").unlink(missing_ok=True)
+        return "recovered", missing
+    (run_dir / "copy-brief.md").unlink(missing_ok=True)
+    (run_dir / "critic.json").unlink(missing_ok=True)
+    write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {}})
+    return "machine_fail", missing
+
+
 def _fallback_ads() -> list[dict]:
     """Канал рекламы не прочитался: последний известный список + текст, пришедший вебхуком."""
     return select_ad_entries(normalize_messages(read_inbox()), initial=read_state().get("items"), keep_source=True)
@@ -627,8 +647,26 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     taken, posts = _channel_snapshot() if slot_key else (set(), [])
     if slot_key and parse_iso(slot_key).replace(microsecond=0) in taken:
         return {"stage": "produce", "status": "slot_busy", "detail": "на эту минуту в канале уже есть пост"}, 2
-    if (run_dir / "copy-brief.md").exists():
-        return {"stage": "produce", "status": "needs_llm_copy"}, 3
+    if (run_dir / "copy-brief.md").exists() or (run_dir / "fallback-attempts.json").exists():
+        copy_status, missing = _cursor_copy_pending(run_dir)
+        if copy_status == "needs_llm_copy":
+            return {"stage": "produce", "status": "needs_llm_copy", "missing": missing}, 3
+        if copy_status == "machine_fail":
+            report(
+                run_dir,
+                "fn-copy",
+                ["Cursor дважды не заполнил " + ", ".join(missing)],
+                files="agents/fn-copy.md,scripts/copy_workflow.py",
+            )
+            return {"stage": "produce", "status": "machine_fail", "missing": missing}, 1
+        if copy_status == "recovered":
+            report(
+                run_dir,
+                "fn-copy",
+                ["Cursor дважды не заполнил " + ", ".join(missing)],
+                recovered="story_fallback и правила голоса",
+                files="scripts/copy_workflow.py",
+            )
     if critic_approved(run_dir):
         # Валидатор повторно проверит свежесть и текущее состояние, без генераций.
         payload = summary(run_dir, None, None)
@@ -647,9 +685,25 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
             return {"stage": "produce", "status": "rejected", "reason": stale, "machine": "FAIL"}, 2
     kind_path = run_dir / "photo-kind.json"
     if not design["problems"] and kind_path.is_file() and read_json(kind_path).get("needs_source_board"):
-        missing = prepare_fallback(run_dir)
-        if missing:
+        copy_status, missing = _cursor_copy_pending(run_dir)
+        if copy_status == "needs_llm_copy":
             return {"stage": "produce", "status": "needs_llm_copy", "missing": missing}, 3
+        if copy_status == "machine_fail":
+            report(
+                run_dir,
+                "fn-copy",
+                ["Cursor дважды не заполнил " + ", ".join(missing)],
+                files="agents/fn-copy.md,scripts/copy_workflow.py",
+            )
+            return {"stage": "produce", "status": "machine_fail", "missing": missing}, 1
+        if copy_status == "recovered":
+            report(
+                run_dir,
+                "fn-copy",
+                ["Cursor дважды не заполнил " + ", ".join(missing)],
+                recovered="story_fallback и правила голоса",
+                files="scripts/copy_workflow.py",
+            )
     copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
     if not design["problems"] and not copy["problems"]:
         rejected = _before_design(run_dir, posts)
@@ -676,8 +730,26 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
     )
     if copy.get("needs_llm_copy"):
         (run_dir / "machine.json").unlink(missing_ok=True)
-        prepare_fallback(run_dir)
-        return {"stage": "produce", "status": "needs_llm_copy"}, 3
+        copy_status, missing = _cursor_copy_pending(run_dir)
+        if copy_status == "needs_llm_copy":
+            return {"stage": "produce", "status": "needs_llm_copy", "missing": missing}, 3
+        if copy_status == "machine_fail":
+            report(
+                run_dir,
+                "fn-copy",
+                ["Cursor дважды не заполнил " + ", ".join(missing)],
+                files="agents/fn-copy.md,scripts/copy_workflow.py",
+            )
+            return {"stage": "produce", "status": "machine_fail", "missing": missing}, 1
+        if copy_status == "recovered":
+            report(
+                run_dir,
+                "fn-copy",
+                ["Cursor дважды не заполнил " + ", ".join(missing)],
+                recovered="story_fallback и правила голоса",
+                files="scripts/copy_workflow.py",
+            )
+            copy = _finish_copy(run_dir_rel)
     payload = summary(run_dir, copy, design if design["problems"] else None)
     if reject_empty_reaction(run_dir, payload):
         note("PRODUCE", ["rejected: нет слов первой стороны"])
@@ -751,25 +823,19 @@ def stage_produce(args) -> int:
 def stage_after_copy(args) -> int:
     """Резервная роль уже решила, нужна ли реплика. Второго запроса Gemini нет."""
     run_dir = resolve(args.run_dir)
-    missing = prepare_fallback(run_dir)
-    recovered_story = False
-    if missing:
-        attempts = run_dir / "fallback-attempts.json"
-        if not attempts.exists():
-            write_json(attempts, {"missing": missing})
-            return emit({"stage": "after_copy", "status": "needs_llm_copy", "missing": missing}, 3)
-        if not recover_cursor_fallback(run_dir):
-            (run_dir / "copy-brief.md").unlink(missing_ok=True)
-            (run_dir / "critic.json").unlink(missing_ok=True)
-            write_json(run_dir / "machine.json", {"status": "FAIL", "checks": {}})
-            report(
-                run_dir,
-                "fn-copy",
-                ["Cursor дважды не заполнил " + ", ".join(missing)],
-                files="agents/fn-copy.md,scripts/copy_workflow.py",
-            )
-            return emit({"stage": "after_copy", "status": "machine_fail", "missing": missing}, 1)
-        (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
+    copy_status, missing = _cursor_copy_pending(run_dir)
+    recovered_story = copy_status == "recovered"
+    if copy_status == "needs_llm_copy":
+        return emit({"stage": "after_copy", "status": "needs_llm_copy", "missing": missing}, 3)
+    if copy_status == "machine_fail":
+        report(
+            run_dir,
+            "fn-copy",
+            ["Cursor дважды не заполнил " + ", ".join(missing)],
+            files="agents/fn-copy.md,scripts/copy_workflow.py",
+        )
+        return emit({"stage": "after_copy", "status": "machine_fail", "missing": missing}, 1)
+    if recovered_story:
         report(
             run_dir,
             "fn-copy",
@@ -777,8 +843,7 @@ def stage_after_copy(args) -> int:
             recovered="story_fallback и правила голоса",
             files="scripts/copy_workflow.py",
         )
-        recovered_story = True
-    if not recovered_story:
+    elif copy_status is None:
         (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
         report(run_dir, "fn-copy", ["Gemini недоступен, помог Cursor"], recovered="текст и голос готовы", kind="gemini_down")
     posts = []

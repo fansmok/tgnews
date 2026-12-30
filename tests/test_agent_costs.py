@@ -136,6 +136,16 @@ def test_gemini_design_problems_are_expected_noise():
     assert not pipeline._gemini_down_problems(["compose_photo.py: DESIGN_FAILED rows"])
 
 
+def test_cursor_copy_gate_records_attempt_before_second_cursor(folder):
+    write_json(folder / "photo-kind.json", {"kind": "photo", "subtype": "other", "news_in_image": False})
+    assert pipeline._cursor_copy_pending(folder) == ("needs_llm_copy", ["copy.json", "voice.json"])
+    assert (folder / "fallback-attempts.json").is_file()
+    status, missing = pipeline._cursor_copy_pending(folder)
+    assert status == "recovered" and "copy.json" in missing
+    assert read_json(folder / "copy.json")["engine"] == "story_fallback"
+    assert not (folder / "copy-brief.md").exists()
+
+
 def test_malformed_fallback_has_a_stop_condition(folder, monkeypatch):
     (folder / "copy.json").write_text('{"title":')
     write_json(folder / "voice.json", {"comment": []})
