@@ -166,7 +166,7 @@ def resolve(value: str) -> Path:
 
 
 def _cursor_copy_pending(run_dir: Path) -> tuple[str | None, list[str]]:
-    """Одна попытка Cursor, затем story_fallback. None — текста достаточно для пайплайна."""
+    """Одна полная попытка Cursor, затем story_fallback. Частичное заполнение даёт ещё один needs_llm_copy."""
     missing = prepare_fallback(run_dir)
     if not missing:
         (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
@@ -174,6 +174,15 @@ def _cursor_copy_pending(run_dir: Path) -> tuple[str | None, list[str]]:
     attempts = run_dir / "fallback-attempts.json"
     if not attempts.exists():
         write_json(attempts, {"missing": missing})
+        return "needs_llm_copy", missing
+    recorded = read_json(attempts)
+    prev = set(recorded.get("missing") or [])
+    current = set(missing)
+    if current - prev:
+        write_json(attempts, {"missing": missing})
+        return "needs_llm_copy", missing
+    if current and current < prev:
+        write_json(attempts, {"missing": missing, "partial": True})
         return "needs_llm_copy", missing
     if recover_cursor_fallback(run_dir):
         attempts.unlink(missing_ok=True)

@@ -146,6 +146,21 @@ def test_cursor_copy_gate_records_attempt_before_second_cursor(folder):
     assert not (folder / "copy-brief.md").exists()
 
 
+def test_cursor_copy_partial_fill_gets_second_brief_for_voice(folder):
+    write_json(folder / "photo-kind.json", {"kind": "photo", "subtype": "other", "news_in_image": False})
+    assert pipeline._cursor_copy_pending(folder) == ("needs_llm_copy", ["copy.json", "voice.json"])
+    write_json(
+        folder / "copy.json",
+        {"title": "У «Милана» новый тренер", "paragraphs": ["до 2028"], "bold_spans": [], "quote": None, "engine": "cursor"},
+    )
+    assert pipeline._cursor_copy_pending(folder) == ("needs_llm_copy", ["voice.json"])
+    text = (folder / "copy-brief.md").read_text()
+    assert text.startswith("Запиши только voice.json\n")
+    status, missing = pipeline._cursor_copy_pending(folder)
+    assert status == "recovered" and missing == ["voice.json"]
+    assert read_json(folder / "copy.json")["engine"] == "cursor"
+
+
 def test_malformed_fallback_has_a_stop_condition(folder, monkeypatch):
     (folder / "copy.json").write_text('{"title":')
     write_json(folder / "voice.json", {"comment": []})
