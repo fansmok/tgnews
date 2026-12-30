@@ -118,6 +118,8 @@ def test_auto_rework_fixes_copy_and_stops_on_final_checks(tmp_path: Path, monkey
 
 
 def test_parallel_slots_keep_one_comment_in_a_row(tmp_path: Path, monkeypatch):
+    import write_voice
+    monkeypatch.setattr(write_voice, "voice_config", lambda: {"gap": 1})
     items = []
     for stamp in ("1000", "1400", "1700"):
         run = tmp_path / f"R-20261204-{stamp}-reg"

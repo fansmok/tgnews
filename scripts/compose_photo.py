@@ -27,7 +27,7 @@ from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.kie_claims import ClaimBlocked  # noqa: E402
 from newsagent.kie_jobs import SlotSpent, adopt_kie_receipt, is_replacement, replacement_allowed  # noqa: E402
 from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
-from newsagent.vision import ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
+from newsagent.vision import STORY_TYPES, complete_captions, ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
 
 def _error(exc: Exception) -> str:
@@ -201,6 +201,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
             if not os.environ.get("KIE_API_KEY", "").strip():
                 return original_photo("KIE_API_KEY is empty")
             return fail("исходная таблица прочитана не полностью")
+        if kind.get("subtype") in STORY_TYPES and not complete_captions(kind):
+            return fail("нет отдельных полных подписей кадров")
         meta["numbers_before"] = kind.get("numbers") or []
     try:
         if is_replacement(run_dir, story, source_hash):

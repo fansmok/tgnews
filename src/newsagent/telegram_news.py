@@ -6,7 +6,7 @@ from datetime import datetime
 from newsagent.caption import mostly_cyrillic
 from newsagent.copytext import is_channel_plug, strip_emoji
 from newsagent.feeds import build_item
-from newsagent.vision import STRUCTURAL_CUES
+from newsagent.vision import CONTEXT_CUE, STRUCTURAL_CUES
 
 AD_MARK = re.compile(
     r"\berid\b|#реклама|#ad\b|реклама\.|на правах рекламы|промокод|партн[её]рск|розыгрыш|разыгрываем|"
@@ -75,7 +75,7 @@ def post_to_item(
     title, rest = headline_of(raw)
     body = clean_post(raw)
     # У таблиц и сеток подпись часто состоит из одной строки. Допускаем их до Vision.
-    graphic = bool(post.get("photos") and STRUCTURAL_CUES.search(body))
+    graphic = bool(post.get("photos") and (STRUCTURAL_CUES.search(body) or CONTEXT_CUE.search(body)))
     if len(body) < (12 if graphic else MIN_TEXT) or not mostly_cyrillic(body):
         return None
     return build_item(

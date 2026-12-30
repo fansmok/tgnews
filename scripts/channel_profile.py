@@ -30,6 +30,7 @@ def template(name: str) -> dict:
     visual = {k: v for k, v in base["visual"].items() if k != "color_roles"}
     visual.update(primary=colors["green"], panel=colors["panel"], accent=colors["yellow"])
     return {"name": base["name"], "sport": "Футбол", "topic": base["topic"], "visual": visual,
+            "voice": base["voice"],
             "sources": [{"handle": row["handle"], "weight": row.get("weight", 5)}
                         for row in rows if row.get("enabled", True)]}
 

@@ -47,6 +47,7 @@ from newsagent.flux import load_model, non_retryable_error  # noqa: E402
 from newsagent.kie_jobs import cover_report, record_replacement  # noqa: E402
 from newsagent.memory import canonical_url, channel_duplicate, connect, occupied_slots, remember_story, set_slot_status, try_lock_slot  # noqa: E402
 from newsagent.replan import conflict, crowded_overwrite, relocate  # noqa: E402
+from newsagent.vision import STORY_TYPES  # noqa: E402
 from newsagent.telegram_ids import private_id  # noqa: E402
 from newsagent.runtime import channel_env, publication_allowed, handoff_path, memory_dir, profile_id, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 from newsagent.schedule import (  # noqa: E402
@@ -493,6 +494,8 @@ def write_critic_brief(run_dir: Path) -> Path:
     if draft:
         lines.append(f"ЧЕРНОВИК. Исходник `{image}`. Проверь новость и фото до оплаты. "
                      "Если всё верно, APPROVE_TEXT, затем проверь готовую обложку по новому брифу.")
+        lines.append("Прочитай надписи на всех кадрах, даже на обычном фото. Если важная подпись потеряна, "
+                     "не одобряй. Сверь, что время публикации не выдано за время съёмки.")
         lines.append("Сравни с исходником. Понятны действие, причина реакции, величина и период? "
                      "Верни потерянный смысл и естественные слова. Для рекорда проверь основание и масштаб. "
                      "В рейтинге сверь каждое место, участников и числа. Исправимое — REWORK fn-copy до оплаты.")
@@ -505,6 +508,11 @@ def write_critic_brief(run_dir: Path) -> Path:
         icon = "гербы клубов" if channel_config().get("crests") else channel_config()["icon"]
         tone = voice_config().get("tone", "") if voice_mode != "off" else ""
         lines.insert(1, f"{direction()} Заголовок — {icon}. Реплика — {voice_mode}. {tone}")
+    elif voice_config().get("tone") and (run_dir / "voice.json").exists() and read_json(run_dir / "voice.json").get("comment"):
+        lines.append("Тон реплики — " + voice_config()["tone"])
+    if kind.get("subtype") in STORY_TYPES:
+        lines.append("Сверь отдельно каждого героя, его действие, подпись и последовательность кадров. "
+                     "Соседство снимков не доказывает ответ, намерение или эмоцию. Не теряй контраст сцен.")
     if design.get("fallback") == "source":
         if design.get("fallback_reason") == "slot_budget":
             lines.append("Лимит минуты исчерпан. Для замены проверь её оригинал без обработки, включая все строки таблицы.")
@@ -1100,9 +1108,12 @@ def _keep_rhythm(items: list[dict]) -> list[str]:
             continue
         run_dir = resolve(item["run_dir"])
         voice = read_json(run_dir / "voice.json") if (run_dir / "voice.json").exists() else {}
-        if not voice.get("comment") or not voice_context(run_dir, "STATUS: ready")[0]:
+        if not voice.get("comment"):
             continue
-        write_json(run_dir / "voice.json", {"comment": None, "reason": "rhythm_previous_had_comment", "engine": "rule"})
+        skip, _ = voice_context(run_dir, "STATUS: ready")
+        if not skip:
+            continue
+        write_json(run_dir / "voice.json", {"comment": None, "reason": skip, "engine": "rule"})
         if summary(run_dir, None, None)["machine"] != "PASS":
             item["status"] = "machine_fail"
             run("lock_slot.py", "--run-dir", item["run_dir"], "--status", "skipped")

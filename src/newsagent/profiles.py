@@ -84,6 +84,21 @@ def _reference(root: Path, filename: str) -> None:
         raise ValueError("Референс должен быть изображением из assets/ или profiles/")
 
 
+def validate_voice(value: dict) -> None:
+    voice = _object(value, {"mode", "tone", "label", "gap", "rate"}, "voice")
+    if voice.get("mode", "fan") not in ("fan", "author", "off"):
+        raise ValueError("Режим реплики должен быть fan, author или off")
+    for key, size in (("label", 32), ("tone", 300)):
+        if key in voice:
+            _text(voice[key], f"voice.{key}", size)
+    rate = voice.get("rate", 100)
+    if type(rate) is not int or not 0 <= rate <= 100:
+        raise ValueError("voice.rate задаёт целую долю в процентах от 0 до 100")
+    gap = voice.get("gap", 1)
+    if type(gap) is not int or not 0 <= gap <= 20:
+        raise ValueError("voice.gap задаёт от 0 до 20 постов без реплики")
+
+
 def validate(data: dict, root: Path) -> None:
     _object(data, ALLOWED, "Профиль")
     if re.search(r"(?:t\.me/(?:\+|joinchat/)|tg://join|https?://[^\s]+/automations?/|Bearer\s+\S+)", str(data), re.I):
@@ -112,15 +127,7 @@ def validate(data: dict, root: Path) -> None:
     if data.get("score", "standard") not in ("standard", "points", "none"):
         raise ValueError("score должен быть standard, points или none")
     source_rows(data.get("sources"))
-    voice = _object(data.get("voice", {}), {"mode", "tone", "label", "gap"}, "voice")
-    if voice.get("mode", "fan") not in ("fan", "author", "off"):
-        raise ValueError("Режим реплики должен быть fan, author или off")
-    for key, size in (("label", 32), ("tone", 300)):
-        if key in voice:
-            _text(voice[key], f"voice.{key}", size)
-    gap = voice.get("gap", 1)
-    if type(gap) is not int or not 0 <= gap <= 20:
-        raise ValueError("voice.gap задаёт от 0 до 20 постов без реплики")
+    validate_voice(data.get("voice", {}))
     v = _object(data.get("visual"), VISUAL_KEYS, "visual")
     _text(v.get("footer"), "visual.footer", 28)
     for key in ("primary", "accent", "panel", "footer_color"):
@@ -146,7 +153,7 @@ def apply(base: dict, data: dict, name: str, root: Path) -> dict:
     validate(data, root)
     sport = data["sport"].strip().lower()
     football = sport in ("футбол", "football")
-    result = {**base, **data, "id": name, "football": football}
+    result = {**base, **data, "id": name, "football": football, "voice": data.get("voice", {})}
     result.setdefault("crests", football)
     result.setdefault("icon", "⚽" if football else "🏅")
     v = {"reference": "auto", **data["visual"]} if not football else data["visual"]

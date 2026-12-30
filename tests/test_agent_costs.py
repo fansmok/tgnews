@@ -71,7 +71,8 @@ def test_only_missing_voice_is_delegated_and_after_copy_never_calls_gemini(folde
     assert read_json(folder / "copy.json") == copy and not (folder / "copy-brief.md").exists()
 
 
-def test_fallback_uses_source_from_disk_and_respects_rhythm(folder):
+def test_fallback_uses_source_from_disk_and_respects_rhythm(folder, monkeypatch):
+    monkeypatch.setattr(write_voice, "voice_config", lambda: {"gap": 1})
     other = folder.parent / "R-20261221-1400-reg"
     write_json(other / "machine.json", {"status": "PASS"})
     write_json(other / "voice.json", {"comment": "⚡ — да\n🤔 — нет"})

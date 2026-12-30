@@ -25,10 +25,11 @@ from newsagent.copytext import (
 )
 from newsagent.emoji_sync import ALLOWED_PACKS
 from newsagent.editing import ranking_issue, short_ranking, wording_issue
-from newsagent.reactions import has_foreign_emoji, mismatched_reaction
-from newsagent.lexicon import is_roundup, load_lexicon, scope_issue
+from newsagent.reactions import fan_issue, has_foreign_emoji, mismatched_reaction, sensitive_story
+from newsagent.lexicon import find_ids, is_roundup, load_lexicon, scope_issue
 from newsagent.runtime import memory_dir, now_msk, parse_iso, profile_id, read_json, repo_root
 from newsagent.tg_sources import stale_reason
+from newsagent.vision import STORY_TYPES, picture_context_issue, unsupported_reaction
 
 GENERIC_TAGS = {
     "football",
@@ -277,6 +278,16 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
         scope = scope_issue(" ".join(str(story.get(k) or "") for k in ("title", "summary", "post_text")))
         if scope:
             _fail(checks, "scope", scope)
+    image = story.get("image_facts") or {}
+    if issue := picture_context_issue(image, rewritten):
+        _fail(checks, "wording", issue)
+    elif image.get("subtype") in STORY_TYPES:
+        for category in ("stars", "clubs"):
+            entries = lexicon.get(category) or []
+            expected = set(find_ids(" ".join(facts), entries))
+            if expected.difference(find_ids(rewritten, entries)):
+                _fail(checks, "wording", "Восстанови имена участников и названия команд из подписей кадров.")
+                break
     if telegram:
         if issue := wording_issue(source_text, " ".join([title, *paragraphs])):
             _fail(checks, "wording", issue)
@@ -319,7 +330,11 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
     comment = (voice.get("comment") or "").strip()
     comment_people = invented_persons(comment, f"{rewritten}\n{source_text}") if comment else []
     mode = voice_config().get("mode", "fan")
-    if comment and mode == "off":
+    if comment and (sensitive_story(story, copy) or voice_config().get("rate") == 0):
+        _fail(checks, "comment", "для этой новости реплики и опросы исключены")
+    elif comment and unsupported_reaction(image, comment):
+        _fail(checks, "comment", "не приписывай герою реакцию по снимку")
+    elif comment and mode == "off":
         _fail(checks, "comment", "комментарии выключены для этого канала")
     elif comment and mode == "author" and (voice.get("reason") != "author" or not valid_author_comment(comment)):
         _fail(checks, "comment", "нужна короткая авторская оценка без подписи, реакций и опроса")
@@ -329,6 +344,8 @@ def machine_check(run_dir: Path, *, draft: bool = False) -> dict:
         _fail(checks, "comment", f"смеющийся знак под согласием: {mismatched_reaction(comment)}")
     elif comment_people:
         _fail(checks, "comment", "в реплике человек не из новости: " + ", ".join(comment_people))
+    elif comment and mode == "fan" and fan_issue(comment, voice.get("reason", "")):
+        _fail(checks, "comment", "нужна одна короткая строка или опрос с двумя разными реакциями и позициями")
     elif comment and len(comment) > 200:
         _fail(checks, "comment", "longer than 200")
     else:

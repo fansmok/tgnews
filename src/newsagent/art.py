@@ -7,7 +7,7 @@ import re
 from newsagent.branding import badge_label, brand_spec, pick_template
 from newsagent.channel import footer, palette_phrase, reference_look, topic, visual
 from newsagent.lexicon import match_scores
-from newsagent.vision import is_infographic, label_for
+from newsagent.vision import STORY_TYPES, is_infographic, label_for
 
 # В запрос попадает только выбранная постановка. Свет и палитру задаёт профиль.
 PHOTO_LAYOUT = {
@@ -62,6 +62,8 @@ _VARIANTS = {
 }
 
 BOARD_LAYOUT = {
+    "collage": "Фотоколлаж. Сохрани число кадров Image 2, их взаимное положение, масштаб и контраст сцен. Тонкий цветной разделитель между ними. Не объединяй людей в общую сцену. Каждая подпись строго на своём кадре в исходном порядке.",
+    "captioned": "Фотокарточка. Сохрани сюжет и место действия Image 2. Впиши смысловую подпись в свободное пространство рядом с её героем.",
     "standings": "Турнирная таблица. Единая шапка столбцов, названия команд по левому краю, все числовые колонки по правому. Выдели очки жирным. Очки на контрастной продольной полосе. Чередуй два близких тона строк. Цветовые зоны только по исходнику.",
     "ranking": "Рейтинг. Единая вертикаль мест, широкая колонка имён и ровный правый край значений. Места на контрастном корешке, у лидера световой кант. Сохрани одинаковые места и знаки изменения стоимости.",
     "nominees": "Претенденты. Мозаика коллекционных карточек. Равные ячейки, одинаковый масштаб портретов, фамилия под своим лицом. Не назначай победителя, не добавляй мест.",
@@ -129,7 +131,7 @@ def reference_style(template: str, badge: str, kind: dict, size: tuple[int, int]
     """Выбор для сюжета стабилен при повторном запуске и не требует классификатора."""
     width, height = size
     if template == "infographic":
-        return "tactics"
+        return "feature" if kind.get("subtype") in STORY_TYPES else "tactics"
     if (template in {"quote", "insider", "urgent", "scandal"} or kind.get("kind") == "screenshot"
             or badge in {"ПАМЯТИ", "КАРЬЕРА", "ТРАВМА", "ОТСТАВКА", "ЗАЯВЛЕНИЕ"}):
         return "feature"
@@ -379,8 +381,20 @@ def infographic_prompt(kind: dict, headline: str, *, model: dict | None = None, 
     subtype = kind.get("subtype") or "other"
     rows = board_rows(kind)
     text = cover_text({}, {"title": headline}, "infographic", {}, kind)
-    style = (layout or {}).get("reference_style") or ("tactics" if "tactics" in visual().get("references", {}) else "stadium")
+    preferred = "feature" if subtype in STORY_TYPES else "tactics"
+    style = (layout or {}).get("reference_style") or (preferred if preferred in visual().get("references", {}) else "stadium")
     dense = len(rows) > 8 or max(len(row.split("|")) for row in rows) > 5
+    if subtype in STORY_TYPES:
+        return "\n".join([
+            *_brief(model, style, True),
+            BOARD_LAYOUT[subtype],
+            "Сохрани лица, жесты, эмоции и предметы оригинала, не переставляй блоки. Без инсценировки ответа, стрелок, табло и добавочных наград.",
+            ("Плотная сетка кадров. " if dense else "") + "Общая цветокоррекция, локальное затемнение под белой кириллицей. "
+            "Компактная шапка Montserrat ExtraBold. Оставь лица открытыми, крупные подписи выровняй по одной базовой линии.",
+            *_lettering(text, "infographic", model),
+            "Область данных — подписи по порядку, одна строка на кадр. Напечатай каждую дословно один раз, с переносами внутри своего кадра.",
+            *rows,
+        ])
     from_caption = kind.get("board_origin") == "caption"
     lines = _brief(model, style, True, from_caption=from_caption) + [
         ("Image 2 — атмосферный фон, затемни его за текстом. Данные только из списка ниже. "

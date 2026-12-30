@@ -96,7 +96,7 @@ def test_attendance_pipeline_keeps_the_news_and_creates_data_art(tmp_path, monke
     monkeypatch.setattr(inspect_photo, "analyze", lambda *_: {"kind": "photo", "news_in_image": False})
     monkeypatch.setattr(inspect_photo, "read_board", lambda *_a, **_kw: pytest.fail("photo has no table"))
     monkeypatch.setattr(write_copy, "generate_json", lambda *_a, **_kw: pytest.fail("unnecessary rewrite"))
-    monkeypatch.setattr(write_voice, "generate_json", lambda *_a, **_kw: pytest.fail("unnecessary reaction"))
+    monkeypatch.setattr(write_voice, "generate_json", lambda *_a, **_kw: ({"comment": "🤔 — Теперь бы такой же аншлаг в будни", "reason": "cheer"}, "test"))
     assert inspect_photo.main() == inspect_photo.main() == 0
     assert write_copy.main() == write_voice.main() == place_emoji.main() == 0
     story = read_json(tmp_path / "story.json")
@@ -110,7 +110,8 @@ def test_attendance_pipeline_keeps_the_news_and_creates_data_art(tmp_path, monke
     assert result["status"] == "PASS", {k: v for k, v in result["checks"].items() if v["status"] == "FAIL"}
     plain = result["caption"]["plain"]
     assert "Фонбет" not in plain and "🆕" not in plain
-    assert plain.split("\n\n")[1:] == copy["paragraphs"]
+    assert plain.split("\n\n")[1:-1] == copy["paragraphs"]
+    assert plain.endswith("такой же аншлаг в будни")
     assert plain.index("72 978") < plain.index("57 777") < plain.index("52 150")
     assert "8 апреля" in plain and "РПЛ" in plain
     for model in flux.MODELS[1:]:

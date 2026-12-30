@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from newsagent.profiles import apply, automatic_grid, source_rows
+from newsagent.profiles import apply, automatic_grid, source_rows, validate_voice
 from newsagent.runtime import channel_env, profile_id, read_json, repo_root
 
 _CACHE: dict | None = None
@@ -19,6 +19,7 @@ def load() -> dict:
         base = read_json(root / "shared" / "channel.json")
         name = profile_id()
         if name == "football":
+            validate_voice(base.get("voice", {}))
             _CACHE = base
         else:
             path = root / "profiles" / f"{name}.json"

@@ -174,6 +174,48 @@ def split_comment(text: str) -> tuple[list[dict], bool]:
     return parts, foreign
 
 
+_SENSITIVE = re.compile(
+    r"\b(?:погиб\w*|гибел\w*|сконча\w*|умер(?:ла|ло|ли)?|смерт\w*|траур\w*|трагеди\w*|трагическ\w*|"
+    r"соболезн\w*|похорон\w*|памяти|минут\w* молчания|не стало|уш[её]л из жизни|ушл[аи] из жизни|уш[её]л от нас|простил\w* с телом|"
+    r"травм\w*|повреждени\w*|перелом\w*|разрыв\w* (?:связ\w*|крест\w*|мышц\w*)|сотрясени\w*|"
+    r"диагноз\w*|операци\w*|реанимаци\w*|госпитал\w*|больниц\w*|болезн(?:ь|и|ью|ей|ям|ями|ях)|онколог\w*|рак(?:а|ом)?|"
+    r"инфаркт\w*|инсульт\w*|остановк\w* сердца|суицид\w*|самоубий\w*|депресси\w*|"
+    r"нападени[ея] на (?:людей|болельщ\w*|игрок\w*)|избиени\w*|избил\w*|домогательств\w*|"
+    r"насили\w*|изнасил\w*|убий\w*|убит\w*|жертв\w*|пострада\w*|ранени\w*|дтп|авари\w*|катастроф\w*|"
+    r"теракт\w*|обстрел\w*|взрыв\w*|пожар\w*|землетрясени\w*|войн[аыейу]|несовершеннолет\w*|дет(?:и|ям|ей|ьми)|реб[её]н\w*|"
+    r"died|death|killed|injur\w*|passed away|mourning|condolences|hospitali\w*|abuse|cancer|suicide)\b", re.I,
+)
+
+
+def sensitive_story(story: dict, copy: dict) -> bool:
+    """Молчание важнее процента. Проверяем также исходник и подписи до сокращений редактора."""
+    image = story.get("image_facts") or {}
+    quote = copy.get("quote")
+    content = [story.get(k) for k in ("title", "summary", "post_text")]
+    content.extend([image.get("summary_ru"), image.get("facts"), copy.get("title"), copy.get("paragraphs"),
+                    quote.get("text") if isinstance(quote, dict) else quote, copy.get("source_text")])
+    return story.get("action") in {"injury", "memorial"} or any(_SENSITIVE.search(str(v)) for v in content if v)
+
+
+def fan_issue(comment: str, reason: str) -> str:
+    """У опроса две разные кнопки-реакции. Обычная реплика умещается в одну строку."""
+    lines = comment.strip().splitlines()
+    if len(lines) == 1 and reason != "poll":
+        if (len(comment) > 110 or not re.search(r"\w", comment)
+                or re.search(r"^(?:ну и |а )?(?:как вам|что думаете|согласны|ваше мнение)\W*$", comment, re.I)):
+            return "invalid_one_liner"
+        return ""
+    if len(lines) not in (2, 3) or (len(lines) == 3 and not lines[0].strip().endswith("?")):
+        return "invalid_poll"
+    options = [line.partition("—") for line in lines[-2:]]
+    signs = {_plain(head.strip()) for head, _, _ in options}
+    choices = {re.sub(r"\W", "", tail.casefold()) for _, _, tail in options}
+    if (len(signs) != 2 or not signs.issubset(reaction_table()) or len(choices) != 2 or "" in choices
+            or any(any("custom_emoji_id" in part for part in split_comment(tail)[0]) for _, _, tail in options)):
+        return "invalid_poll"
+    return ""
+
+
 def generic_cheer(comment: str) -> bool:
     """Убираем пустую похвалу. Многострочный опрос проверяется отдельно."""
     if not comment or "\n" in comment.strip() or re.search(r"\d", comment):

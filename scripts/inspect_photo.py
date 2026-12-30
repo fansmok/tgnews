@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from newsagent.editing import caption_board  # noqa: E402
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.runtime import load_dotenv, read_json, repo_root, write_json  # noqa: E402
-from newsagent.vision import analyze, classify_source_board, is_infographic, label_for, needs_translation, read_board  # noqa: E402
+from newsagent.vision import STORY_TYPES, complete_captions, analyze, classify_source_board, is_infographic, label_for, needs_translation, read_board  # noqa: E402
 
 
 def main() -> int:
@@ -48,7 +48,18 @@ def main() -> int:
             and analysis.get("subtype") != "quote" and (board := caption_board(story))):
         analysis.update(board)
         visual = "infographic"
-    if (visual == "infographic" and os.environ.get("KIE_API_KEY", "").strip()
+    if not analysis.get("board_from_source") and not (run_dir / "design.json").exists():
+        # У сюжетной карточки нет второй таблицы. Берём все подписи из первого чтения.
+        if analysis.get("subtype") in STORY_TYPES:
+            if complete_captions(analysis):
+                analysis.update(board_from_source=True, board_origin="vision")
+            else:
+                analysis.update(needs_source_board=True, data_complete=False, facts=[], numbers=[])
+        elif visual == "photo" and analysis.get("engine") == "heuristic" and analysis.get("check_context"):
+            analysis.update(needs_source_board=True, context_unverified=True)
+        if analysis.get("needs_source_board") and not reused:
+            (run_dir / "source-board.json").unlink(missing_ok=True)
+    if (visual == "infographic" and not analysis.get("needs_source_board") and os.environ.get("KIE_API_KEY", "").strip()
             and not analysis.get("board_from_source") and not (run_dir / "design.json").exists()):
         # Построчное чтение нужно до написания текста. Эти же строки пойдут
         # в запрос Kie и независимую сверку готовой карточки.

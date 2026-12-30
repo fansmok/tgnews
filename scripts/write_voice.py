@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from newsagent.channel import file as channel_file  # noqa: E402
 from newsagent.channel import prompt_rules, topic, valid_author_comment, voice as voice_config  # noqa: E402
 from newsagent.copytext import invented_persons  # noqa: E402
 from newsagent.gemini import GeminiUnavailable, generate_json  # noqa: E402
-from newsagent.reactions import ALLOWED_REACTIONS, clean_comment, generic_cheer  # noqa: E402
+from newsagent.reactions import ALLOWED_REACTIONS, clean_comment, fan_issue, generic_cheer, mismatched_reaction, sensitive_story  # noqa: E402
 from newsagent.runtime import load_dotenv, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 SCHEMA = {
@@ -73,25 +74,38 @@ def previous_post(run_dir: Path) -> dict | None:
     return read_json(history[0]) if history else None
 
 
+def selected(story: dict, rate: int) -> bool:
+    """Устойчивая выборка без общей памяти между запусками и без повторного броска на REWORK."""
+    key = str(story.get("url") or story.get("post_text") or story.get("title") or "").strip()
+    if not key or rate in (0, 100):
+        return rate > 0
+    return int.from_bytes(hashlib.sha256(key.encode()).digest(), "big") % 100 < rate
+
+
 def voice_context(run_dir: Path, soul: str) -> tuple[str, list[str]]:
     """У предыдущего поста может не быть реплики. Знаки берём из последнего опроса."""
     settings = voice_config()
     if settings.get("mode") == "off":
         return "voice_disabled", []
-    copy_path = run_dir / "copy.json"
-    if settings.get("mode", "fan") == "fan" and copy_path.is_file():
-        try:
-            engine = read_json(copy_path).get("engine")
-        except (ValueError, OSError, AttributeError):
-            engine = None
-        if engine == "source_ranking":
-            return "ranking_without_comment", []
     if "STATUS: ready" not in soul:
         return "voice_not_configured", []
+    story_path, copy_path = run_dir / "story.json", run_dir / "copy.json"
+    story = read_json(story_path) if story_path.is_file() else {}
+    try:
+        copy = read_json(copy_path) if copy_path.is_file() else {}
+    except (ValueError, OSError):
+        copy = {}
+    copy = copy if isinstance(copy, dict) else {}
+    if sensitive_story(story, copy):
+        return "sensitive_story", []
+    if not selected(story, settings.get("rate", 100)):
+        return "voice_rate", []
+    if "rate" not in settings and settings.get("mode", "fan") == "fan" and copy.get("engine") == "source_ranking":
+        return "ranking_without_comment", []
     for index, path in enumerate(_history(run_dir)):
         comment = read_json(path).get("comment")
         if comment:
-            if index < settings.get("gap", 1):
+            if index < settings.get("gap", 0 if "rate" in settings else 1):
                 return "rhythm_previous_had_comment", []
             return "", used_symbols(comment)
     return "", []
@@ -110,11 +124,12 @@ def voice_rules(soul: str, avoid: list[str] | None = None) -> str:
                 "Объясни её конкретной деталью. До 160 символов без заголовка, опроса и эмодзи. "
                 "Не придумывай цифры, мотивы, цитаты, сравнения, личный опыт или прогнозы. "
                 "При трагедии, травме или отсутствии основания оставь comment пустым. reason — author или not_needed.")
-    if tone:
-        soul = prompt_rules(soul).replace("Можно иронично, на «ты» только к герою.", "") + f"\nТон — {tone}."
-    avoid_line = f"Последние реакции {' '.join(avoid)}. Выбери другие." if avoid else ""
-    return f"""{prompt_rules(soul)}
-Только реакции Telegram из списка: {' '.join(ALLOWED_REACTIONS)}
+    goal = ("Добавь подходящую реплику, если тема уместна. " if "rate" in settings else
+            "Добавь реплику только при ярком поводе. ")
+    avoid_line = f"Последние реакции {' '.join(avoid)}. Смени знаки и формат, если уместно." if avoid else ""
+    return f"""{goal}Тон — {tone or 'живо, с лёгкой иронией'}.
+{prompt_rules(soul)}
+Разрешены реакции Telegram по смыслу:
 {REACTION_MEANING}
 {avoid_line}""".strip()
 
@@ -133,7 +148,7 @@ def prompt(copy: dict, soul: str, avoid: list[str] | None = None) -> str:
 """
 
 
-def normalize(data: dict, model: str) -> dict:
+def normalize(data: dict, model: str, copy: dict | None = None) -> dict:
     comment = str(data.get("comment") or "").strip()
     reason = str(data.get("reason") or "").strip() or "not_needed"
     if not comment:
@@ -149,6 +164,20 @@ def normalize(data: dict, model: str) -> dict:
         return {"comment": None, "reason": "invalid_author_comment", "engine": "rule", "model": model}
     if len(comment) > 200:
         return {"comment": None, "reason": "too_long", "engine": "rule", "model": model}
+    issue = ""
+    if voice_config().get("mode", "fan") == "fan":
+        issue = fan_issue(comment, reason)
+        if mismatched_reaction(comment):
+            issue = "mismatched_reaction"
+        reason = "poll" if "\n" in comment else "cheer"
+    if copy and not issue:
+        quote = copy.get("quote") or {}
+        known = "\n".join([copy.get("title") or "", *copy.get("paragraphs", []),
+                           quote.get("text") or "", quote.get("author") or ""])
+        if invented_persons(comment, known):
+            issue = "outsider_name"
+    if issue:
+        return {"comment": None, "reason": issue, "engine": "rule", "model": model}
     return {"comment": comment, "reason": reason, "engine": "gemini", "model": model}
 
 
@@ -169,21 +198,10 @@ def main() -> int:
         return 0
     if voice_path.exists():
         previous_voice = read_json(voice_path)
-        if previous_voice.get("reason") != "gemini_unavailable":
+        if not previous_voice.get("_stub") and previous_voice.get("reason") != "gemini_unavailable":
             print("voice reused")
             return 0
     copy = read_json(run_dir / "copy.json")
-    quote = copy.get("quote") or {}
-    known = "\n".join(
-        part
-        for part in (
-            copy.get("title") or "",
-            "\n".join(copy.get("paragraphs") or []),
-            quote.get("text") or "",
-            quote.get("author") or "",
-        )
-        if part
-    )
     request = prompt(copy, soul, avoid)
     rework = run_dir / "rework.json"
     if rework.exists():
@@ -195,14 +213,7 @@ def main() -> int:
     except GeminiUnavailable as exc:
         print(f"gemini_unavailable {exc}")
         return 3
-    voice = normalize(data, model)
-    if voice.get("comment") and invented_persons(voice["comment"], known):
-        voice = {
-            "comment": None,
-            "reason": "outsider_name",
-            "engine": "rule",
-            "model": voice.get("model") or model,
-        }
+    voice = normalize(data, model, copy)
     write_json(run_dir / "voice.json", voice)
     print(f"voice via {model}")
     return 0

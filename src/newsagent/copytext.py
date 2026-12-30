@@ -197,6 +197,8 @@ _NOT_A_PERSON = {
     "чемпионов",
     "чемпионат",
     "чемпионата",
+    "через",
+    "спустя",
     "чтобы",
 }
 
@@ -212,7 +214,8 @@ def invented_persons(text: str, source: str) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
     for match in re.finditer(r"[А-ЯЁA-Z][а-яёa-z]{3,}", text or ""):
-        if match.start() == 0 or text[match.start() - 1] in ".!?\n":
+        prefix = text[:match.start()].rstrip(" \t")
+        if not prefix or prefix[-1] in ".!?\n" or re.fullmatch(r"[^\w]*", prefix.split("\n")[-1]):
             continue
         word = match.group(0)
         key = word.lower().replace("ё", "е")
@@ -228,7 +231,7 @@ def invented_persons(text: str, source: str) -> list[str]:
 
 # Строка-самопиар: канал, мессенджер, соцсеть, призыв подписаться. Не новость.
 _PLUG_ANY = re.compile(
-    r"(?:наш(?:и|его|ему|ем|ём)?\s+канал\w*|наши\s+каналы|соцсет\w*|^подпис\w*|^@[a-z0-9_]{3,}$"
+    r"(?:наш(?:и|его|ему|ем|ём)?\s+канал\w*|наши\s+каналы|^(?:мы в )?соцсет\w*|\bнаш(?:и|их|им|ими|ей)? (?:в )?соцсет\w*|^подпис\w*|^@[a-z0-9_]{3,}$"
     r"|^(?:видео|фото|источник)\s*:|^текстом на сайте$|^ссылка\b)",
     re.IGNORECASE,
 )

@@ -42,7 +42,7 @@ def from_brief(base: dict, brief: str) -> dict:
     fields = {
         **{k: string for k in ("name", "sport", "topic", "icon", "editorial")},
         "voice": {"type": "OBJECT", "properties": {"mode": {"type": "STRING", "enum": ["fan", "author", "off"]},
-                  "tone": string, "label": string, "gap": {"type": "INTEGER"}}, "required": ["mode"]},
+                  "tone": string, "label": string, "gap": {"type": "INTEGER"}, "rate": {"type": "INTEGER"}}, "required": ["mode"]},
         "visual": {"type": "OBJECT", "properties": palette, "required": list(palette)},
         "include": words, "exclude": words, "prioritize": words, "crests": {"type": "BOOLEAN"},
         "score": {"type": "STRING", "enum": ["standard", "points", "none"]},
@@ -54,7 +54,7 @@ def from_brief(base: dict, brief: str) -> dict:
 Одна строка на текстовое поле. topic до 120 знаков, editorial до 500. icon — один спортивный эмодзи.
 include — до 20 слов или фраз темы с вариантами имён. Звёздочка для окончаний только в конце слова.
 exclude — ложные совпадения. prioritize — важные события. Гербы crests допустимы только для футбола.
-score points для баскетбола, none для спорта без счёта, иначе standard. voice.gap 0–20, tone до 300, label до 32.
+score points для баскетбола, none для спорта без счёта, иначе standard. voice.rate 0–100 процентов уместных новостей. voice.gap 0–20 постов между репликами (0 для частых реплик), tone до 300, label до 32.
 Цвета #RRGGBB, тёмный panel, контрастный accent, footer до 28, look до 360 про свет, фактуру и инвентарь.
 windows и hours верни, только если указано. Формат окон ["10:00","13:30-14:30"], часы поиска [8,20,36].
 Пожелания
