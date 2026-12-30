@@ -2358,6 +2358,60 @@ category: other
 - fixed
 - Штатный story_fallback после второй попытки Cursor. Слот 21:00: до 12 замен из‑за дублей в канале и брака — pick_story отсекает channel_duplicate и stale до копирайта; kind=cursor_fallback не будит фиксера.
 
+## INC-20261230-1946-fn-copy-other-cc8d8efbe2
+status: fixed
+run_date: 2026-12-30
+role: fn-copy
+run_id: R-20261230-2100-ad_
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил copy.json, voice.json
+
+### How the agent recovered this run
+- story_fallback и правила голоса
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- При частичном copy без voice `fallback-attempts` сразу шёл в recover: `_cursor_copy_pending` даёт needs_llm_copy на остаток, recover только без прогресса.
+
+## INC-20261230-1952-fn-copy-other-73f98968a1
+status: fixed
+run_date: 2026-12-30
+role: fn-copy
+run_id: R-20261230-2100-ad_
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил voice.json
+
+### How the agent recovered this run
+- story_fallback и правила голоса
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Тот же сбой: voice не дошёл до второго брифа fn-copy; после правки gate остаток voice.json запрашивает отдельно.
+
 ## INC-20261230-1922-fn-copy-other-53a0587f94
 status: fixed
 run_date: 2026-12-30
