@@ -2248,3 +2248,30 @@ category: other
 ### Fixer resolution
 - fixed
 - HTTP не подключился, fallback TCP на Cloud Agent получил ответ прокси «HTTP» (1347703872 bytes) и замаскировал сбой. В Cloud (`CURSOR_AGENT`) auto ходит только по MTProto/HTTP; ошибка TCP-прокси не перекрывает исходную.
+
+## INC-20261230-0909-fn-copy-other-a3bb1c5a15
+status: fixed
+run_date: 2026-12-30
+role: fn-copy
+run_id: R-20261230-1000-reg
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил copy.json
+
+### How the agent recovered this run
+- story_fallback и правила голоса
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Заготовка copy с title из story и `_stub`: пустой title больше не считается готовым; бриф и fn-copy требуют запись на диск и снятие `_stub`.

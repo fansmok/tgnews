@@ -38,6 +38,8 @@ def _artifact(path: Path) -> dict:
 
 
 def _valid_copy(data: dict) -> bool:
+    if data.get("_stub"):
+        return False
     quote = data.get("quote")
     return (
         isinstance(data.get("title"), str) and bool(data["title"].strip())
@@ -57,11 +59,22 @@ def _valid_voice(voice: dict) -> bool:
 
 
 def _seed_cursor_stubs(folder: Path, missing: list[str]) -> None:
-    """Пустые JSON на диске: Cursor чаще дописывает файл, чем создаёт с нуля."""
+    """Заготовки на диске: заголовок из story, _stub снимает Cursor после дописывания."""
+    from newsagent.copytext import strip_emoji
+
+    story = _artifact(folder / "story.json")
     if "copy.json" in missing and not _valid_copy(_artifact(folder / "copy.json")):
+        title = strip_emoji(str(story.get("title") or "").strip())
         write_json(
             folder / "copy.json",
-            {"title": "", "paragraphs": [], "bold_spans": [], "quote": None, "engine": "cursor"},
+            {
+                "title": title,
+                "paragraphs": [],
+                "bold_spans": [],
+                "quote": None,
+                "engine": "cursor",
+                "_stub": True,
+            },
         )
     if "voice.json" in missing and not _valid_voice(_artifact(folder / "voice.json")):
         write_json(
@@ -157,7 +170,8 @@ def prepare_fallback(folder: Path) -> list[str]:
     lines = [
         "Запиши только " + ", ".join(missing),
         f"Каталог выпуска: {folder.resolve()}",
-        "Заполни заготовки copy.json и voice.json в этом каталоге; пустой title или ответ только в чате — сбой.",
+        "Перезапиши copy.json и voice.json в каталоге выпуска инструментом записи на диск; ответ только в чате — сбой.",
+        "В copy.json сними _stub (удали поле или поставь false), допиши quote и bold_spans по источнику.",
         direction() or f"Тема — {topic()}",
     ]
     if "source-board.json" in missing:

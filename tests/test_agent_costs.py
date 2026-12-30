@@ -151,9 +151,25 @@ def test_malformed_fallback_has_a_stop_condition(folder, monkeypatch):
 def test_prepare_fallback_seeds_stubs_and_run_dir_path(folder):
     assert set(prepare_fallback(folder)) == {"copy.json", "voice.json"}
     stub = read_json(folder / "copy.json")
-    assert stub["engine"] == "cursor" and stub["title"] == ""
+    assert stub["engine"] == "cursor" and stub["title"] == "У «Милана» новый тренер"
+    assert stub.get("_stub") is True
     brief = (folder / "copy-brief.md").read_text()
-    assert str(folder.resolve()) in brief and "заготовки" in brief.lower()
+    assert str(folder.resolve()) in brief and "_stub" in brief
+
+
+def test_stub_copy_is_not_valid_until_cursor_finishes(folder):
+    write_json(
+        folder / "copy.json",
+        {"title": "У «Милана» новый тренер", "paragraphs": [], "bold_spans": [], "quote": None,
+         "engine": "cursor", "_stub": True},
+    )
+    assert prepare_fallback(folder) == ["copy.json", "voice.json"]
+    write_json(
+        folder / "copy.json",
+        {"title": "У «Милана» новый тренер", "paragraphs": [], "bold_spans": [], "quote": None, "engine": "cursor"},
+    )
+    write_json(folder / "voice.json", {"comment": None, "reason": "not_needed", "engine": "cursor"})
+    assert not prepare_fallback(folder)
 
 
 @pytest.mark.parametrize("replacement,limit", [(False, 2), (True, 1)])
