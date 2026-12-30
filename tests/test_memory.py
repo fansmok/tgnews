@@ -406,6 +406,27 @@ def test_karl_angles_are_one_story(tmp_path):
     assert is_duplicate(conn, kane)[0] is False
 
 
+def test_story_channel_clash_skips_before_copy():
+    from datetime import datetime
+
+    from newsagent.memory import MSK, story_channel_clash
+
+    publish_at = datetime(2026, 12, 30, 21, 0, tzinfo=MSK)
+    item = {
+        "title": "Гарри Кейн сообщил, что новый контракт с «Баварией» чрезвычайно близок",
+        "summary": "",
+    }
+    posts = [
+        {
+            "text": "Новый контракт Кейна с «Баварией» крайне близок и будет оформлен в ближайшие дни",
+            "date": publish_at,
+        }
+    ]
+    assert story_channel_clash(posts, item, publish_at)
+    other = {"title": "«Милан» сменил тренера", "summary": "Клуб официально объявил об уходе"}
+    assert not story_channel_clash(posts, other, publish_at)
+
+
 def test_post_duplicate_matches_channel_titles():
     from newsagent.memory import post_duplicate
 

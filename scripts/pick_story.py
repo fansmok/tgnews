@@ -10,8 +10,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from newsagent.channel import sources as channel_sources  # noqa: E402
 from newsagent.editor import cached_ratings, final_score  # noqa: E402
-from newsagent.memory import connect, is_duplicate, pick_story_record, recent_titles  # noqa: E402
-from newsagent.runtime import memory_dir, file_lock, iso, load_dotenv, now_msk, read_json, repo_root, write_json  # noqa: E402
+from newsagent.memory import connect, is_duplicate, pick_story_record, recent_titles, story_channel_clash  # noqa: E402
+from newsagent.runtime import memory_dir, file_lock, iso, load_dotenv, now_msk, parse_iso, read_json, repo_root, write_json  # noqa: E402
 
 BATCH_URLS = "batch-urls.json"
 
@@ -49,6 +49,22 @@ def select_unskipped(pool: list[dict], limit: int, rate, claim) -> tuple[dict | 
     return None, {}, engine
 
 
+def channel_posts_for_pick(run_dir: Path) -> tuple:
+    plan_path = run_dir / "slot-plan.json"
+    if not plan_path.exists():
+        return None, []
+    publish_at = parse_iso(read_json(plan_path)["publish_at"])
+    try:
+        from newsagent.ads_watch import adopt_channel  # noqa: WPS433
+
+        adopted = adopt_channel(include_posts=True)
+        if adopted.get("status") == "ok":
+            return publish_at, list(adopted.get("posts") or [])
+    except Exception:
+        pass
+    return publish_at, []
+
+
 def remember_batch_url(url: str) -> None:
     path = memory_dir(repo_root()) / BATCH_URLS
     with file_lock(path.with_suffix(".lock")):
@@ -76,6 +92,7 @@ def main() -> int:
         exclude = set(read_json(exclude_path).get("urls") or [])
     exclude |= batch_urls()
     conn = connect(memory_dir(repo_root()) / "news.db")
+    publish_at, channel_posts = channel_posts_for_pick(run_dir)
     skipped = []
     pool: list[dict] = []
     limit = shortlist_size()
@@ -87,6 +104,11 @@ def main() -> int:
         if duplicate:
             skipped.append({"url": item["url"], "reason": reason})
             continue
+        if channel_posts and publish_at:
+            clash = story_channel_clash(channel_posts, item, publish_at)
+            if clash:
+                skipped.append({"url": item["url"], "reason": f"channel:{clash}"})
+                continue
         pool.append(item)
     if not pool:
         write_json(

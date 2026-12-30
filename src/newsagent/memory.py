@@ -786,5 +786,25 @@ def channel_duplicate(plain: str, post: dict, publish_at: datetime) -> str:
     return reason
 
 
+def story_plain(item: dict) -> str:
+    """Заголовок и первый абзац источника — прокси готового поста до копирайта."""
+    title = (item.get("title") or "").strip()
+    summary = (item.get("summary") or "").strip()
+    lead = summary.split("\n", 1)[0].strip() if summary else ""
+    return "\n".join(part for part in (title, lead) if part)
+
+
+def story_channel_clash(posts: list[dict], item: dict, publish_at: datetime) -> str:
+    """Сюжет из ленты уже есть в канале — отсекаем на pick_story, до копирайта и Kie."""
+    plain = story_plain(item)
+    if not plain:
+        return ""
+    for post in posts:
+        reason = channel_duplicate(plain, post, publish_at)
+        if reason:
+            return reason
+    return ""
+
+
 def url_hash(url: str) -> str:
     return hashlib.sha256(canonical_url(url).encode("utf-8")).hexdigest()[:16]
