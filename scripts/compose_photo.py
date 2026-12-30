@@ -269,6 +269,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                         if not out.is_file():
                             return fail("генератор вернул результат без файла")
                     except ClaimBlocked:
+                        if replacement_allowed(run_dir):
+                            return original_photo(reason, spent=True)
                         return fail("новость уже зарезервирована для другой минуты")
                     except SlotSpent:
                         return original_photo("единственная попытка этой минуты уже использована", spent=True)
@@ -277,6 +279,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                             return original_photo(_error(inner_exc))
                         return fail(_error(inner_exc))
                 else:
+                    if replacement_allowed(run_dir):
+                        return original_photo(reason, spent=True)
                     return fail("новость уже зарезервирована для другой минуты")
             except SlotSpent:
                 return original_photo("единственная попытка этой минуты уже использована", spent=True)
@@ -285,6 +289,8 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
                     return original_photo(_error(retry_exc))
                 return fail(_error(retry_exc))
         elif reason == "duplicate":
+            if replacement_allowed(run_dir):
+                return original_photo(reason, spent=True)
             return fail("новость уже зарезервирована для другой минуты")
         else:
             return stop_cover(reason)
