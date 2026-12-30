@@ -98,6 +98,20 @@ def publication_allowed() -> bool:
     return name == "football" or os.environ.get(key, default).strip().lower() == "yes"
 
 
+def publication_for_run(run_dir: Path) -> bool | None:
+    """Режим публикации выпуска: True/False для compose, None — реальная смена live/dry."""
+    context_path = run_dir / "context.json"
+    opened = read_json(context_path).get("publish_allow") if context_path.is_file() else None
+    live = publication_allowed()
+    if opened is None:
+        return live
+    if opened is live:
+        return live
+    if opened and not live and os.environ.get("PUBLISH_ALLOW", "").strip().lower() != "yes":
+        return True
+    return None
+
+
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 

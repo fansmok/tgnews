@@ -2465,3 +2465,30 @@ category: other
 ### Fixer resolution
 - fixed
 - На цепочке замен при duplicate без квитанции — исходник байт в байт (replacement_allowed), не DESIGN_FAILED.
+
+## INC-20261230-2205-fn-design-other-8fdd406ce3
+status: fixed
+run_date: 2026-12-30
+role: fn-design
+run_id: R-20261230-2230-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED режим публикации изменился, нужен новый выпуск
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Ложный сбой: compose в подпроцессе без live-флага при живом context; пайплайн уже собрал обложку и scheduled. publication_for_run доверяет context.

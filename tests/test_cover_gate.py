@@ -408,6 +408,23 @@ def test_real_approval_is_bound_to_channel_slot_and_current_files(tmp_path, call
     assert checks.approved_cover_run(folder) and not calls
 
 
+def test_publication_for_run_trusts_live_context_without_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "repo_root", lambda: tmp_path)
+    monkeypatch.delenv("PUBLISH_ALLOW", raising=False)
+    folder = news(tmp_path)
+    write_json(folder / "context.json", {"profile": "football", "run_id": folder.name, "publish_allow": True})
+    assert runtime.publication_for_run(folder) is True
+    assert runtime.publication_allowed() is False
+
+
+def test_publication_for_run_blocks_dry_run_opened_under_live_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "repo_root", lambda: tmp_path)
+    monkeypatch.setenv("PUBLISH_ALLOW", "yes")
+    folder = news(tmp_path)
+    write_json(folder / "context.json", {"profile": "football", "run_id": folder.name, "publish_allow": False})
+    assert runtime.publication_for_run(folder) is None
+
+
 def test_dry_run_approval_never_spends_or_becomes_live(tmp_path, calls, monkeypatch):
     folder = news(tmp_path)
     write_json(folder / "context.json", {"profile": "football", "run_id": folder.name, "publish_allow": False})

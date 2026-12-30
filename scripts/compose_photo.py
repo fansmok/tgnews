@@ -26,7 +26,7 @@ from newsagent.flux import (  # noqa: E402
 from newsagent.gemini import GeminiUnavailable  # noqa: E402
 from newsagent.kie_claims import ClaimBlocked  # noqa: E402
 from newsagent.kie_jobs import SlotSpent, adopt_kie_receipt, is_replacement, replacement_allowed  # noqa: E402
-from newsagent.runtime import file_lock, load_dotenv, publication_allowed, read_json, write_json  # noqa: E402
+from newsagent.runtime import file_lock, load_dotenv, publication_for_run, read_json, write_json  # noqa: E402
 from newsagent.vision import STORY_TYPES, complete_captions, ambiguous_line_breaks, board_error, is_infographic, label_for, player_fields_reordered, read_board  # noqa: E402
 
 
@@ -174,12 +174,11 @@ def _compose(run_dir: Path, *, refresh_only: bool) -> int:
         return fail("распознавание относится к другому изображению")
     if kind.get("needs_source_board"):
         return fail("нет проверенных строк исходной инфографики")
-    context_path = run_dir / "context.json"
-    opened_live = read_json(context_path).get("publish_allow") if context_path.is_file() else None
-    if opened_live is not None and opened_live is not publication_allowed():
+    publish_mode = publication_for_run(run_dir)
+    if publish_mode is None:
         print("DESIGN_FAILED режим публикации изменился, нужен новый выпуск")
         return 1
-    if opened_live is False:
+    if not publish_mode:
         meta["fallback_reason"] = "dry_run"
         return original_photo("в пробном выпуске генерация отключена")
     if board:
