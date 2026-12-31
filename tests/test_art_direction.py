@@ -155,7 +155,10 @@ def test_unreadable_board_is_never_downgraded_to_a_portrait(tmp_path, monkeypatc
     assert read_json(tmp_path / "photo-kind.json")["needs_source_board"]
     from copy_workflow import prepare_fallback
     assert "source-board.json" in prepare_fallback(tmp_path)
+    stub = read_json(tmp_path / "source-board.json")
+    assert stub.get("_stub") is True and stub["subtype"] == "standings" and stub["facts"] == []
     assert "photo.png" in (tmp_path / "copy-brief.md").read_text()
+    assert "source-board.json" in (tmp_path / "copy-brief.md").read_text()
     write_json(tmp_path / "source-board.json", board(numbers=["42", "47"]))
     assert "source-board.json" in prepare_fallback(tmp_path)
     write_json(tmp_path / "source-board.json", board())

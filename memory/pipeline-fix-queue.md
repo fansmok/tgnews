@@ -2492,3 +2492,31 @@ category: other
 ### Fixer resolution
 - fixed
 - Ложный сбой: compose в подпроцессе без live-флага при живом context; пайплайн уже собрал обложку и scheduled. publication_for_run доверяет context.
+
+## INC-20261231-1058-fn-copy-other-fc2728155b
+status: fixed
+run_date: 2026-12-31
+role: fn-copy
+run_id: R-20261231-1115-reg
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил source-board.json
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `agents/fn-copy.md`
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Для source-board как для copy: заготовка JSON с _stub на диске, явная схема в fn-copy, _stub отклоняется до приёмки.

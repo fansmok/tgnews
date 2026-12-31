@@ -57,11 +57,35 @@ def _valid_voice(voice: dict) -> bool:
     )
 
 
+def _source_board_stub(kind: dict) -> dict:
+    hint = kind.get("subtype")
+    if hint in STORY_TYPES or hint in SUBTYPE_LABEL:
+        subtype = hint
+    elif kind.get("context_unverified"):
+        subtype = "photo"
+    else:
+        subtype = "standings"
+    return {
+        "subtype": subtype,
+        "data_complete": False,
+        "facts": [],
+        "numbers": [],
+        "engine": "cursor",
+        "_stub": True,
+    }
+
+
 def _seed_cursor_stubs(folder: Path, missing: list[str]) -> None:
     """Заготовки на диске: заголовок из story, _stub снимает Cursor после дописывания."""
     from newsagent.copytext import strip_emoji
 
     story = _artifact(folder / "story.json")
+    kind = _artifact(folder / "photo-kind.json")
+    if "source-board.json" in missing:
+        board_path = folder / "source-board.json"
+        board = _artifact(board_path)
+        if not board or board.get("_stub"):
+            write_json(board_path, _source_board_stub(kind))
     if "copy.json" in missing and not _valid_copy(_artifact(folder / "copy.json")):
         title = strip_emoji(str(story.get("title") or "").strip())
         write_json(
@@ -119,6 +143,8 @@ def recover_cursor_fallback(folder: Path) -> bool:
 def _accept_source_board(folder: Path, story: dict, kind: dict) -> bool:
     """Сверка структуры расшифровки. Семантику и каждую ячейку проверит критик до Kie."""
     board = _artifact(folder / "source-board.json")
+    if board.get("_stub"):
+        return False
     facts, numbers = board.get("facts"), board.get("numbers")
     subtype = board.get("subtype")
     photo = subtype == "photo" and kind.get("context_unverified") and kind.get("subtype") not in STORY_TYPES
@@ -191,7 +217,8 @@ def prepare_fallback(folder: Path) -> list[str]:
         "Запиши только " + ", ".join(missing),
         f"Каталог выпуска: {folder.resolve()}",
         "Сохрани только запрошенные файлы в каталоге выпуска инструментом записи на диск. Ответ только в чате — сбой.",
-        "Сними _stub во всех заполненных файлах, в copy.json допиши quote и bold_spans по источнику.",
+        "Сними _stub во всех заполненных файлах. В copy.json допиши quote и bold_spans; "
+        "в source-board.json заполни facts и numbers по картинке.",
         direction() or f"Тема — {topic()}",
     ]
     if "source-board.json" in missing:
