@@ -88,12 +88,19 @@ def is_replacement(run: Path, story: dict, source_hash: str) -> bool:
 def replacement_allowed(run: Path) -> bool:
     """Конкурирующий запуск не становится заменой, пока владелец не отказался от сюжета."""
     slot = slot_receipt(run)
-    if not slot or not slot.is_file():
-        return False
-    try:
-        return _read(slot).get("replacement_run") == run.name
-    except FluxUnavailable:
-        return False
+    if slot and slot.is_file():
+        try:
+            if _read(slot).get("replacement_run") == run.name:
+                return True
+        except FluxUnavailable:
+            pass
+    rep = run / "replaced.json"
+    if rep.is_file():
+        try:
+            return int(read_json(rep).get("attempt") or 0) >= 1
+        except (OSError, ValueError, TypeError):
+            pass
+    return False
 
 
 @dataclass
@@ -382,6 +389,7 @@ def record_replacement(run: Path) -> None:
             write_json(path, [*history, entry])
     if (job.get("story_key") and slot.is_file()
             and (critic.get("verdict") in {"REJECT", "REWORK"} or machine.get("status") == "FAIL"
+                 or design.get("status") == "fail"
                  or result.get("status") in {"duplicate", "refused"})):
         with file_lock(slot.with_suffix(".lock")):
             paid = _read(slot)

@@ -167,6 +167,15 @@ def test_same_news_in_different_profiles_not_blocked(tmp_path, transport):
     assert len(posts) == 2
 
 
+def test_replacement_allowed_on_replaced_json_without_slot_flag(tmp_path):
+    from newsagent.kie_jobs import replacement_allowed
+
+    run = tmp_path / "slot-b"
+    run.mkdir()
+    write_json(run / "replaced.json", {"attempt": 2})
+    assert replacement_allowed(run)
+
+
 def test_adopt_slot_receipt_accepts_creating_without_task_id(tmp_path):
     import hashlib
 

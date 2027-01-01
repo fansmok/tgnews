@@ -2576,3 +2576,58 @@ For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/St
 ### Fixer resolution
 - fixed
 - Разовый 502 Telegram API до квитанции. Сверка канала: поста на 10:00 нет. После чтения без поста на минуте recover снимает бронь (`not_delivered_cleared`), повтор — только release.
+
+## INC-20270101-1259-fn-design-other-1ad50c83f5
+status: fixed
+run_date: 2027-01-01
+role: fn-design
+run_id: R-20270101-1325-reg
+severity: medium
+category: other
+
+### What went wrong
+- compose_photo.py: DESIGN_FAILED новость уже зарезервирована для другой минуты
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `scripts/compose_photo.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- replacement_allowed учитывает replaced.json на слоте замены; record_replacement помечает слот и после design fail.
+
+## INC-20270101-1312-fn-copy-other-f00a259403
+status: fixed
+run_date: 2027-01-01
+role: fn-copy
+run_id: R-20270101-1325-reg
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил source-board.json
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `agents/fn-copy.md`
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- После gemini_down строки из photo-kind собирают source-board без Cursor; заготовка брифа подставляет уже прочитанные facts.

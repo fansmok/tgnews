@@ -65,14 +65,43 @@ def _source_board_stub(kind: dict) -> dict:
         subtype = "photo"
     else:
         subtype = "standings"
+    facts = [str(v) for v in (kind.get("facts") or []) if isinstance(v, str)]
+    numbers = [str(v) for v in (kind.get("numbers") or []) if isinstance(v, str)]
+    complete = bool(kind.get("data_complete")) and bool(facts) and facts == (kind.get("facts") or [])
     return {
         "subtype": subtype,
-        "data_complete": False,
-        "facts": [],
-        "numbers": [],
+        "data_complete": complete,
+        "facts": facts,
+        "numbers": numbers,
         "engine": "cursor",
         "_stub": True,
     }
+
+
+def _recover_source_board_from_kind(folder: Path, story: dict, kind: dict) -> bool:
+    """Vision уже дала строки таблицы, но Gemini не дорисовала борд — не ждём Cursor."""
+    if kind.get("context_unverified"):
+        return False
+    facts = kind.get("facts") or []
+    numbers = kind.get("numbers") or []
+    subtype = kind.get("subtype")
+    if not facts or not isinstance(subtype, str):
+        return False
+    if subtype in STORY_TYPES and not complete_captions({"subtype": subtype, "facts": facts, "numbers": numbers}):
+        return False
+    if subtype not in SUBTYPE_LABEL and subtype not in STORY_TYPES:
+        return False
+    write_json(
+        folder / "source-board.json",
+        {
+            "subtype": subtype,
+            "facts": facts,
+            "numbers": numbers,
+            "data_complete": True,
+            "engine": "kind_fallback",
+        },
+    )
+    return _accept_source_board(folder, story, kind)
 
 
 def _seed_cursor_stubs(folder: Path, missing: list[str]) -> None:
@@ -112,9 +141,12 @@ def recover_cursor_fallback(folder: Path) -> bool:
     from write_copy import normalize
 
     story = read_json(folder / "story.json")
+    kind = _artifact(folder / "photo-kind.json")
+    if kind.get("needs_source_board") and not _recover_source_board_from_kind(folder, story, kind):
+        return False
+    kind = _artifact(folder / "photo-kind.json")
     copy_path = folder / "copy.json"
     if not _valid_copy(_artifact(copy_path)):
-        kind = _artifact(folder / "photo-kind.json")
         if kind.get("needs_source_board") or (story.get("image_facts") or {}).get("subtype") in STORY_TYPES:
             return False
         source = _source(story)

@@ -140,6 +140,56 @@ def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkey
     assert inspect_photo.main() == 0 and len(calls) == 2
 
 
+def test_recover_source_board_from_photo_kind_after_cursor(tmp_path):
+    import hashlib
+
+    from copy_workflow import prepare_fallback, recover_cursor_fallback
+
+    _source(tmp_path)
+    story = read_json(tmp_path / "story.json")
+    source_hash = hashlib.sha256((tmp_path / "photo.png").read_bytes()).hexdigest()
+    write_json(
+        tmp_path / "photo-kind.json",
+        {
+            **board(),
+            "needs_source_board": True,
+            "board_from_source": False,
+            "source_hash": source_hash,
+            "story_url": story["url"],
+        },
+    )
+    assert recover_cursor_fallback(tmp_path)
+    assert not read_json(tmp_path / "photo-kind.json").get("needs_source_board")
+    assert read_json(tmp_path / "story.json")["visual"] == "infographic"
+    assert prepare_fallback(tmp_path) == []
+
+
+def test_source_board_stub_prefills_kind_rows(tmp_path):
+    import hashlib
+
+    from copy_workflow import prepare_fallback
+
+    _source(tmp_path)
+    story = read_json(tmp_path / "story.json")
+    source_hash = hashlib.sha256((tmp_path / "photo.png").read_bytes()).hexdigest()
+    partial = board()["facts"][:2]
+    write_json(
+        tmp_path / "photo-kind.json",
+        {
+            **board(),
+            "needs_source_board": True,
+            "board_from_source": False,
+            "data_complete": False,
+            "facts": partial,
+            "source_hash": source_hash,
+            "story_url": story["url"],
+        },
+    )
+    assert "source-board.json" in prepare_fallback(tmp_path)
+    stub = read_json(tmp_path / "source-board.json")
+    assert stub.get("_stub") and stub["facts"] == partial
+
+
 def test_unreadable_board_is_never_downgraded_to_a_portrait(tmp_path, monkeypatch):
     _source(tmp_path)
     (tmp_path / "photo-kind.json").unlink()
