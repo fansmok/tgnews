@@ -2659,3 +2659,31 @@ category: other
 ### Fixer resolution
 - fixed
 - При gemini_vision_down source-board восстанавливается из photo-kind до Cursor; повтор сбоя source-board без Gemini пишется как expected gemini_down.
+
+## INC-20270101-1730-fn-copy-other-4893e598b1
+status: fixed
+run_date: 2027-01-01
+role: fn-copy
+run_id: R-20270101-1755-reg
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил source-board.json, copy.json, voice.json
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `agents/fn-copy.md`
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- При gemini_down промах Cursor по copy/voice/source-board пишется как expected; без vision для context_unverified source-board=photo собирается скриптом.

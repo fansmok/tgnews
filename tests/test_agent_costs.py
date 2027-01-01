@@ -142,8 +142,22 @@ def test_cursor_source_board_miss_is_expected_when_vision_down(folder):
         {"engine": "heuristic", "needs_source_board": True, "gemini_vision_down": True},
     )
     missing = ["source-board.json"]
-    assert pipeline._cursor_board_gemini_down(folder, missing)
-    assert not pipeline._cursor_board_gemini_down(folder, ["copy.json"])
+    assert pipeline._cursor_miss_gemini_down(folder, missing)
+    assert pipeline._cursor_miss_gemini_down(
+        folder, ["source-board.json", "copy.json", "voice.json"]
+    )
+    assert not pipeline._cursor_miss_gemini_down(folder, ["copy.json"])
+
+
+def test_cursor_miss_with_gemini_copy_path_is_expected(folder):
+    write_json(folder / "photo-kind.json", {"kind": "photo", "subtype": "other", "news_in_image": False})
+    write_json(folder / "fallback-attempts.json", {"missing": ["copy.json", "voice.json"]})
+    assert pipeline._cursor_miss_gemini_down(folder, ["copy.json", "voice.json"])
+    write_json(
+        folder / "copy.json",
+        {"title": "t", "paragraphs": [], "bold_spans": [], "quote": None, "engine": "cursor", "_stub": True},
+    )
+    assert pipeline._cursor_miss_gemini_down(folder, ["copy.json"])
 
 
 def test_cursor_copy_gate_records_attempt_before_second_cursor(folder):

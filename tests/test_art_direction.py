@@ -163,6 +163,33 @@ def test_prepare_fallback_recovers_source_board_from_kind(tmp_path):
     assert not read_json(tmp_path / "photo-kind.json").get("needs_source_board")
 
 
+def test_vision_down_auto_photo_board_skips_cursor(tmp_path):
+    import hashlib
+
+    from copy_workflow import prepare_fallback
+
+    _source(tmp_path)
+    story = read_json(tmp_path / "story.json")
+    source_hash = hashlib.sha256((tmp_path / "photo.png").read_bytes()).hexdigest()
+    write_json(
+        tmp_path / "photo-kind.json",
+        {
+            "engine": "heuristic",
+            "kind": "photo",
+            "visual": "photo",
+            "subtype": "other",
+            "needs_source_board": True,
+            "context_unverified": True,
+            "gemini_vision_down": True,
+            "source_hash": source_hash,
+            "story_url": story["url"],
+        },
+    )
+    assert "source-board.json" not in prepare_fallback(tmp_path)
+    kind = read_json(tmp_path / "photo-kind.json")
+    assert not kind.get("needs_source_board")
+
+
 def test_recover_source_board_from_photo_kind_after_cursor(tmp_path):
     import hashlib
 

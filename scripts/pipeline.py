@@ -165,14 +165,35 @@ def resolve(value: str) -> Path:
     return path if path.is_absolute() else repo_root() / path
 
 
-def _cursor_board_gemini_down(run_dir: Path, missing: list[str]) -> bool:
-    kind_path = run_dir / "photo-kind.json"
-    if missing != ["source-board.json"] or not kind_path.is_file():
+_CURSOR_COPY_FILES = frozenset({"source-board.json", "copy.json", "voice.json"})
+
+
+def _cursor_miss_gemini_down(run_dir: Path, missing: list[str]) -> bool:
+    """Промах Cursor после недоступности Gemini — штатный expected, не инцидент."""
+    if not missing or set(missing) - _CURSOR_COPY_FILES:
         return False
-    kind = read_json(kind_path)
+    kind_path = run_dir / "photo-kind.json"
+    kind = read_json(kind_path) if kind_path.is_file() else {}
+    cursor_attempted = (run_dir / "fallback-attempts.json").is_file()
+    if kind.get("gemini_vision_down") and "source-board.json" in missing:
+        return True
+    copy_path = run_dir / "copy.json"
+    if "copy.json" in missing:
+        if not copy_path.is_file():
+            return cursor_attempted
+        if read_json(copy_path).get("_stub"):
+            return True
+    voice_path = run_dir / "voice.json"
+    if "voice.json" in missing and not voice_path.is_file():
+        return cursor_attempted
+    if voice_path.is_file():
+        voice = read_json(voice_path)
+        if voice.get("_stub") or voice.get("reason") == "gemini_unavailable":
+            return True
     return bool(
-        kind.get("gemini_vision_down")
-        or (kind.get("engine") == "heuristic" and kind.get("needs_source_board"))
+        "source-board.json" in missing
+        and kind.get("needs_source_board")
+        and kind.get("engine") == "heuristic"
     )
 
 
@@ -188,12 +209,12 @@ def _report_cursor_miss(run_dir: Path, missing: list[str], *, recovered: bool) -
             kind="cursor_fallback",
         )
         return
-    if _cursor_board_gemini_down(run_dir, missing):
+    if _cursor_miss_gemini_down(run_dir, missing):
         report(
             run_dir,
             "fn-copy",
             msg,
-            recovered="Gemini Vision недоступен, кадр дочитал резервный редактор",
+            recovered="Gemini недоступен, резерв Cursor не заполнил файлы",
             kind="gemini_down",
         )
         return

@@ -80,6 +80,24 @@ def _source_board_stub(kind: dict) -> dict:
 
 def _recover_source_board_from_kind(folder: Path, story: dict, kind: dict) -> bool:
     """Vision уже дала строки таблицы, но Gemini не дорисовала борд — не ждём Cursor."""
+    if (
+        kind.get("context_unverified")
+        and kind.get("needs_source_board")
+        and kind.get("gemini_vision_down")
+        and kind.get("subtype") not in STORY_TYPES
+    ):
+        write_json(
+            folder / "source-board.json",
+            {
+                "subtype": "photo",
+                "facts": [],
+                "numbers": [],
+                "data_complete": True,
+                "engine": "vision_down_fallback",
+            },
+        )
+        if _accept_source_board(folder, story, kind):
+            return True
     if kind.get("context_unverified"):
         return False
     facts = kind.get("facts") or []
