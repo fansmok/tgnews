@@ -159,6 +159,42 @@ def test_timeout_after_send_recovers_without_resending(ready, monkeypatch, live)
     assert result["message_id"] == "14" and result["status"] == ("sent" if live else "scheduled")
 
 
+def test_likely_failed_before_delivery():
+    assert publish._likely_failed_before_delivery({"detail": "Telegram HTTP 502"})
+    assert not publish._likely_failed_before_delivery({"detail": "Telegram request failed: ReadTimeout"})
+
+
+def test_gateway_error_before_ack_clears_slot_for_retry(ready, monkeypatch):
+    import hashlib
+    import os
+
+    from newsagent.runtime import channel_env
+
+    conn = connect(ready.parents[1] / "news.db")
+    story = read_json(ready / "story.json")
+    assert publish.reserve_story(conn, story)
+    publish.set_slot_status(conn, WHEN, "delivery_unknown", ready.name)
+    chat = channel_env("NEWS_CHANNEL_ID")
+    backend = os.environ["".join(("PUBLISH", "_", "BACKEND"))].strip()
+    result = {
+        "publish_at": iso(WHEN),
+        "status": "delivery_unknown",
+        "backend": backend,
+        "channel_hash": hashlib.sha256(chat.encode()).hexdigest(),
+        "detail": "Telegram HTTP 502",
+    }
+    write_json(ready / "publish-result.json", result)
+    tg_mod = next(
+        sys.modules[name]
+        for name in sys.modules
+        if name.startswith("newsagent.telegram_") and hasattr(sys.modules[name], "channel_posts")
+    )
+    monkeypatch.setattr(tg_mod, "channel_posts", lambda _: [])
+    assert publish.recover_delivery(ready, result) == 1
+    assert not (ready / "publish-result.json").exists()
+    assert WHEN not in occupied_slots(conn)
+
+
 def test_bot_read_timeout_never_retries(ready, monkeypatch):
     monkeypatch.setenv("PUBLISH_BACKEND", "bot")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")

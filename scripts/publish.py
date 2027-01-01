@@ -251,6 +251,13 @@ def main() -> int:
         return publish(run_dir)
 
 
+def _likely_failed_before_delivery(result: dict) -> bool:
+    detail = (result.get("detail") or "").lower()
+    if "timeout" in detail:
+        return False
+    return any(token in detail for token in ("502", "503", "504", "bad gateway", "service unavailable"))
+
+
 def recover_delivery(run_dir: Path, result: dict) -> int:
     """Сетевой сбой после send. Сверяемся только чтением, никогда не пересылаем вслепую."""
     from newsagent.telegram_user import channel_posts
@@ -279,6 +286,17 @@ def recover_delivery(run_dir: Path, result: dict) -> int:
                 write_json(path, result)
                 print(f"{status} message_id={message_id} (recovered)")
                 return 0
+            at_minute = [post for post in posts if schedule_matches(message_timestamp(post), moment)]
+            if not at_minute and _likely_failed_before_delivery(result):
+                # 5xx до ответа API: в канале пустая минута — снимаем бронь, release сможет отправить снова.
+                conn = connect(memory_dir(repo_root()) / "news.db")
+                release_story_reservation(conn, read_json(run_dir / "story.json"))
+                key = moment.astimezone(MSK).replace(second=0, microsecond=0).isoformat(timespec="seconds")
+                with conn:
+                    conn.execute("DELETE FROM slots WHERE publish_at = ?", (key,))
+                path.unlink(missing_ok=True)
+                print("not_delivered_cleared")
+                return 1
     print("delivery_unknown")
     return 1
 

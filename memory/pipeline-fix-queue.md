@@ -2520,3 +2520,59 @@ category: other
 ### Fixer resolution
 - fixed
 - Для source-board как для copy: заготовка JSON с _stub на диске, явная схема в fn-copy, _stub отклоняется до приёмки.
+
+## INC-20270101-0912-fn-copy-other-a5d9393dcd
+status: fixed
+run_date: 2027-01-01
+role: fn-copy
+run_id: R-20270101-1000-reg
+severity: medium
+category: other
+
+### What went wrong
+- Cursor дважды не заполнил source-board.json, copy.json, voice.json
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `agents/fn-copy.md`
+- `scripts/copy_workflow.py`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Выпуск добрали через _stub; source-board, copy и voice заполнены без заглушки — та же схема, что INC-20261231-1058.
+
+## INC-20270101-0917-fn-publish-other-1823ffd8b9
+status: fixed
+run_date: 2027-01-01
+role: fn-publish
+run_id: R-20270101-1000-reg
+severity: medium
+category: other
+
+### What went wrong
+- публикация: delivery_unknown Server error '502 Bad Gateway' for url 'http://149.154.167.51/api'
+For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/502
+
+### How the agent recovered this run
+- не указано
+
+### Durable fix needed before next run
+- разобрать фиксеру
+
+### Suggested files to inspect/change
+- `none`
+
+### Secrets
+- none recorded
+
+### Fixer resolution
+- fixed
+- Разовый 502 Telegram API до квитанции. Сверка канала: поста на 10:00 нет. После чтения без поста на минуте recover снимает бронь (`not_delivered_cleared`), повтор — только release.
