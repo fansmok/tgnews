@@ -165,6 +165,41 @@ def resolve(value: str) -> Path:
     return path if path.is_absolute() else repo_root() / path
 
 
+def _cursor_board_gemini_down(run_dir: Path, missing: list[str]) -> bool:
+    kind_path = run_dir / "photo-kind.json"
+    if missing != ["source-board.json"] or not kind_path.is_file():
+        return False
+    kind = read_json(kind_path)
+    return bool(
+        kind.get("gemini_vision_down")
+        or (kind.get("engine") == "heuristic" and kind.get("needs_source_board"))
+    )
+
+
+def _report_cursor_miss(run_dir: Path, missing: list[str], *, recovered: bool) -> None:
+    msg = ["Cursor дважды не заполнил " + ", ".join(missing)]
+    if recovered:
+        report(
+            run_dir,
+            "fn-copy",
+            msg,
+            recovered="story_fallback и правила голоса",
+            files="scripts/copy_workflow.py",
+            kind="cursor_fallback",
+        )
+        return
+    if _cursor_board_gemini_down(run_dir, missing):
+        report(
+            run_dir,
+            "fn-copy",
+            msg,
+            recovered="Gemini Vision недоступен, кадр дочитал резервный редактор",
+            kind="gemini_down",
+        )
+        return
+    report(run_dir, "fn-copy", msg, files="agents/fn-copy.md,scripts/copy_workflow.py")
+
+
 def _cursor_copy_pending(run_dir: Path) -> tuple[str | None, list[str]]:
     """Одна полная попытка Cursor, затем story_fallback. Частичное заполнение даёт ещё один needs_llm_copy."""
     missing = prepare_fallback(run_dir)
@@ -661,22 +696,10 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         if copy_status == "needs_llm_copy":
             return {"stage": "produce", "status": "needs_llm_copy", "missing": missing}, 3
         if copy_status == "machine_fail":
-            report(
-                run_dir,
-                "fn-copy",
-                ["Cursor дважды не заполнил " + ", ".join(missing)],
-                files="agents/fn-copy.md,scripts/copy_workflow.py",
-            )
+            _report_cursor_miss(run_dir, missing, recovered=False)
             return {"stage": "produce", "status": "machine_fail", "missing": missing}, 1
         if copy_status == "recovered":
-            report(
-                run_dir,
-                "fn-copy",
-                ["Cursor дважды не заполнил " + ", ".join(missing)],
-                recovered="story_fallback и правила голоса",
-                files="scripts/copy_workflow.py",
-                kind="cursor_fallback",
-            )
+            _report_cursor_miss(run_dir, missing, recovered=True)
     if critic_approved(run_dir):
         # Валидатор повторно проверит свежесть и текущее состояние, без генераций.
         payload = summary(run_dir, None, None)
@@ -699,22 +722,10 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         if copy_status == "needs_llm_copy":
             return {"stage": "produce", "status": "needs_llm_copy", "missing": missing}, 3
         if copy_status == "machine_fail":
-            report(
-                run_dir,
-                "fn-copy",
-                ["Cursor дважды не заполнил " + ", ".join(missing)],
-                files="agents/fn-copy.md,scripts/copy_workflow.py",
-            )
+            _report_cursor_miss(run_dir, missing, recovered=False)
             return {"stage": "produce", "status": "machine_fail", "missing": missing}, 1
         if copy_status == "recovered":
-            report(
-                run_dir,
-                "fn-copy",
-                ["Cursor дважды не заполнил " + ", ".join(missing)],
-                recovered="story_fallback и правила голоса",
-                files="scripts/copy_workflow.py",
-                kind="cursor_fallback",
-            )
+            _report_cursor_miss(run_dir, missing, recovered=True)
     copy = {"problems": []} if design["problems"] else _write_copy(run_dir_rel)
     if not design["problems"] and not copy["problems"]:
         rejected = _before_design(run_dir, posts)
@@ -745,21 +756,10 @@ def produce_run(run_dir_rel: str) -> tuple[dict, int]:
         if copy_status == "needs_llm_copy":
             return {"stage": "produce", "status": "needs_llm_copy", "missing": missing}, 3
         if copy_status == "machine_fail":
-            report(
-                run_dir,
-                "fn-copy",
-                ["Cursor дважды не заполнил " + ", ".join(missing)],
-                files="agents/fn-copy.md,scripts/copy_workflow.py",
-            )
+            _report_cursor_miss(run_dir, missing, recovered=False)
             return {"stage": "produce", "status": "machine_fail", "missing": missing}, 1
         if copy_status == "recovered":
-            report(
-                run_dir,
-                "fn-copy",
-                ["Cursor дважды не заполнил " + ", ".join(missing)],
-                recovered="story_fallback и правила голоса",
-                files="scripts/copy_workflow.py",
-            )
+            _report_cursor_miss(run_dir, missing, recovered=True)
             copy = _finish_copy(run_dir_rel)
     payload = summary(run_dir, copy, design if design["problems"] else None)
     if reject_empty_reaction(run_dir, payload):
@@ -839,22 +839,10 @@ def stage_after_copy(args) -> int:
     if copy_status == "needs_llm_copy":
         return emit({"stage": "after_copy", "status": "needs_llm_copy", "missing": missing}, 3)
     if copy_status == "machine_fail":
-        report(
-            run_dir,
-            "fn-copy",
-            ["Cursor дважды не заполнил " + ", ".join(missing)],
-            files="agents/fn-copy.md,scripts/copy_workflow.py",
-        )
+        _report_cursor_miss(run_dir, missing, recovered=False)
         return emit({"stage": "after_copy", "status": "machine_fail", "missing": missing}, 1)
     if recovered_story:
-        report(
-            run_dir,
-            "fn-copy",
-            ["Cursor дважды не заполнил " + ", ".join(missing)],
-            recovered="story_fallback и правила голоса",
-            files="scripts/copy_workflow.py",
-            kind="cursor_fallback",
-        )
+        _report_cursor_miss(run_dir, missing, recovered=True)
     elif copy_status is None:
         (run_dir / "fallback-attempts.json").unlink(missing_ok=True)
         report(run_dir, "fn-copy", ["Gemini недоступен, помог Cursor"], recovered="текст и голос готовы", kind="gemini_down")

@@ -222,8 +222,12 @@ def prepare_fallback(folder: Path) -> list[str]:
     soul = channel_file("voice").read_text(encoding="utf-8")
     missing = []
     kind = _artifact(folder / "photo-kind.json")
-    if kind.get("needs_source_board") and not _accept_source_board(folder, story, kind):
-        missing.append("source-board.json")
+    if kind.get("needs_source_board"):
+        if not _recover_source_board_from_kind(folder, story, kind):
+            kind = _artifact(folder / "photo-kind.json")
+            story = read_json(folder / "story.json")
+            if not _accept_source_board(folder, story, kind):
+                missing.append("source-board.json")
     skip, avoid = voice_context(folder, soul)
     if not _valid_copy(copy):
         missing.append("copy.json")

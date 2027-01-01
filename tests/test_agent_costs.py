@@ -136,6 +136,16 @@ def test_gemini_design_problems_are_expected_noise():
     assert not pipeline._gemini_down_problems(["compose_photo.py: DESIGN_FAILED rows"])
 
 
+def test_cursor_source_board_miss_is_expected_when_vision_down(folder):
+    write_json(
+        folder / "photo-kind.json",
+        {"engine": "heuristic", "needs_source_board": True, "gemini_vision_down": True},
+    )
+    missing = ["source-board.json"]
+    assert pipeline._cursor_board_gemini_down(folder, missing)
+    assert not pipeline._cursor_board_gemini_down(folder, ["copy.json"])
+
+
 def test_cursor_copy_gate_records_attempt_before_second_cursor(folder):
     write_json(folder / "photo-kind.json", {"kind": "photo", "subtype": "other", "news_in_image": False})
     assert pipeline._cursor_copy_pending(folder) == ("needs_llm_copy", ["copy.json", "voice.json"])

@@ -140,6 +140,29 @@ def test_vision_reclassifies_changed_source_and_keeps_all_names(tmp_path, monkey
     assert inspect_photo.main() == 0 and len(calls) == 2
 
 
+def test_prepare_fallback_recovers_source_board_from_kind(tmp_path):
+    import hashlib
+
+    from copy_workflow import prepare_fallback
+
+    _source(tmp_path)
+    story = read_json(tmp_path / "story.json")
+    source_hash = hashlib.sha256((tmp_path / "photo.png").read_bytes()).hexdigest()
+    write_json(
+        tmp_path / "photo-kind.json",
+        {
+            **board(),
+            "needs_source_board": True,
+            "board_from_source": False,
+            "source_hash": source_hash,
+            "story_url": story["url"],
+        },
+    )
+    missing = prepare_fallback(tmp_path)
+    assert "source-board.json" not in missing
+    assert not read_json(tmp_path / "photo-kind.json").get("needs_source_board")
+
+
 def test_recover_source_board_from_photo_kind_after_cursor(tmp_path):
     import hashlib
 

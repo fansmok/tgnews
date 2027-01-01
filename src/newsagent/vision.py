@@ -199,7 +199,12 @@ def analyze(story: dict, path: Path) -> dict:
     try:
         data, model = generate_json(_prompt(story), SCHEMA, temperature=0.0, images=[image_part(_jpeg(path))])
     except GeminiUnavailable as exc:
-        return {**guess, "detail": str(exc)}
+        fallback = {**guess, "detail": str(exc), "gemini_vision_down": True}
+        if guess.get("check_context"):
+            with Image.open(path) as image:
+                if _split_image(image):
+                    fallback.update(kind="infographic", subtype="collage", news_in_image=True)
+        return fallback
     if (guess["check_context"] and data.get("kind") in {"poster", "screenshot", "photo"}
             and data.get("news_in_image") and data.get("subtype") in {"other", ""}
             and not data.get("numbers") and data.get("facts")):
